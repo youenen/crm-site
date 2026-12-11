@@ -1,8 +1,32 @@
 -- =====================================================================
---  安全加固脚本  ·  2026-12-12
---  按段执行，每段独立可跑、可回滚。建议顺序：第 1 段 → 第 2 段 → 第 3/4 段
+--  安全加固脚本  ·  2026-12-12（修订版 v2，修 42883 类型报错 + 加索引段）
+--  整份可重复执行（幂等）。顺序：第 0 段看类型 → 1 → 2 → 3/4 → 5 → 6
 --  在 Supabase SQL Editor 执行。执行前先跑 security_audit_20261212.sql
 -- =====================================================================
+
+
+-- =====================================================================
+--  第 0 段：先确认列类型（只读，跑完看一眼结果再继续）
+--  起因：员工 ID 在不同表里既有 uuid 也有 text，直接比较会报
+--        42883 operator does not exist: text = uuid
+-- =====================================================================
+select table_name as 表名, column_name as 列名, data_type as 类型
+from information_schema.columns
+where table_schema = 'public'
+  and (   (table_name = 'staff_roles'         and column_name = 'user_id')
+       or (table_name = 'customers'           and column_name in ('owner_id', 'last_visit_staff_id'))
+       or (table_name = 'customer_query_logs' and column_name = 'operator_id')
+       or (table_name = 'orders'              and column_name in ('staff_user_id', 'source_order_staff_id')))
+order by table_name, column_name;
+
+-- 顺便确认护照函数装到哪一步了（上一轮报错是否把第 1 段回滚了）
+select p.proname as 函数名,
+       pg_get_function_identity_arguments(p.oid) as 参数
+from pg_proc p
+join pg_namespace n on n.oid = p.pronamespace
+where n.nspname = 'public'
+  and p.proname in ('get_customer_passport', 'issue_passport_token')
+order by 1, 2;
 
 
 -- =====================================================================
@@ -72,7 +96,7 @@ begin
       and c.is_deleted = false
       and (
         c.owner_id = auth.uid()
-        or c.last_visit_staff_id = auth.uid()
+        or coalesce(c.last_visit_staff_id::text, '') = auth.uid()::text
         or v_role in ('超级管理员', '店长', '财务')
       )
   ) into v_ok;
@@ -251,6 +275,9 @@ end $$;
 --  第 5 段：核心表 RLS（逐条确认后再跑，跑完必须回归对应页面）
 --  说明：云函数走 service_role，不受 RLS 约束；
 --        这一段只影响「前端拿 publishable key 直连」的读写。
+--  注意：策略里写成 coalesce((select get_user_role()), '')，
+--        外层套一层子查询会让它变成一次性求值（InitPlan），
+--        而不是每行都调一次 —— 这是 staff_roles 被扫 1 亿次的根因。
 -- =====================================================================
 
 -- 5.1 操作日志：只许超管/店长看，写入仍由云函数负责
@@ -258,7 +285,7 @@ alter table if exists public.operation_logs enable row level security;
 drop policy if exists operation_logs_select_admin on public.operation_logs;
 create policy operation_logs_select_admin on public.operation_logs
   for select to authenticated
-  using (coalesce(get_user_role(), '') in ('超级管理员', '店长'));
+  using (coalesce((select get_user_role()), '') in ('超级管理员', '店长'));
 
 -- 5.2 查客审计：谁能看谁看自己的，管理角色看全店
 alter table if exists public.customer_query_logs enable row level security;
@@ -266,13 +293,13 @@ drop policy if exists customer_query_logs_select on public.customer_query_logs;
 create policy customer_query_logs_select on public.customer_query_logs
   for select to authenticated
   using (
-    operator_id = auth.uid()
-    or coalesce(get_user_role(), '') in ('超级管理员', '店长')
+    coalesce(operator_id::text, '') = (select auth.uid())::text
+    or coalesce((select get_user_role()), '') in ('超级管理员', '店长')
   );
 drop policy if exists customer_query_logs_insert on public.customer_query_logs;
 create policy customer_query_logs_insert on public.customer_query_logs
   for insert to authenticated
-  with check (operator_id = auth.uid());
+  with check (coalesce(operator_id::text, '') = (select auth.uid())::text);
 
 -- 5.3 系统设置：所有人都要读（BI/下单要取系数），只有管理角色能改
 alter table if exists public.system_settings enable row level security;
@@ -282,8 +309,8 @@ create policy system_settings_select on public.system_settings
 drop policy if exists system_settings_write_admin on public.system_settings;
 create policy system_settings_write_admin on public.system_settings
   for all to authenticated
-  using (coalesce(get_user_role(), '') in ('超级管理员', '店长'))
-  with check (coalesce(get_user_role(), '') in ('超级管理员', '店长'));
+  using (coalesce((select get_user_role()), '') in ('超级管理员', '店长'))
+  with check (coalesce((select get_user_role()), '') in ('超级管理员', '店长'));
 
 -- 5.4 客户表：清掉语义重复的那条策略，只留一条读规则
 drop policy if exists cust_select_policy on public.customers;
@@ -291,11 +318,60 @@ drop policy if exists select_customers on public.customers;
 create policy customers_select on public.customers
   for select to authenticated
   using (
-    coalesce(get_user_role(), '') in ('超级管理员', '店长', '财务')
-    or (is_deleted = false and owner_id = auth.uid())
-    or (is_deleted = false and last_visit_staff_id = auth.uid())
+    coalesce((select get_user_role()), '') in ('超级管理员', '店长', '财务')
+    or (is_deleted = false and owner_id = (select auth.uid()))
+    or (is_deleted = false and coalesce(last_visit_staff_id::text, '') = (select auth.uid())::text)
     or (is_deleted = false and owner_id is null)
   );
+
+
+-- =====================================================================
+--  第 6 段：性能——staff_roles 被全表扫描 1.04 亿次
+--  原因：每条 RLS 策略都会调 get_user_role() → select ... where user_id = auth.uid()
+--        staff_roles.user_id 上没有索引，每调一次就顺序扫一遍
+--  建索引即可，业务代码不用动。列不存在的会跳过，不会中断脚本
+-- =====================================================================
+do $$
+declare
+  r record;
+begin
+  for r in
+    select * from (values
+      ('staff_roles', 'user_id'),
+      ('messages',    'user_id'),
+      ('reminders',   'user_id'),
+      ('sop_tasks',   'staff_id'),
+      ('customers',   'owner_id'),
+      ('customers',   'last_visit_staff_id'),
+      ('orders',      'customer_id'),
+      ('orders',      'staff_user_id')
+    ) as t(tbl, col)
+  loop
+    if exists (
+      select 1 from information_schema.columns
+      where table_schema = 'public' and table_name = r.tbl and column_name = r.col
+    ) then
+      execute format('create index if not exists idx_%s_%s on public.%I (%I)',
+                     r.tbl, r.col, r.tbl, r.col);
+      raise notice '已建索引：%.%', r.tbl, r.col;
+    else
+      raise notice '跳过（列不存在）：%.%', r.tbl, r.col;
+    end if;
+  end loop;
+end $$;
+
+-- staff_roles 是 uuid 列时，再补一个表达式索引兜住 ::text 比较
+do $$
+begin
+  if exists (
+    select 1 from information_schema.columns
+    where table_schema = 'public' and table_name = 'staff_roles'
+      and column_name = 'user_id' and data_type = 'uuid'
+  ) then
+    execute 'create index if not exists idx_staff_roles_user_id_tx on public.staff_roles ((user_id::text))';
+    raise notice '已建表达式索引：staff_roles(user_id::text)';
+  end if;
+end $$;
 
 
 -- =====================================================================
@@ -310,3 +386,11 @@ where n.nspname = 'public' and p.proname = 'get_customer_passport'
 select '员工表触发器' as 检查项,
        case when count(*) = 1 then 'ok' else '⚠️ 触发器没建上' end as 结果
 from pg_trigger where tgname = 'trg_guard_staff_roles';
+
+-- 让新建的索引立刻生效（不等 autovacuum）
+analyze public.staff_roles;
+analyze public.customers;
+analyze public.orders;
+
+select '客户表策略' as 检查项, policyname as 策略名, qual as 读条件
+from pg_policies where schemaname = 'public' and tablename = 'customers';
