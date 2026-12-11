@@ -1,0 +1,12 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512">
+<rect width="512" height="512" rx="100" fill="#1a73e8"/>
+
+<polygon points="211,164 159,202 201,202" fill="#e8f0fe"/>
+<polygon points="211,164 201,202 289,202 279,164" fill="#ffffff"/>
+<polygon points="279,164 289,202 331,202" fill="#d2e3fc"/>
+<polygon points="159,202 201,202 245,278" fill="#ffffff"/>
+<polygon points="201,202 289,202 245,278" fill="#e8f0fe"/>
+<polygon points="289,202 331,202 245,278" fill="#d2e3fc"/>
+<text x="256" y="390" font-family="Arial, Helvetica, sans-serif" font-size="150"
+      font-weight="900" fill="#ffffff" text-anchor="middle" letter-spacing="2">CRM</text>
+</svg>

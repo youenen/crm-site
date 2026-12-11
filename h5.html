@@ -1,0 +1,129 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
+  <title>我的珠宝专属护照</title>
+  <!-- 引入 Supabase -->
+  <script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2"></script>
+  <style>
+    body { margin: 0; background: #f4f5f7; font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Helvetica, Arial, sans-serif; }
+    .card { background: linear-gradient(135deg, #1a1a1a, #333); color: #fff; border-radius: 16px; padding: 24px; margin: 20px; box-shadow: 0 10px 20px rgba(0,0,0,0.1); position: relative; overflow: hidden; }
+    .card::after { content: ''; position: absolute; right: -20px; bottom: -20px; width: 120px; height: 120px; background: rgba(212, 175, 55, 0.1); border-radius: 50%; }
+    .vip { color: #d4af37; font-weight: bold; letter-spacing: 2px; font-size: 14px; margin-bottom: 8px; }
+    .name { font-size: 24px; font-weight: bold; margin-bottom: 20px; }
+    .points-box { display: flex; align-items: baseline; gap: 8px; }
+    .points { font-size: 32px; font-weight: bold; color: #d4af37; }
+    .section { background: #fff; border-radius: 16px; padding: 20px; margin: 20px; box-shadow: 0 4px 12px rgba(0,0,0,0.03); }
+    .section-title { font-size: 16px; font-weight: bold; color: #333; margin-bottom: 12px; border-left: 4px solid #d4af37; padding-left: 8px; }
+    .item { font-size: 14px; color: #666; padding: 10px 0; border-bottom: 1px dashed #eee; }
+    .item:last-child { border-bottom: none; }
+    .empty { text-align: center; color: #999; font-size: 13px; padding: 20px 0; }
+    .btn { display: block; text-align: center; background: #d4af37; color: #fff; text-decoration: none; padding: 14px; border-radius: 30px; font-weight: bold; margin: 30px 20px; box-shadow: 0 4px 12px rgba(212, 175, 55, 0.3); }
+  </style>
+</head>
+<body>
+  <div id="app">
+    <div style="text-align: center; padding: 40px; color: var(--text-5);">加载中...</div>
+  </div>
+
+  <script>
+// 初始化 Supabase (代理模式，和后台保持一致)
+const _sbClient_URL = window.__SUPABASE_URL__ || window.location.origin + '/api/proxy';
+const _sbClient_KEY = window.__SUPABASE_KEY__ || 'sb_publishable_WNbosTyyDr641rpBiXlrRA_PqRtWgNp';
+if (!window.supabase) {
+  alert("严重错误：Supabase 库未加载！请检查网络或 h5.html。");
+}
+const db = window.supabase.createClient(_sbClient_URL, _sbClient_KEY, {
+  auth: { autoRefreshToken: true, persistSession: true, detectSessionInUrl: true }
+});
+
+// 独立 esc 函数（本页面无 app-core.js 依赖）
+function esc(v) {
+  if (v === null || v === undefined) return '';
+  return String(v).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
+}
+
+// 从网址参数获取客户 ID（如：h5.html?cid=123）
+const urlParams = new URLSearchParams(window.location.search);
+const cid = urlParams.get('cid');
+
+if (!cid) {
+  document.getElementById('app').innerHTML = '<div class="empty" style="margin-top:100px;">无效的链接，请联系您的专属顾问。</div>';
+} else {
+  loadPassport(cid);
+}
+
+async function loadPassport(id) {
+  try {
+    const safeId = Number(id);
+    if (isNaN(safeId)) {
+      document.getElementById('app').innerHTML = '<div class="empty" style="margin-top:100px;">无效的链接，请联系您的专属顾问。</div>';
+      return;
+    }
+    const { data, error } = await db.rpc('get_customer_passport', { p_id: safeId });
+    if (error) {
+      console.error("查询失败:", error);
+      document.getElementById('app').innerHTML = `
+        <div class="empty" style="margin-top:50px; padding: 20px; text-align: left; word-break: break-all;">
+          <div style="color:var(--danger); font-weight:bold; margin-bottom:10px;">❌ 数据库查询失败：</div>
+          <div style="font-size:12px; background:var(--white); padding:10px; border-radius:8px;">${esc(error.message)}</div>
+        </div>
+      `;
+      return;
+    }
+
+    const c = (data && data.length > 0) ? data[0] : null;
+    
+    if (!c) {
+      document.getElementById('app').innerHTML = `
+        <div class="empty" style="margin-top:50px;">
+          <div>未找到您的专属档案，请联系店员。</div>
+          <div style="font-size:12px; color:var(--text-5); margin-top:10px;">(数据库返回为空，ID: ${id})</div>
+        </div>
+      `;
+      return;
+    }
+
+    const honorific = c.gender === '男' ? '先生' : (c.gender === '女' ? '女士' : '贵宾');
+    const itemList = c.recent_items ? c.recent_items.split('、').map(i => `<div class="item">💎 ${esc(i)}</div>`).join('') : '<div class="empty">暂无购买记录</div>';
+
+    document.getElementById('app').innerHTML = `
+      <div class="card">
+        <div class="vip">${esc(c.vip_level)}</div>
+        <div class="name">${esc(c.name)} ${honorific}</div>
+        <div style="font-size:12px; opacity:0.8; margin-bottom:4px;">目前可用积分</div>
+        <div class="points-box">
+          <div class="points">${c.current_points || 0}</div>
+          <div style="font-size:14px; color:#aaa;">分</div>
+        </div>
+      </div>
+
+      <div class="section">
+        <div class="section-title">🎁 我的专属礼遇</div>
+        <div class="item">✨ 生日当月双倍积分</div>
+        <div class="item">✨ 免费清洗/超声波保养</div>
+        <div class="item">✨ 免费编绳</div>
+      </div>
+
+      <div class="section">
+        <div class="section-title">💎 我的珠宝柜</div>
+        ${itemList}
+      </div>
+
+      <a href="tel:0577-6756 6899" class="btn" onclick="alert('正在拨打门店客服...')">📞 联系我的专属顾问</a>
+    `;
+  } catch (e) {
+    console.error("Fetch网络异常：", e);
+    document.getElementById('app').innerHTML = `
+      <div class="empty" style="margin-top:50px;">
+        <div>网络请求失败，请稍后重试</div>
+        <div style="font-size:12px; color:var(--text-5); margin-top:10px;">TypeError fetch failed</div>
+      </div>
+    `;
+  }
+}
+</script>
+
+</body>
+</html>

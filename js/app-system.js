@@ -1,0 +1,1185 @@
+
+// ==========================================
+// app-system.js - 员工管理、个人资料、系统设置、数据备份回收站
+// 依赖：app-core.js, app-shared.js
+// ==========================================
+
+/* ================== 1. 员工管理 ================== */
+function parseIntSafe(v){ const n = Number(v); return Number.isInteger(n) ? n : null; }
+function renderStaffTable(){
+  const tb = document.getElementById('staffTbody'); if(!tb) return;
+  tb.innerHTML = _staffRows.map(s => {
+    const sid = parseIntSafe(s.id);
+    const isActive = Boolean(s.is_active ?? true);
+    const created = s.created_at ? new Date(s.created_at).toLocaleDateString('zh-CN') : '-';
+    const roleStr = esc(s[S.sRole] || '');
+    const rc = { '超级管理员':'t-admin', '店长':'t-manage', '销售顾问':'t-sales', '财务':'t-finance' }[roleStr] || 't-sales';
+    const st = isActive 
+  ? '<span class="tag" style="background:var(--success-bg);color:#137333;font-weight:600;padding:2px 8px;border-radius:4px;">正常</span>' 
+  : '<span class="tag" style="background:var(--danger-bg-2);color:var(--danger);font-weight:600;padding:2px 8px;border-radius:4px;">已停用</span>';
+    const emailAttr = jsAttr(s[S.sEmail] || '');
+    const safeEmail = esc(s[S.sEmail] || '-');
+    const safeName = esc(s[S.sName] || '');
+    const safePhone = esc(s[S.sPhone] || '-');
+    const safeUserId = s.user_id || '';
+    return `
+      <tr>
+        <td style="text-align:center; white-space: nowrap;">
+          <div style="display:flex; flex-direction:column; align-items:center; gap:4px;">
+            <b style="font-size:14px; color:var(--text);">${safeName}</b>
+            <div>${st}</div>
+          </div>
+        </td>
+        <td>${safeEmail}</td>
+        <td><span class="role-tag ${rc}">${roleStr}</span></td>
+        <td>${safePhone}</td>
+        <td style="font-size:12px;color:var(--text-6);">创建：${created}</td>
+        <td style="white-space:nowrap;">
+          <button class="link-btn blue" onclick="openEditStaff('${sid}')">编辑</button>
+          <button class="link-btn danger" onclick="openResetStaffPassword('${safeUserId}', '${emailAttr}')">重置密码</button>
+          ${s.user_id !== me.id ? `<button class="link-btn danger" onclick="deleteStaff('${sid}')">删除</button>` : ''}
+          <button class="link-btn ${isActive ? 'danger' : 'green'}" onclick="toggleStaffActive('${sid}', ${isActive})">${isActive ? '停用' : '启用'}</button>
+        </td>
+      </tr>
+    `;
+  }).join('');
+}
+
+async function loadStaff(){
+  if(!isAdmin()){ document.getElementById('page-staff').innerHTML = '<div class="empty-state"><div class="empty-icon">👤</div><div class="empty-text">无权限访问</div></div>'; return; }
+  try{
+    const result = await callStaffFn('list');
+    _staffRows = Array.isArray(result.data) ? result.data : [];
+    renderStaffTable();
+  }catch(e){ toast('加载员工失败：'+e.message, 'error'); }
+}
+
+// 1. 新增员工弹窗
+function openAddStaff(){
+  openModal('新增员工', `<div class="fg-row"><div class="fg"><label>姓名 *</label><input id="stName"></div><div class="fg"><label>角色 *</label><select id="stRole"><option>销售顾问</option><option>店长</option><option>财务</option><option>超级管理员</option></select></div></div><div class="fg"><label>工作邮箱 *</label><input id="stEmail" type="email" placeholder="用于登录"></div><div class="fg"><label>初始密码 *</label><input id="stPwd" type="password" placeholder="至少6位"></div><div class="fg"><label>确认密码 *</label><input id="stPwdConfirm" type="password"></div><div class="fg"><label>手机号</label><input id="stPhone"></div><div style="background:var(--brand-bg);color:var(--brand);padding:10px 14px;border-radius:8px;font-size:12px;margin-bottom:14px;line-height:1.6">💡 保存后系统自动创建登录账号。个人业绩目标请前往【系统设置-业绩目标设置】中统一配置。</div><button class="btn-primary" style="width:100%;padding:12px;font-size:14px" id="btnSaveStaff" onclick="saveNewStaff()">保存并创建账号</button>`);
+}
+
+// 2. 保存新增员工
+async function saveNewStaff(){
+  const name = document.getElementById('stName').value.trim(), email = document.getElementById('stEmail').value.trim();
+  const pwd = document.getElementById('stPwd').value, pwd2 = document.getElementById('stPwdConfirm').value;
+  const role = document.getElementById('stRole').value, phone = document.getElementById('stPhone').value.trim();
+  
+  if(!name || !email || !pwd){ toast('姓名、邮箱、密码必填', 'error'); return; }
+  if(pwd !== pwd2){ toast('两次密码不一致', 'error'); return; }
+  if(pwd.length < 6){ toast('密码至少6位', 'error'); return; }
+  
+  const btn = document.getElementById('btnSaveStaff'); btn.disabled = true; btn.textContent = '创建中...';
+  try{
+    await callStaffFn('create', { name, email, password:pwd, role, phone, is_active:true });
+    closeModal(); toast('员工账号已创建', 'success'); loadStaff();
+  }catch(e){ toast('创建失败：'+e.message, 'error'); }
+  finally{ btn.disabled = false; btn.textContent = '保存并创建账号'; }
+}
+
+// 3. 编辑员工弹窗
+function openEditStaff(id){
+  const numId = parseIntSafe(id);
+  const s = _staffRows.find(x => parseIntSafe(x.id) === numId);
+  if(!s){ toast('未找到该员工', 'error'); return; }
+  currentOriginalEmail = s[S.sEmail];
+  const isActive = Boolean(s.is_active ?? true);
+  
+  openModal('编辑员工', `
+<div class="fg-row"><div class="fg"><label>姓名</label><input id="stName" value="${esc(s[S.sName])}"></div><div class="fg"><label>角色</label><select id="stRole">${['销售顾问','店长','财务','超级管理员'].map(r => `<option ${s[S.sRole]===r?'selected':''}>${r}</option>`).join('')}</select></div></div>
+
+<div class="fg">
+  <label>工作邮箱</label>
+  <div style="display:flex; gap:8px; align-items:center;">
+    <input id="stEmail" type="email" value="${esc(s[S.sEmail])}" disabled style="flex:1; background:var(--bg-2); color:var(--text-3); cursor:not-allowed;">
+    <button type="button" id="btnToggleStaffEmail" class="btn-secondary" style="padding:9px 14px; font-size:13px; flex-shrink:0; white-space:nowrap;" onclick="toggleEmailInputState('stEmail', 'btnToggleStaffEmail', 'staffEmailUnlockTip', '${jsAttr(s[S.sEmail])}')">修改</button>
+  </div>
+  <div id="staffEmailUnlockTip" style="display:none; font-size:11px; color:var(--danger); margin-top:6px; line-height:1.4;">
+    ⚠️ 修改邮箱后，该员工下次登录必须使用新邮箱！<br><span style="color:var(--text-6);">(点击“取消”可还原为原邮箱)</span>
+  </div>
+</div>
+
+<div class="fg"><label>账号状态</label><select id="stIsActive"><option value="true" ${isActive?'selected':''}>正常启用</option><option value="false" ${!isActive?'selected':''}>停用</option></select></div>
+<div class="fg"><label>手机号</label><input id="stPhone" value="${esc(s[S.sPhone]||'')}"></div>
+<button class="btn-primary" style="width:100%;padding:12px;font-size:14px" onclick="saveEditStaff('${numId}')">保存修改</button>`);
+}
+
+
+// 4. 保存编辑员工
+async function saveEditStaff(staffId){
+  const numId = parseIntSafe(staffId);
+  if(numId === null){ toast('缺少员工ID', 'error'); return; }
+  
+  const editName = document.getElementById('stName')?.value || '';
+  const editRole = document.getElementById('stRole')?.value || '';
+  const editPhone = document.getElementById('stPhone')?.value || '';
+  const editIsActive = document.getElementById('stIsActive')?.value === 'true';
+  const editEmail = document.getElementById('stEmail')?.value.trim() || '';
+  
+  const btn = document.querySelector('#modalBody .btn-primary');
+  if(btn) { btn.disabled = true; btn.textContent = '保存中...'; }
+
+  try{
+    // 👇 核心逻辑：如果邮箱变了，先调接口改邮箱
+    if (editEmail && editEmail !== currentOriginalEmail) {
+      if (!editEmail.includes('@')) throw new Error('邮箱格式不正确');
+      await callEdgeFn('staff_manager', { 
+        action:'update_email', 
+        id: numId, 
+        new_email: editEmail 
+      });
+    }
+
+    // 然后再更新其他资料
+    await callStaffFn('update', { 
+      id:numId, 
+      name:editName, 
+      role:editRole, 
+      phone:editPhone, 
+      is_active:editIsActive 
+    });
+    
+    toast('保存成功', 'success'); 
+    closeModal(); 
+    loadStaff();
+  }catch(e){ 
+    toast('保存失败：'+e.message, 'error'); 
+  } finally {
+    if(btn) { btn.disabled = false; btn.textContent = '保存修改'; }
+  }
+}
+
+async function toggleStaffActive(id, oldActive){
+  const numId = parseIntSafe(id); const newVal = !oldActive;
+  const ok = await appConfirm(newVal ? '确定启用该账号？' : '确定停用？停用后无法登录。', { title:'账号状态', okText:'确认' });
+  if(!ok) return;
+  try{
+    await callStaffFn('update', { id:numId, is_active:newVal });
+    toast(newVal ? '账号已启用' : '账号已停用', 'success'); loadStaff();
+  }catch(e){ toast('状态切换失败：'+e.message, 'error'); }
+}
+
+async function deleteStaff(id){
+  const numId = parseIntSafe(id);
+  const idx = _staffRows.findIndex(x => parseIntSafe(x.id) === numId);
+  if(idx === -1){ toast('未找到该员工', 'error'); return; }
+  const ok = await appConfirm('确认删除员工「'+_staffRows[idx][S.sName]+'」？', { title:'删除员工', okText:'删除' });
+  if(!ok) return;
+  try{
+    await callStaffFn('delete', { id:numId });
+    _staffRows.splice(idx, 1); renderStaffTable(); toast('已删除');
+  }catch(e){ toast('删除失败：'+e.message, 'error'); loadStaff(); }
+}
+
+function openResetStaffPassword(userId, email){
+  if(!isAdmin()){ toast('无权操作', 'error'); return; }
+  openFormDrawer({
+    title:'🔑 强制重置密码', submitText:'确认重置', accent:'#d93025',
+    onConfirm: async () => {
+      const newPwd = document.getElementById('resetStaffPwd').value;
+      if(!newPwd || newPwd.length < 6){ toast('密码至少 6 位', 'error'); return; }
+      try {
+        await callEdgeFn('staff_manager', { action:'reset_password', user_id: userId, new_password: newPwd });
+        closeFormDrawer(); toast('✅ 密码已重置，请告知员工。', 'success');
+      } catch(e) { toast('重置失败：'+e.message, 'error'); }
+    },
+    body: `
+      <div style="background:var(--danger-bg);color:var(--danger);padding:12px;border-radius:8px;margin-bottom:16px;font-size:13px;">⚠️ 为员工 <b>${esc(email)}</b> 强制设置新密码。</div>
+      <div class="fg"><label>新密码 *</label><input id="resetStaffPwd" type="text" placeholder="输入至少 6 位的新密码"></div>
+    `
+  });
+}
+
+// 通用：切换邮箱输入框的解锁/锁定状态
+function toggleEmailInputState(inputId, btnId, tipId, originalEmail) {
+  const input = document.getElementById(inputId);
+  const btn = document.getElementById(btnId);
+  const tip = document.getElementById(tipId);
+  
+  if (input.disabled) {
+    // 解锁编辑
+    input.disabled = false; 
+    input.style.background = '#fff'; 
+    input.style.color = '#333'; 
+    input.style.cursor = 'text'; 
+    input.focus();
+    
+    btn.textContent = '取消'; 
+    btn.style.color = '#d93025'; 
+    btn.style.borderColor = '#fce4ec'; 
+    btn.style.background = '#fff5f5'; 
+    tip.style.display = 'block';
+  } else {
+    // 锁定并还原
+    input.disabled = true; 
+    input.value = originalEmail; // 👈 一键还原原始邮箱
+    input.style.background = '#f1f3f4'; 
+    input.style.color = '#80868b'; 
+    input.style.cursor = 'not-allowed';
+    
+    btn.textContent = '修改'; 
+    btn.style.color = ''; 
+    btn.style.borderColor = ''; 
+    btn.style.background = ''; 
+    tip.style.display = 'none';
+  }
+}
+
+/* ================== 2. 个人资料 ================== */
+function openProfileDrawer(){
+  document.getElementById('editNameInput').value = me.name;
+  document.getElementById('editPhoneInput').value = me.phone;
+  const emailWrap = document.getElementById('editEmailWrap');
+  if (emailWrap) {
+    emailWrap.innerHTML = `
+      <label>工作邮箱</label>
+      <div style="display:flex; gap:8px; align-items:center;">
+        <input id="editEmailInput" value="${esc(me.email)}" disabled style="flex:1; background:var(--bg-2); color:var(--text-3); cursor:not-allowed;">
+        <button type="button" id="btnToggleEmail" class="btn-secondary" style="padding:9px 14px; font-size:13px; flex-shrink:0; white-space:nowrap;" onclick="toggleEmailInputState('editEmailInput', 'btnToggleEmail', 'emailUnlockTip', '${jsAttr(me.email)}')">修改</button>
+      </div>
+      <div id="emailUnlockTip" style="display:none; font-size:11px; color:var(--danger); margin-top:6px; line-height:1.4;">
+        ⚠️ 修改邮箱后，下次登录必须使用新邮箱，请确保输入正确！<br><span style="color:var(--text-6);">(点击“取消”可还原)</span>
+      </div>
+    `;
+  }
+  const cdi = document.getElementById('msgAutoCleanInput');
+  if(cdi && me.msg_auto_clean_days) cdi.value = me.msg_auto_clean_days;
+  document.getElementById('editPwOld').value = '';
+  document.getElementById('editPwNew').value = '';
+  document.getElementById('editPwConfirm').value = '';
+  const btn = document.getElementById('drawerAvatarBtn');
+  const delBtn = document.getElementById('avatarDeleteBtn');
+  if(me.avatar){ btn.style.backgroundImage = 'url('+me.avatar+')'; document.getElementById('drawerAvatarText').textContent = ''; if(delBtn) delBtn.style.display = 'inline-block'; }
+  else { btn.style.backgroundImage = ''; document.getElementById('drawerAvatarText').textContent = '上传头像'; if(delBtn) delBtn.style.display = 'none'; }
+  openDrawer('editProfileMask','editProfileDrawer');
+}
+
+async function previewAndUploadAvatar(input){
+  const f = input.files[0]; if(!f) return;
+  if(!f.type.startsWith('image/')){ toast('请选择图片文件（jpg/png/gif/webp）', 'error'); input.value = ''; return; }
+  if(f.size > 5*1024*1024){ toast('图片大小不能超过 5MB', 'error'); input.value = ''; return; }
+  const btn = document.getElementById('drawerAvatarBtn');
+  const prevBg = btn ? btn.style.backgroundImage : '';
+  const prevText = document.getElementById('drawerAvatarText')?.textContent || '';
+  const url = URL.createObjectURL(f);
+  if(btn) btn.style.backgroundImage = 'url('+url+')';
+  const ta = document.getElementById('drawerAvatarText'); if(ta) ta.textContent = '';
+  const prog = document.getElementById('avatarProgress'); prog.style.display = 'block'; prog.textContent = '上传中...';
+  const revert = () => { if(btn) btn.style.backgroundImage = prevBg; if(ta) ta.textContent = prevText; URL.revokeObjectURL(url); input.value = ''; };
+  const path = 'avatars/'+me.id+'_'+Date.now()+'.png';
+  const { error } = await db.storage.from(S.bucket).upload(path, f, { upsert: true, contentType: f.type });
+  if(error){ prog.textContent = '上传失败：'+error.message; revert(); toast('头像上传失败，已还原预览', 'error'); return; }
+  const { data } = db.storage.from(S.bucket).getPublicUrl(path);
+  const { error: upErr } = await db.from(S.staff).update({ [S.sAvatar]: data.publicUrl }).eq(S.sUserId, me.id);
+  if(upErr){ prog.textContent = '头像地址保存失败：'+upErr.message; revert(); toast('头像保存失败，已还原预览', 'error'); return; }
+  me.avatar = data.publicUrl; prog.textContent = '头像已更新'; renderMe();
+  document.getElementById('avatarDeleteBtn').style.display = 'inline-block';
+  URL.revokeObjectURL(url);
+}
+
+async function deleteMyAvatar(){
+  if(!me || !me.avatar){ toast('当前没有头像', 'warning'); return; }
+  const ok = await appConfirm('确定删除头像？', { title:'删除头像', okText:'删除' });
+  if(!ok) return;
+  try{ const url = new URL(me.avatar); const parts = url.pathname.split('/avatars/'); if(parts.length > 1) await db.storage.from(S.bucket).remove(['avatars/'+parts[1]]); }catch(e){ console.warn('[头像] 删除旧头像文件失败', e); }
+  const { error } = await db.from(S.staff).update({ [S.sAvatar]: null }).eq(S.sUserId, me.id);
+  if(error){ toast('删除失败：'+error.message, 'error'); return; }
+  me.avatar = ''; document.getElementById('drawerAvatarBtn').style.backgroundImage = ''; document.getElementById('drawerAvatarText').textContent = '上传头像'; document.getElementById('avatarDeleteBtn').style.display = 'none';
+  renderMe(); toast('头像已删除', 'success');
+}
+
+async function saveProfile(){
+  if(!me || !me.id){ toast('无法获取当前用户', 'error'); return; }
+  const name = document.getElementById('editNameInput').value.trim();
+  const email = document.getElementById('editEmailInput').value.trim();
+  const phone = document.getElementById('editPhoneInput').value.trim();
+  const pwOld = document.getElementById('editPwOld').value;
+  const pwNew = document.getElementById('editPwNew').value;
+  const pwConfirm = document.getElementById('editPwConfirm').value;
+  if(!name){ toast('姓名不能为空', 'error'); return; }
+  if(phone && !/^1\d{10}$/.test(phone)){ toast('手机号格式不正确', 'error'); return; }
+  if(email !== me.email && !email.includes('@')){ toast('请输入有效的邮箱', 'error'); return; }
+  let isUpdatingPassword = false;
+  if(pwOld || pwNew || pwConfirm){
+    if(!pwOld || !pwNew || !pwConfirm){ toast('修改密码时旧密码与新密码均不能留空', 'error'); return; }
+    if(pwNew !== pwConfirm){ toast('两次新密码不一致', 'error'); return; }
+    if(pwNew.length < 6){ toast('新密码至少6位', 'error'); return; }
+    if(pwOld === pwNew){ toast('新密码不能与旧密码相同', 'error'); return; }
+    isUpdatingPassword = true;
+  }
+  if(!isUpdatingPassword && email === me.email && name === me.name && phone === (me.phone||'')){
+    toast('信息未变化', 'warning'); closeDrawer('editProfileMask','editProfileDrawer'); return;
+  }
+  const ok = await appConfirm('确认保存修改？', { title:'保存资料', okText:'保存' });
+  if(!ok) return;
+  if (isUpdatingPassword) {
+    const { error: signInErr } = await db.auth.signInWithPassword({ email: me.email, password: pwOld });
+    if (signInErr) { toast('旧密码不正确', 'error'); return; }
+  }
+  const authUpdates = {};
+  if (email !== me.email) authUpdates.email = email;
+  if (isUpdatingPassword) authUpdates.password = pwNew;
+  if (Object.keys(authUpdates).length > 0) {
+    const { error: authErr } = await db.auth.updateUser(authUpdates);
+    if (authErr) { toast('账号更新失败：' + authErr.message, 'error'); return; }
+  }
+  const { error: dbErr } = await db.from('staff_roles').update({ full_name: name, phone: phone || '', email: email }).eq('user_id', me.id);
+  if (dbErr) { toast('数据库同步失败：' + dbErr.message, 'error'); return; }
+  me.name = name; me.phone = phone; me.email = email; renderMe(); closeDrawer('editProfileMask','editProfileDrawer');
+  toast(isUpdatingPassword ? '资料与密码已更新' : '个人资料已保存', 'success');
+}
+
+
+/* ================== 3. 系统设置 ================== */
+function openSystemSettings(){
+  if(!isAdmin()){ toast('无权限', 'error'); return; }
+  const isSuper = isSuperAdmin();
+  openModal('⚙️ 系统设置', `<div style="display:flex;flex-direction:column;gap:14px;">
+  <div style="border:1px solid var(--brand);border-radius:10px;padding:16px;display:flex;justify-content:space-between;align-items:center;background:var(--brand-bg);flex-wrap:wrap;gap:10px;">
+  <div style="flex:1;min-width:200px;"><div style="font-weight:600;margin-bottom:4px;color:var(--brand);">🎯 业绩目标设置</div><div style="font-size:12px;color:var(--text-6);">设置全店月度总目标，以及各销售顾问的个人目标</div></div>
+  <button class="btn-primary" style="background:var(--brand);flex-shrink:0;" onclick="openTargetSettings()">去设置</button></div>
+  
+  <div style="border:1px solid var(--wxwork);border-radius:10px;padding:16px;display:flex;justify-content:space-between;align-items:center;background:var(--brand-bg);flex-wrap:wrap;gap:10px;">
+  <div style="flex:1;min-width:200px;"><div style="font-weight:600;margin-bottom:4px;color:var(--wxwork);">🌊 公海池规则设置</div><div style="font-size:12px;color:var(--text-6);">设置客户掉落天数、单人领取上限</div></div>
+  <button class="btn-primary" style="background:var(--wxwork);flex-shrink:0;" onclick="openPoolSettings()">打开设置</button></div>
+
+  <div style="border:1px solid var(--warn-light);border-radius:10px;padding:16px;display:flex;justify-content:space-between;align-items:center;background:var(--warn-bg);flex-wrap:wrap;gap:10px;">
+  <div style="flex:1;min-width:200px;"><div style="font-weight:600;margin-bottom:4px;color:var(--warn);">⚖️ 折扣与克减审批线</div><div style="font-size:12px;color:var(--text-6);">设置低于多少折，或克减多少元，需要店长审核</div></div>
+  <button class="btn-primary" style="background:var(--warn);flex-shrink:0;" onclick="openAuditSettings()">去设置</button></div>
+
+  <div style="border:1px solid var(--purple);border-radius:10px;padding:16px;display:flex;justify-content:space-between;align-items:center;background:#f8f0ff;flex-wrap:wrap;gap:10px;">
+  <div style="flex:1;min-width:200px;"><div style="font-weight:600;margin-bottom:4px;color:var(--purple);">🛡️ 敏感操作审计日志</div><div style="font-size:12px;color:var(--text-6);">谁删了客户？谁转了订单？一目了然</div></div>
+  <button class="btn-primary" style="background:var(--purple);flex-shrink:0;" onclick="openAuditLogs()">查看日志</button></div>
+
+  <div style="border:1px solid var(--warn);border-radius:10px;padding:16px;display:flex;justify-content:space-between;align-items:center;background:#fffaf2;flex-wrap:wrap;gap:10px;">
+  <div style="flex:1;min-width:200px;"><div style="font-weight:600;margin-bottom:4px;color:var(--warn);">🗑️ 数据回收站</div><div style="font-size:12px;color:var(--text-6);">找回手滑删掉的客户和订单，支持一键恢复</div></div>
+  <button class="btn-primary" style="background:var(--warn);flex-shrink:0;" onclick="openRecycleBin()">打开回收站</button></div>
+
+  <div style="border:1px solid #00897b;border-radius:10px;padding:16px;display:flex;justify-content:space-between;align-items:center;background:#e0f2f1;flex-wrap:wrap;gap:10px;">
+  <div style="flex:1;min-width:200px;"><div style="font-weight:600;margin-bottom:4px;color:#00897b;">⚙️ 系统健康度与自动巡检</div><div style="font-size:12px;color:var(--text-6);">每天凌晨 2:00 自动盘客派单。可手动强制触发。</div></div>
+  <button class="btn-primary" style="background:#00897b;flex-shrink:0;" onclick="manualRunSopScan()">立即触发盘客</button></div>
+
+  ${isSuper ? `
+  <div style="border:1px solid var(--warn-light);border-radius:10px;padding:16px;display:flex;justify-content:space-between;align-items:center;background:var(--warn-bg);flex-wrap:wrap;gap:10px;">
+  <div style="flex:1;min-width:200px;"><div style="font-weight:600;margin-bottom:4px;color:var(--warn);">🪙 积分规则配置</div><div style="font-size:12px;color:var(--text-6);">消费积分换算、抵扣比例、转介绍奖励</div></div>
+  <button class="btn-primary" style="background:var(--warn);flex-shrink:0;" onclick="openPointsSettings()">打开设置</button></div>
+
+  <div style="border:1px solid var(--success);border-radius:10px;padding:16px;display:flex;justify-content:space-between;align-items:center;background:var(--success-bg);flex-wrap:wrap;gap:10px;">
+  <div style="flex:1;min-width:200px;"><div style="font-weight:600;margin-bottom:4px;color:var(--success);">💠 提成点数配置（三轨制+管理岗）</div><div style="font-size:12px;color:var(--text-6);">销售按计价/计件/金条三轨计提；店长及其他行政非销售岗按全店业绩百分点计提</div></div>
+  <button class="btn-primary" style="background:var(--success);flex-shrink:0;" onclick="openCommissionSettings()">去设置</button></div>
+
+  <div style="border:1px solid var(--brand);border-radius:10px;padding:16px;display:flex;justify-content:space-between;align-items:center;background:var(--brand-bg);flex-wrap:wrap;gap:10px;">
+  <div style="flex:1;min-width:200px;"><div style="font-weight:600;margin-bottom:4px;color:var(--brand);">✏️ 手动调整客户积分</div><div style="font-size:12px;color:var(--text-6);">加/减积分并填写原因，自动写入流水</div></div>
+  <button class="btn-primary" style="background:var(--brand);flex-shrink:0;" onclick="openPointAdjustDialog()">打开</button></div>
+
+  <div style="border:1px solid var(--success);border-radius:10px;padding:16px;display:flex;justify-content:space-between;align-items:center;background:var(--success-bg);flex-wrap:wrap;gap:10px;">
+  <div style="flex:1;min-width:200px;"><div style="font-weight:600;margin-bottom:4px;color:var(--success);">💾 一键备份全部数据</div><div style="font-size:12px;color:var(--text-6);">导出全部业务表为 JSON 文件下载到本地</div></div>
+  <button class="btn-primary" style="background:var(--success);flex-shrink:0;" onclick="backupDatabase()">开始备份</button></div>
+
+  <div style="border:1px solid var(--brand);border-radius:10px;padding:16px;display:flex;justify-content:space-between;align-items:center;background:var(--brand-bg);flex-wrap:wrap;gap:10px;">
+  <div style="flex:1;min-width:200px;"><div style="font-weight:600;margin-bottom:4px;color:var(--brand);">📦 按表选择性导出</div><div style="font-size:12px;color:var(--text-6);">勾选需要的业务表，单独导出为 JSON</div></div>
+  <button class="btn-primary" style="background:var(--brand);flex-shrink:0;" onclick="openBackupSelectDialog()">选择表导出</button></div>
+
+  <div style="border:1px solid var(--warn);border-radius:10px;padding:16px;display:flex;justify-content:space-between;align-items:center;background:#fffaf2;flex-wrap:wrap;gap:10px;">
+  <div style="flex:1;min-width:200px;"><div style="font-weight:600;margin-bottom:4px;color:var(--warn);">📥 一键恢复数据</div><div style="font-size:12px;color:var(--text-6);">上传本地备份 JSON，可勾选部分表回灌</div></div>
+  <button class="btn-primary" style="background:var(--warn);flex-shrink:0;" onclick="openRestoreDialog()">上传恢复</button></div>
+
+  <div style="border:1px solid var(--danger);border-radius:10px;padding:16px;display:flex;justify-content:space-between;align-items:center;background:var(--danger-bg);flex-wrap:wrap;gap:10px;">
+  <div style="flex:1;min-width:200px;"><div style="font-weight:600;margin-bottom:4px;color:var(--danger);">🗑️ 一键清空业务数据</div><div style="font-size:12px;color:var(--text-6);">删除全部数据，不可恢复！请先备份</div></div>
+  <button class="btn-primary" style="background:var(--danger);flex-shrink:0;" onclick="clearAllData()">清空</button></div>
+  ` : ''}</div>`);
+}
+
+async function openTargetSettings(){
+  closeModal();
+  await loadStaffCache();
+
+  // 一次性读取全部系统设置
+  const { data: cfgRows } = await db.from('system_settings').select('key, value');
+  const cfgMap = {};
+  (cfgRows || []).forEach(r => { cfgMap[r.key] = r.value; });
+
+  // 门店目标：从 system_settings 读取
+  const storeTotal = cfgMap['store_monthly_target'] ?? '';
+  const storeWeight = cfgMap['store_target_weight'] ?? '';
+  const storePiece  = cfgMap['store_target_piece'] ?? '';
+
+  const salesStaffs = (_staffRows || []).filter(s => s[S.sRole] === '销售顾问');
+  const storeManager = (_staffRows || []).find(s => s[S.sRole] === '店长');
+
+  openFormDrawer({
+    title:'🎯 业绩目标设置',
+    submitText:'保存全部目标',
+    accent:'#1a73e8',
+    onConfirm: async () => {
+      const storeTotalVal = document.getElementById('storeMonthlyTotal').value.trim();
+      const storeWeightVal = document.getElementById('targetWeight').value.trim();
+      const storePieceVal  = document.getElementById('targetPiece').value.trim();
+
+      // 转数字校验，空存null
+      const numTotal = storeTotalVal === '' ? null : Number(storeTotalVal);
+      const numW = storeWeightVal === '' ? null : Number(storeWeightVal);
+      const numP = storePieceVal === '' ? null : Number(storePieceVal);
+      if((numTotal !== null && numTotal < 0) || (numW !== null && numW < 0) || (numP !== null && numP < 0)){
+        toast('目标金额不能为负数', 'error');
+        return;
+      }
+
+      try {
+        // 1、保存【全店目标】到 system_settings
+        const upsertRows = [
+          { key: 'store_monthly_target', value: storeTotalVal, description: '全店月度汇总总目标' },
+          { key: 'store_target_weight', value: storeWeightVal, description: '全店月度计价目标（按克金饰）' },
+          { key: 'store_target_piece',   value: storePieceVal,  description: '全店月度计件目标（镶嵌按件）' }
+        ];
+        const { error: sysErr } = await db.from('system_settings').upsert(upsertRows);
+        if (sysErr) throw new Error('门店目标保存失败：' + sysErr.message);
+
+        // 2、遍历所有销售顾问输入框，更新 staff_roles 三个字段
+        const totalInputs = document.querySelectorAll('.staff-total-input');
+        for (const inp of totalInputs) {
+          const uid = inp.getAttribute('data-uid');
+          const wInp = document.querySelector(`.staff-w-input[data-uid="${uid}"]`);
+          const pInp = document.querySelector(`.staff-p-input[data-uid="${uid}"]`);
+
+          const sTotalVal = inp.value.trim();
+          const sWVal = wInp?.value.trim() ?? '';
+          const sPVal = pInp?.value.trim() ?? '';
+
+          const sTotal = sTotalVal === '' ? null : Number(sTotalVal);
+          const sW = sWVal === '' ? null : Number(sWVal);
+          const sP = sPVal === '' ? null : Number(sPVal);
+
+          await db.from('staff_roles').update({
+            monthly_target: sTotal,
+            staff_target_weight: sW,
+            staff_target_piece: sP,
+            updated_at: new Date()
+          }).eq('user_id', uid);
+        }
+
+        // 门店保存后，店长三套目标同步和门店完全一致
+        if (storeManager && storeManager[S.sUserId]) {
+          await db.from('staff_roles').update({
+            monthly_target: numTotal,
+            staff_target_weight: numW,
+            staff_target_piece: numP,
+            updated_at: new Date()
+          }).eq('user_id', storeManager[S.sUserId]);
+        }
+
+        closeFormDrawer();
+        toast('✅ 全店目标、导购目标保存成功；店长目标已同步门店整套目标', 'success');
+        await loadStaffCache();
+        loadCockpit();
+      } catch(e) {
+        console.error(e);
+        toast('保存失败：' + e.message, 'error');
+      }
+    },
+    body: `
+  <div style="background:var(--bg); padding:14px; border-radius:8px; margin-bottom:16px; border-left:4px solid var(--brand);">
+    <div style="color:var(--brand); font-weight:600; margin-bottom:10px;">🏪 全店本月目标 (元)</div>
+
+    <div class="fg-row" style="gap:12px; align-items:stretch;">
+      <!-- 左半：全店汇总总目标 -->
+      <div class="fg" style="margin:0; flex:1;">
+        <label style="font-size:11px;color:var(--text-6);">📊 全店汇总总目标</label>
+        <input id="storeMonthlyTotal" type="number" min="0" value="${storeTotal}" style="width:100%; padding:10px; border-radius:6px; border:1px solid var(--brand); font-size:18px; font-weight:bold; color:var(--brand);">
+      </div>
+
+      <!-- 右半：计价、计件上下堆叠 -->
+      <div style="flex:1; display:flex; flex-direction:column; gap:6px;">
+        <div class="fg" style="margin:0;">
+          <label style="font-size:10px;color:var(--text-6);">⚖️ 计价目标（金饰按克）</label>
+          <input id="targetWeight" type="number" min="0" value="${storeWeight}" style="width:100%; padding:6px; border-radius:6px; border:1px solid var(--line-2); font-size:13px;">
+        </div>
+        <div class="fg" style="margin:0;">
+          <label style="font-size:10px;color:var(--text-6);">💎 计件目标（镶嵌按件）</label>
+          <input id="targetPiece" type="number" min="0" value="${storePiece}" style="width:100%; padding:6px; border-radius:6px; border:1px solid var(--line-2); font-size:13px;">
+        </div>
+      </div>
+    </div>
+
+    <!-- ✅ 提示放回原来位置：全店目标区底部，与右侧细分目标底部对齐 -->
+    <div style="font-size:12px; color:var(--text-7); margin-top:10px; padding-top:8px; border-top:1px dashed #e5e7eb;">
+      💡 保存门店目标后，店长【总目标、计价、计件】自动和门店保持一致
+    </div>
+  </div>
+
+  <div style="font-weight:600; margin-bottom:12px; color:var(--text-8);">👤 销售顾问个人目标 (元)</div>
+
+  <div style="max-height:300px; overflow-y:auto; padding-right:4px;">
+    ${salesStaffs.map(s => {
+      const uid = s[S.sUserId];
+      const totalVal = s.monthly_target ?? '';
+      const wVal = s.staff_target_weight ?? '';
+      const pVal = s.staff_target_piece ?? '';
+      return `
+        <div style="background:#fbfbfb; border:1px solid var(--line-3); border-radius:8px; padding:10px; margin-bottom:10px;">
+          <div style="display:flex; align-items:center; gap:10px;">
+            <div style="font-weight:700; font-size:14px; color:#222; flex:0 0 80px;">${esc(s[S.sName])}</div>
+
+            <div class="fg" style="margin:0; flex:1;">
+              <label style="font-size:11px;color:var(--text-6);">📊 个人总目标</label>
+              <input type="number" min="0" class="staff-total-input" data-uid="${uid}" value="${totalVal}" style="width:100%; padding:8px; border-radius:6px; border:1px solid var(--line-2); font-size:15px; font-weight:bold;">
+            </div>
+          </div>
+
+          <div class="fg-row" style="gap:12px; margin-top:8px; padding-left:90px;">
+            <div class="fg" style="margin:0; flex:1;">
+              <label style="font-size:10px;color:var(--text-6);">⚖️ 计价目标</label>
+              <input type="number" min="0" class="staff-w-input" data-uid="${uid}" value="${wVal}" style="width:100%; padding:6px; border-radius:6px; border:1px solid var(--line-2); font-size:13px;">
+            </div>
+            <div class="fg" style="margin:0; flex:1;">
+              <label style="font-size:10px;color:var(--text-6);">💎 计件目标</label>
+              <input type="number" min="0" class="staff-p-input" data-uid="${uid}" value="${pVal}" style="width:100%; padding:6px; border-radius:6px; border:1px solid var(--line-2); font-size:13px;">
+            </div>
+          </div>
+        </div>
+      `;
+    }).join('') || '<div style="color:var(--text-5); font-size:13px; text-align:center;">暂无销售顾问</div>'}
+  </div>
+`
+
+  });
+}
+
+async function openPointsSettings(){
+  closeModal(); const { data, error } = await db.from('system_settings').select('*'); if(error){ toast('读取配置失败：'+error.message, 'error'); openSystemSettings(); return; }
+  const cfg = {}; (data||[]).forEach(r => cfg[r.key] = r.value);
+  openModal('🪙 积分规则设置', `<div style="display:flex;flex-direction:column;gap:14px;">
+    
+    <div style="background:var(--bg);padding:12px;border-radius:8px;border-left:4px solid var(--brand);">
+      <div style="font-weight:600;color:var(--text);margin-bottom:8px;">💰 消费获积分规则</div>
+      <div class="fg-row">
+        <div class="fg"><label>计件类 (1元得多少分)</label><input type="number" id="ratePiece" value="${cfg.points_rate_piece??1}" min="0" step="0.1" style="width:100%;padding:10px;border:1px solid var(--line-2);border-radius:8px;"></div>
+        <div class="fg"><label>计价类 (1元得多少分)</label><input type="number" id="rateWeight" value="${cfg.points_rate_weight??0.5}" min="0" step="0.1" style="width:100%;padding:10px;border:1px solid var(--line-2);border-radius:8px;"></div>
+      </div>
+      <div class="fg-row" style="margin-top:12px;">
+        <div class="fg"><label>转介绍首单奖励积分</label><input type="number" id="referralBonus" value="${cfg.referral_bonus_points??5000}" min="0" style="width:100%;padding:10px;border:1px solid var(--line-2);border-radius:8px;"></div>
+      </div>
+    </div>
+
+    <div style="background:var(--bg);padding:12px;border-radius:8px;border-left:4px solid var(--warn);">
+      <div style="font-weight:600;color:var(--text);margin-bottom:8px;">🛒 积分消耗及限制规则</div>
+      <div class="fg-row" style="margin-top:12px;">
+        <!-- 👇 补上了这个输入框 👇 -->
+        <div class="fg"><label>多少积分抵扣 1 元</label><input type="number" id="pointsDeductRate" value="${cfg.points_deduct_rate??200}" min="1" style="width:100%;padding:10px;border:1px solid var(--line-2);border-radius:8px;"></div>
+      </div>
+      <div class="fg-row" style="margin-top:12px;">
+        <div class="fg"><label>计件类最多抵扣 (%)</label><input type="number" id="maxPercentPiece" value="${cfg.points_deduct_max_percent_piece??50}" min="1" max="100" style="width:100%;padding:10px;border:1px solid var(--line-2);border-radius:8px;"></div>
+        <div class="fg"><label>计价类最多抵扣 (%)</label><input type="number" id="maxPercentWeight" value="${cfg.points_deduct_max_percent_weight??30}" min="1" max="100" style="width:100%;padding:10px;border:1px solid var(--line-2);border-radius:8px;"></div>
+      </div>
+      <div class="fg-row" style="margin-top:12px;">
+        <div class="fg"><label>投资金条/金豆最多抵扣 (%)</label><input type="number" id="maxPercentGold" value="${cfg.points_deduct_max_percent_gold??10}" min="1" max="100" style="width:100%;padding:10px;border:1px solid var(--line-2);border-radius:8px;"></div>
+      </div>
+    </div>
+
+    <div style="background:var(--bg);padding:12px;border-radius:8px;border-left:4px solid var(--danger);">
+      <div style="font-weight:600;color:var(--text);margin-bottom:8px;">⏰ 积分有效期规则</div>
+      <div class="fg-row">
+        <div class="fg"><label>有效天数 (例如365天)</label><input type="number" id="expireDays" value="${cfg.points_expire_days??365}" min="1" style="width:100%;padding:10px;border:1px solid var(--line-2);border-radius:8px;"></div>
+        <div class="fg"><label>过期前提醒天数</label><input type="number" id="noticeDays" value="${cfg.points_expire_notice_days??30}" min="1" style="width:100%;padding:10px;border:1px solid var(--line-2);border-radius:8px;"></div>
+      </div>
+    </div>
+
+    <div style="font-size:12px;color:var(--text-5);background:var(--warn-bg);padding:10px;border-radius:6px;">⚠️ 修改后，新完成的订单才按新规则生效</div>
+    <button class="btn-primary" style="width:100%;padding:12px;" onclick="savePointsSettings()">💾 保存设置</button>
+    <button class="btn-secondary" style="width:100%;padding:12px;" onclick="openSystemSettings()">← 返回</button>
+  </div>`);
+}
+
+async function savePointsSettings(){
+  if(!isSuperAdmin()){ toast('无权限操作', 'error'); return; }
+  const vPiece = document.getElementById('ratePiece').value;
+  const vWeight = document.getElementById('rateWeight').value;
+  const vDeduct = document.getElementById('pointsDeductRate').value;
+  const vMaxPiece = document.getElementById('maxPercentPiece').value;
+  const vMaxWeight = document.getElementById('maxPercentWeight').value;
+  const vMaxGold = document.getElementById('maxPercentGold').value;
+  const vRef = document.getElementById('referralBonus').value;
+  const vExpire = document.getElementById('expireDays').value;
+  const vNotice = document.getElementById('noticeDays').value;
+  
+  const { error } = await db.from('system_settings').upsert([
+    { key:'points_rate_piece', value:vPiece, description:'计件积分比例' }, 
+    { key:'points_rate_weight', value:vWeight, description:'计价积分比例' },
+    { key:'points_deduct_rate', value:vDeduct, description:'积分抵扣比例' },
+    // 👇 替换为这三个独立配置
+    { key:'points_deduct_max_percent_piece', value:vMaxPiece, description:'计件类最多抵扣百分比' },
+    { key:'points_deduct_max_percent_weight', value:vMaxWeight, description:'计价类最多抵扣百分比' },
+    { key:'points_deduct_max_percent_gold', value:vMaxGold, description:'金条最多抵扣百分比' },
+    { key:'referral_bonus_points', value:vRef, description:'转介绍奖励' },
+    { key:'points_expire_days', value:vExpire, description:'积分有效天数' },
+    { key:'points_expire_notice_days', value:vNotice, description:'过期前提醒天数' }
+  ]);
+  
+  if(error){ toast('保存失败：'+error.message, 'error'); }
+  else { 
+    // 更新内存
+    _pointsDeductRate = Number(vDeduct); 
+    _pointsDeductMaxPercentPiece = Number(vMaxPiece);
+    _pointsDeductMaxPercentWeight = Number(vMaxWeight);
+    _pointsDeductMaxPercentGold = Number(vMaxGold);
+    toast('积分规则已保存', 'success'); openSystemSettings(); 
+  }
+}
+async function openPoolSettings(){
+  closeModal();
+  const { data } = await db.from('system_settings').select('key, value').in('key', ['pool_drop_days', 'pool_max_claim']);
+  const cfg = {}; (data||[]).forEach(r => cfg[r.key] = r.value);
+  openFormDrawer({
+    title:'🌊 公海池规则设置', submitText:'保存规则', accent:'#0082ef',
+    onConfirm: async () => {
+      const days = document.getElementById('poolDays').value;
+      const maxClaim = document.getElementById('poolMax').value;
+      if(days <= 0) { toast('掉落天数必须大于0', 'error'); return; }
+      const { error } = await db.from('system_settings').upsert([
+        { key:'pool_drop_days', value: days, description:'多少天未跟进掉落公海' },
+        { key:'pool_max_claim', value: maxClaim, description:'每人每天最多领取数量' }
+      ]);
+      if(error) { toast('保存失败：' + error.message, 'error'); return; }
+      closeFormDrawer(); toast('规则已保存', 'success'); loadPool();
+    },
+    body: `
+      <div class="fg"><label>多少天未跟进掉落公海？</label><input id="poolDays" type="number" value="${cfg.pool_drop_days || 30}" min="1" style="font-size:16px; font-weight:bold;"></div>
+      <div class="fg"><label>每人每天最多可抢多少客户？</label><input id="poolMax" type="number" value="${cfg.pool_max_claim || 10}" min="1" style="font-size:16px; font-weight:bold;"></div>
+    `
+  });
+}
+
+async function manualRunSopScan(){
+  const ok = await appConfirm('确认立即触发全店自动盘客？这会重新计算客户生命周期并派发最新 SOP。', { title:'系统巡检', okText:'执行' });
+  if(!ok) return;
+  toast('正在下发指令，请稍候...', 'warning');
+  try {
+    await callEdgeFn('sop_scan_engine', { source:'manual' });
+    toast('✅ 全店自动盘客指令已执行完毕！', 'success'); loadCockpit();
+  } catch(e) { toast('执行失败：'+e.message, 'error'); }
+}
+
+async function openAuditSettings() {
+  closeModal();
+  const { data } = await db.from('system_settings').select('key, value').in('key', ['audit_discount_piece', 'audit_discount_weight']);
+  const cfg = {}; (data||[]).forEach(r => cfg[r.key] = r.value);
+
+  openFormDrawer({
+    title: '⚖️ 折扣与克减审批设置', submitText: '保存设置', accent: '#e37400',
+    onConfirm: async () => {
+      const vPiece = document.getElementById('auditPiece').value;
+      const vWeight = document.getElementById('auditWeight').value;
+      if (isNaN(vPiece) || isNaN(vWeight)) { toast('请输入有效数字', 'error'); return; }
+      
+      const { error } = await db.from('system_settings').upsert([
+        { key:'audit_discount_piece', value: vPiece, description:'计件低于几折需审批' },
+        { key:'audit_discount_weight', value: vWeight, description:'计价克减达到多少元需审批' }
+      ]);
+      if(error) { toast('保存失败：' + error.message, 'error'); return; }
+      closeFormDrawer(); toast('规则已保存', 'success');
+    },
+    body: `
+      <div style="font-size:13px;color:var(--text-2);line-height:1.6;margin-bottom:16px;">
+        当前规则：<br>
+        - 计件类商品：收银员打出的折扣 <b>低于</b> 设定值，订单转为“待审核”。<br>
+        - 计价类商品：每克减价金额 <b>达到或超过</b> 设定值，订单转为“待审核”。
+      </div>
+      <div class="fg-row">
+        <div class="fg"><label>计件类最低折扣审批线 (折)</label><input id="auditPiece" type="number" step="0.1" value="${cfg.audit_discount_piece || 6}" placeholder="如填 6，代表低于6折拦截"></div>
+        <div class="fg"><label>计价类克减审批线 (元/克)</label><input id="auditWeight" type="number" step="1" value="${cfg.audit_discount_weight || 50}" placeholder="如填 50，代表克减50元拦截"></div>
+      </div>
+<div class="fg">
+  <label>订单抹零/进位最大金额(元)</label>
+  <input type="number" step="0.01" min="0" data-key="order_max_round_amount" placeholder="默认50">
+  <div class="tip-text">手动抹零、向上进位不能超过该金额，0代表不限制</div>
+</div>
+
+    `
+  });
+}
+
+/* ================== 4. 数据运维与回收站 ================== */
+async function openAuditLogs() {
+  const { data, error } = await db.from('audit_logs').select('*').order('created_at', { ascending: false }).limit(100);
+  if (error) { toast('获取日志失败', 'error'); return; }
+
+  // 动作与字段的中文映射，避免店长看到一串英文枚举和裸 JSON
+  const ACTION_CN = {
+    DELETE_CUSTOMER: '删除客户', TRANSFER_CUSTOMER: '转移客户', BATCH_EDIT_CUSTOMERS: '批量修改客户',
+    DELETE_ORDER: '删除订单', ORDER_STATUS: '订单状态变更',
+    FORCE_DELETE_CUSTOMER: '彻底删除客户', FORCE_DELETE_ORDER: '彻底删除订单', CLEAR_RECYCLE_BIN: '清空回收站'
+  };
+  const KEY_CN = {
+    phone: '手机号', old_owner: '原归属', new_owner: '新归属', updateData: '修改内容',
+    msg: '说明', customers: '客户数', orders: '订单数',
+    from: '原状态', to: '新状态', special: '类型', approve: '审批意见', reason: '取消原因',
+    customer: '客户', tagId: '标签'
+  };
+  const rows = (data || []).map(log => {
+    const d = log.detail;
+    const detailText = d && typeof d === 'object'
+      ? Object.entries(d)
+          .filter(([, v]) => v !== null && v !== undefined && v !== '')
+          .map(([k, v]) => `${KEY_CN[k] || k}：${typeof v === 'object' ? JSON.stringify(v) : v}`)
+          .join(' · ')
+      : '';
+    return `
+    <div style="padding:12px;border-bottom:1px solid var(--line-3);font-size:13px;display:flex;justify-content:space-between;">
+      <div>
+        <span style="font-weight:600;color:var(--brand);">${esc(log.operator_name)}</span>
+        <span style="background:var(--bg-2);padding:2px 6px;border-radius:4px;margin:0 6px;">${esc(ACTION_CN[log.action] || log.action)}</span>
+        <span style="color:var(--text-8);">${esc(log.target_name)}</span>
+        ${detailText ? `<div style="color:var(--text-5);font-size:11px;margin-top:4px;">${esc(detailText)}</div>` : ''}
+      </div>
+      <div style="color:var(--text-5);font-size:11px;flex-shrink:0;">${fmtMsgTime(log.created_at).abs}</div>
+    </div>`;
+  }).join('');
+  openModal('🛡️ 敏感操作审计日志', `<div style="max-height:500px;overflow-y:auto;background:var(--white);border-radius:8px;">${rows || '<div style="text-align:center;padding:30px;color:var(--text-5);">暂无审计记录</div>'}</div>`);
+}
+
+async function openRecycleBin() {
+  if(!isAdmin()) { toast('仅店长或超级管理员可操作回收站', 'error'); return; }
+  openModal('🗑️ 数据回收站', '<div style="text-align:center;padding:20px;">加载中...</div>');
+  const [custRes, orderRes] = await Promise.all([
+    db.from('customers').select('id,name,phone,created_at').eq('is_deleted', true).order('created_at', {ascending: false}),
+    db.from('orders').select('id,order_no,total_amount,created_at').eq('is_deleted', true).order('created_at', {ascending: false})
+  ]);
+  const custs = custRes.data || [];
+  const orders = orderRes.data || [];
+  if(!custs.length && !orders.length) {
+    document.getElementById('modalBody').innerHTML = '<div style="text-align:center;padding:40px;color:var(--text-5);">回收站空空如也~</div>'; return;
+  }
+  const custHtml = custs.map(c => `
+    <div style="display:flex;justify-content:space-between;align-items:center;padding:10px;border-bottom:1px solid var(--line-3);">
+      <div><span style="font-weight:600;">${esc(c.name)}</span> <span style="color:var(--text-5);font-size:12px;">${esc(c.phone)}</span></div>
+      <div style="display:flex;gap:8px;">
+        ${isSuperAdmin() ? `<button class="link-btn green" onclick="restoreCustomer(${c.id})">♻️ 恢复</button>
+        <button class="link-btn danger" onclick="forceDeleteCustomer(${c.id}, '${jsAttr(c.name)}')">🗑 彻底删除</button>` : '<span style="color:#ccc;font-size:12px;">(仅超管可操作)</span>'}
+      </div>
+    </div>
+  `).join('');
+  const orderHtml = orders.map(o => `
+    <div style="display:flex;justify-content:space-between;align-items:center;padding:10px;border-bottom:1px solid var(--line-3);">
+      <div><span style="font-weight:600;">${esc(o.order_no)}</span> <span style="color:var(--danger);font-size:12px;">¥${fmt(o.total_amount)}</span></div>
+      <div style="display:flex;gap:8px;">
+        <button class="link-btn green" onclick="restoreOrder(${o.id})">♻️ 恢复</button>
+        <button class="link-btn danger" onclick="forceDeleteOrder(${o.id}, '${jsAttr(o.order_no)}')">🗑 彻底删除</button>
+      </div>
+    </div>
+  `).join('');
+  document.getElementById('modalBody').innerHTML = `
+    <div style="display:flex;justify-content:flex-end;margin-bottom:10px;">
+      ${isSuperAdmin() ? `<button class="btn-primary" style="background:var(--danger);padding:6px 12px;font-size:12px;" onclick="clearRecycleBin()">⚠️ 一键清空全站回收站</button>` : ''}
+    </div>
+    <div style="margin-bottom:20px;">
+      <div style="font-weight:600;color:var(--brand);margin-bottom:10px;border-bottom:2px solid var(--brand);padding-bottom:4px;">客户档案 (${custs.length})</div>
+      ${custHtml || '<div style="color:var(--text-5);font-size:12px;">无已删除客户</div>'}
+    </div>
+    <div>
+      <div style="font-weight:600;color:var(--warn);margin-bottom:10px;border-bottom:2px solid var(--warn);padding-bottom:4px;">历史订单 (${orders.length})</div>
+      ${orderHtml || '<div style="color:var(--text-5);font-size:12px;">无已删除订单</div>'}
+    </div>
+  `;
+}
+
+async function forceDeleteCustomer(id, name) {
+  if (!isSuperAdmin()) { toast('无权操作：只有超级管理员可以彻底销毁客户', 'error'); return; }
+  const ok = await appConfirm(`⚠️ 警告：确定要【彻底销毁】客户「${name}」吗？\n此操作将同时销毁关联的订单及所有记录，绝对不可恢复！`, { title: '高危操作', okText: '确认销毁' });
+  if(!ok) return;
+  try {
+    const { data: ords } = await db.from('orders').select('id').eq('customer_id', id);
+    const oids = (ords || []).map(o => o.id);
+    if (oids.length) {
+      await db.from('order_items').delete().in('order_id', oids);
+      await db.from('orders').delete().in('id', oids);
+    }
+    await db.from('followups').delete().eq('customer_id', id);
+    await db.from('points_history').delete().eq('customer_id', id);
+    await db.from('customer_tags').delete().eq('customer_id', id);
+    await db.from('sop_tasks').delete().eq('customer_id', id);
+    await db.from('sop_warnings').delete().eq('customer_id', id);
+    await db.from('reminders').delete().eq('customer_id', id);
+    await db.from('after_sales_tickets').delete().eq('customer_id', id); // 👈 新增：售后工单
+    const { data: delData, error } = await db.from('customers').delete().eq('id', id).select('id');
+    if (error) throw error;
+    if (!delData || delData.length === 0) throw new Error('数据库拦截了删除，可能仍有关联数据未清理干净');
+    await logAudit('FORCE_DELETE_CUSTOMER', id, name, { msg: '彻底删除客户及其所有关联数据' });
+    toast('已彻底销毁客户数据', 'success'); openRecycleBin(); loadCustomers();
+  } catch(e) { toast('销毁失败：' + e.message, 'error'); }
+}
+
+async function forceDeleteOrder(id, orderNo) {
+  if (!isAdmin()) { toast('无权操作：只有店长或超级管理员可以彻底销毁订单', 'error'); return; }
+  const ok = await appConfirm(`⚠️ 警告：确定要【彻底销毁】订单「${orderNo}」吗？\n\n此操作将同时销毁其商品明细，绝对不可恢复！`, { title: '高危操作', okText: '确认销毁' });
+  if(!ok) return;
+  try {
+    await db.from('order_items').delete().eq('order_id', id);
+    const { data: deletedRows, error } = await db.from('orders').delete().eq('id', id).select('id');
+    if(error) throw error;
+    if (!deletedRows || deletedRows.length === 0) throw new Error('可能由于权限限制或外键卡住，未能彻底删除');
+    await logAudit('FORCE_DELETE_ORDER', id, orderNo, { msg: '彻底删除订单及明细' });
+    toast('已彻底销毁订单', 'success'); openRecycleBin();
+  } catch(e) { toast('销毁失败：' + e.message, 'error'); }
+}
+
+async function clearRecycleBin() {
+  const p1 = prompt('🚨 极度危险：这将永久清空全站回收站里的所有客户和订单！\n输入 YES 继续：');
+  if(p1 !== 'YES') return;
+  const p2 = prompt('最后确认：再输入一次 YES 执行毁灭操作：');
+  if(p2 !== 'YES') return;
+  toast('正在清空回收站，请稍候...', 'warning');
+  try {
+    const { data: dCusts } = await db.from('customers').select('id').eq('is_deleted', true);
+    const { data: dOrds } = await db.from('orders').select('id').eq('is_deleted', true);
+    const cids = (dCusts||[]).map(c=>c.id); const softOids = (dOrds||[]).map(o=>o.id);
+    let allOids = [...softOids];
+    if (cids.length) {
+      const { data: extraOrds } = await db.from('orders').select('id').in('customer_id', cids);
+      if (extraOrds) allOids = [...new Set([...allOids, ...extraOrds.map(o => o.id)])];
+    }
+    if (allOids.length) {
+      await db.from('order_items').delete().in('order_id', allOids);
+      await db.from('orders').delete().in('id', allOids);
+    }
+    if (cids.length) {
+      await db.from('followups').delete().in('customer_id', cids);
+      await db.from('points_history').delete().in('customer_id', cids);
+      await db.from('customer_tags').delete().in('customer_id', cids);
+      await db.from('sop_tasks').delete().in('customer_id', cids);
+      await db.from('sop_warnings').delete().in('customer_id', cids);
+      await db.from('reminders').delete().in('customer_id', cids);
+      await db.from('after_sales_tickets').delete().in('customer_id', cids); // 👈 新增：售后工单
+      const { error: cErr } = await db.from('customers').delete().in('id', cids);
+      if(cErr) throw cErr;
+    }
+    await logAudit('CLEAR_RECYCLE_BIN', 'all', '清空回收站', { customers: cids.length, orders: allOids.length });
+    toast('✅ 回收站已彻底清空', 'success'); openRecycleBin(); invalidateAllCaches();
+  } catch(e) { toast('清空失败：' + e.message, 'error'); }
+}
+
+async function restoreCustomer(id) {
+  const { error } = await db.from('customers').update({ is_deleted: false }).eq('id', id);
+  if(error) { toast('恢复失败', 'error'); return; }
+  toast('客户已恢复至列表'); openRecycleBin(); loadCustomers();
+}
+async function restoreOrder(id) {
+  const { error } = await db.from('orders').update({ is_deleted: false }).eq('id', id);
+  if(error) { toast('恢复失败', 'error'); return; }
+  toast('订单已恢复至列表'); openRecycleBin(); invalidateOrderCache(); loadOrders();
+}
+
+// 👇 补全了所有表
+const BACKUP_TABLES = [
+  { name:'staff_roles', label:'员工与角色' },
+  { name:'customers', label:'客户档案' }, 
+  { name:'orders', label:'订单主表' }, 
+  { name:'order_items', label:'订单明细' },
+  { name:'followups', label:'跟进记录' }, 
+  { name:'after_sales_tickets', label:'售后工单' },
+  { name:'points_history', label:'积分流水' }, 
+  { name:'tags', label:'标签字典' },
+  { name:'customer_tags', label:'客户-标签关联' }, 
+  { name:'sop_tasks', label:'SOP 任务' }, 
+  { name:'sop_warnings', label:'SOP 告警' },
+  { name:'reminders', label:'个人待办' }, 
+  { name:'messages', label:'站内消息' }, 
+  { name:'scripts', label:'话术库' }, 
+  { name:'marketing_events', label:'营销日历' },
+  { name:'daily_stats', label:'每日业绩汇总' },
+  { name:'system_settings', label:'系统配置' }
+];
+
+// 👇 补全了清空顺序（先删子表，再删父表，避免外键报错）
+const BACKUP_CLEAR_ORDER = [
+  'customer_tags', 'order_items', 'points_history', 'followups', 'after_sales_tickets',
+  'reminders', 'sop_warnings', 'sop_tasks', 'messages', 'orders', 'daily_stats', 
+  'marketing_events', 'tags', 'scripts', 'customers', 'staff_roles', 'system_settings'
+];
+
+const TABLE_PK = { system_settings: 'key' };
+
+function _clearTable(t){
+  if (t === 'customer_tags') return db.from(t).delete().not('customer_id', 'is', null);
+  const pk = TABLE_PK[t] || 'id';
+  return pk === 'key' ? db.from(t).delete().neq('key','') : db.from(t).delete().neq('id', 0);
+}
+
+function downloadBackupJson(obj, filename){ 
+  const blob = new Blob([JSON.stringify(obj, null, 2)], { type:'application/json' }); 
+  const url = URL.createObjectURL(blob); 
+  const a = document.createElement('a'); 
+  a.href = url; 
+  a.download = filename + '.json'; 
+  a.click(); 
+  URL.revokeObjectURL(url); 
+}
+
+// 突破 1000 条限制，全量抓取表数据
+async function fetchAllData(tableName) {
+  // 使用id游标分页，规避offset偏移并发漏数据
+  let allData = [];
+  let lastId = 0;
+  const pageSize = 1000;
+  while(true){
+    const { data, error } = await db.from(tableName)
+      .select('*')
+      .gt('id', lastId)
+      .order('id', {ascending:true})
+      .limit(pageSize);
+    if(error) throw error;
+    if(!data || data.length === 0) break;
+    allData = allData.concat(data);
+    lastId = Number(data[data.length - 1].id);
+    if(data.length < pageSize) break;
+  }
+  return allData;
+}
+
+/**
+ * 逐表全量抓取，单表失败不影响其他表
+ * @param {{name:string,label:string}[]} tables
+ * @returns {Promise<Object>} { 表名: 数据[] | {error} }
+ */
+async function collectTables(tables){
+  const result = {};
+  for(const t of tables){
+    try{
+      result[t.name] = (await fetchAllData(t.name)) || [];
+    }catch(e){
+      result[t.name] = { error: e.message };
+    }
+  }
+  return result;
+}
+
+async function backupDatabase(){
+  if(!isSuperAdmin()){ toast('无权限操作', 'error'); return; } 
+  const ok = await appConfirm('将导出全部业务表为 JSON 文件，继续？', { title:'备份数据', okText:'开始' }); 
+  if(!ok) return;
+  
+  toast('正在提取数据，数据较多请稍候...', 'warning');
+  const result = await collectTables(BACKUP_TABLES);
+  downloadBackupJson(result, 'crm_backup_'+todayLocal()); 
+  toast('备份已下载', 'success');
+}
+
+function openBackupSelectDialog(){
+  const rows = BACKUP_TABLES.map(t => `
+  <label style="display:flex;align-items:center;gap:8px;padding:8px 10px;border:1px solid var(--line-3);border-radius:8px;margin-bottom:6px;cursor:pointer;">
+    <input type="checkbox" class="bk-check" value="${t.name}" checked><span style="font-weight:500;">${esc(t.label)}</span><span style="font-size:11px;color:var(--text-4);margin-left:auto;">${t.name}</span>
+  </label>`).join('');
+  openModal('📦 按表选择性导出', `<div style="display:flex;flex-direction:column;gap:12px;">
+  <div style="display:flex;gap:12px;font-size:13px;"><a href="javascript:void(0)" onclick="bkCheckAll(true)" style="color:var(--brand);">全选</a><a href="javascript:void(0)" onclick="bkCheckAll(false)" style="color:var(--brand);">全不选</a></div>
+  <div>${rows}</div>
+  <button class="btn-primary" style="width:100%;padding:12px;" onclick="exportSelectedTables()">导出所选表 JSON</button>
+  <button class="btn-secondary" style="width:100%;padding:12px;" onclick="openSystemSettings()">← 返回</button></div>`);
+}
+function bkCheckAll(flag){ document.querySelectorAll('.bk-check').forEach(c => c.checked = flag); }
+
+async function exportSelectedTables(){
+  const chosen = [...document.querySelectorAll('.bk-check:checked')].map(c => c.value); 
+  if(!chosen.length){ toast('请至少勾选一张表', 'error'); return; }
+  
+  toast('正在提取数据，请稍候...', 'warning');
+  const result = await collectTables(BACKUP_TABLES.filter(t => chosen.includes(t.name)));
+  downloadBackupJson(result, 'crm_tables_'+todayLocal()); 
+  toast('所选表已导出', 'success');
+}
+
+async function clearAllData(){
+  if(!isSuperAdmin()){ toast('无权限操作', 'error'); return; }
+  if(prompt('⚠️ 将删除所有业务数据，不可恢复！\n输入 YES 继续：') !== 'YES'){ toast('已取消'); return; }
+  if(prompt('最后确认：再输入一次 YES 执行清空：') !== 'YES'){ toast('已取消'); return; }
+  for(const t of BACKUP_CLEAR_ORDER){
+    try{ const { error } = await _clearTable(t); if(error) console.warn('清空 '+t+' 失败', error.message); }catch(e){ console.warn(t, e); }
+  }
+  invalidateAllCaches(); toast('已清空全部业务数据'); closeModal(); loadCustomers();
+}
+
+let _restoreParsed = null;
+function openRestoreDialog(){
+  _restoreParsed = null;
+  openModal('📥 一键恢复数据', `<div style="display:flex;flex-direction:column;gap:12px;">
+  <input type="file" id="restoreFile" accept=".json" style="width:100%;padding:10px;border:1px solid var(--line-2);border-radius:8px;">
+  <div id="restoreTableList" style="max-height:260px;overflow-y:auto;display:none;"></div>
+  <div id="restoreWarn" style="font-size:12px;color:var(--danger);display:none;"></div>
+  <button class="btn-primary" style="width:100%;padding:12px;background:var(--warn);" onclick="startRestore()">开始恢复</button>
+  <button class="btn-secondary" style="width:100%;padding:12px;" onclick="openSystemSettings()">← 返回</button></div>`);
+  setTimeout(() => { const fi = document.getElementById('restoreFile'); fi?.addEventListener('change', onRestoreFilePicked); }, 50);
+}
+
+function onRestoreFilePicked(){
+  const fi = document.getElementById('restoreFile'); if(!fi || !fi.files.length) return;
+  const file = fi.files[0];
+  if(file.size > 50*1024*1024){ document.getElementById('restoreWarn').style.display = 'block'; document.getElementById('restoreWarn').textContent = '备份文件过大（超过 50MB）'; return; }
+  const reader = new FileReader();
+  reader.onload = () => {
+    try{
+      const data = JSON.parse(reader.result);
+      const parsed = data.tables && typeof data.tables === 'object' ? data.tables : data;
+      const knownNames = new Set(BACKUP_TABLES.map(t => t.name));
+      const matched = Object.keys(parsed).filter(k => knownNames.has(k) && Array.isArray(parsed[k]));
+      if(!matched.length) throw new Error('备份文件中未包含已知业务表数据');
+      _restoreParsed = parsed; renderRestoreChecks();
+    }catch(err){ _restoreParsed = null; document.getElementById('restoreTableList').style.display = 'none'; document.getElementById('restoreWarn').style.display = 'block'; document.getElementById('restoreWarn').textContent = '备份文件校验失败：'+err.message; }
+  };
+  reader.readAsText(file);
+}
+
+function renderRestoreChecks(){
+  const list = document.getElementById('restoreTableList'); const warn = document.getElementById('restoreWarn');
+  if(!_restoreParsed){ list.style.display = 'none'; return; }
+  const present = BACKUP_TABLES.filter(t => Array.isArray(_restoreParsed[t.name]));
+  list.innerHTML = present.map(t => `
+  <label style="display:flex;align-items:center;gap:8px;padding:8px 10px;border:1px solid var(--line-3);border-radius:8px;margin-bottom:6px;cursor:pointer;">
+    <input type="checkbox" class="rs-check" value="${t.name}" checked><span style="font-weight:500;">${esc(t.label)}</span><span style="font-size:11px;color:var(--text-4);margin-left:auto;">${(_restoreParsed[t.name]||[]).length} 条</span>
+  </label>`).join('');
+  list.style.display = 'block'; warn.style.display = 'none';
+}
+
+async function startRestore(){
+  if(!isSuperAdmin()){ toast('仅超级管理员可执行数据恢复', 'error'); return; }
+  if(!_restoreParsed){ toast('请先选择有效的备份 JSON 文件', 'error'); return; }
+  const chosen = [...document.querySelectorAll('.rs-check:checked')].map(c => c.value);
+  if(!chosen.length){ toast('请至少勾选一张表', 'error'); return; }
+  if(prompt('⚠️ 恢复将先清空数据，主键重复会被覆盖！\n输入 YES 继续：') !== 'YES'){ toast('已取消'); return; }
+  if(prompt('最后确认：再输入一次 YES 执行恢复：') !== 'YES'){ toast('已取消'); return; }
+  const okTables = [], failTables = []; const clearSet = new Set(chosen);
+  for(const t of BACKUP_CLEAR_ORDER){
+    if(!clearSet.has(t)) continue;
+    try{ const { error } = await _clearTable(t); if(error) throw error; }
+    catch(e){ toast('清空阶段失败：'+t+' '+e.message, 'error'); invalidateAllCaches(); loadCustomers(); return; }
+  }
+  for(const t of BACKUP_TABLES){
+    if(!chosen.includes(t.name)) continue;
+    const rows = _restoreParsed[t.name] || []; if(!rows.length) continue;
+    try{
+      for(let i = 0; i < rows.length; i += 50){ const { error: upErr } = await db.from(t.name).upsert(rows.slice(i, i+50)); if(upErr) throw upErr; }
+      okTables.push(t.label);
+    }catch(e){ failTables.push(t.label+'：'+e.message); break; }
+  }
+  if(failTables.length){ toast('恢复中断：'+failTables.join('；'), 'error'); } else { toast('数据恢复完成：'+okTables.join('、'), 'success'); }
+  invalidateAllCaches(); closeModal(); loadCustomers();
+}
+async function openPointAdjustDialog(presetCustId){
+  const { data: rows } = await db.from(S.cust).select('id,name,phone,current_points').order('name');
+  const opts = (rows||[]).map(c => `<option value="${c.id}" ${presetCustId && Number(presetCustId) === Number(c.id) ? 'selected' : ''}>${esc(c.name)}（${esc(c.phone||'')}）🪙${c.current_points||0}</option>`).join('');
+  openModal('✏️ 手动调整积分', `<div style="display:flex;flex-direction:column;gap:12px;">
+<div><label style="display:block;margin-bottom:6px;font-weight:500;">选择客户</label><select id="paCustomer" style="width:100%;padding:10px;border:1px solid var(--line-2);border-radius:8px;">${opts}</select></div>
+<div><label style="display:block;margin-bottom:6px;font-weight:500;">变动积分（正数加/负数减）</label><input type="number" id="paAmount" style="width:100%;padding:10px;border:1px solid var(--line-2);border-radius:8px;"></div>
+<div><label style="display:block;margin-bottom:6px;font-weight:500;">原因（必填）</label><textarea id="paReason" rows="2" style="width:100%;padding:10px;border:1px solid var(--line-2);border-radius:8px;"></textarea></div>
+<button class="btn-primary" style="width:100%;padding:12px;" onclick="submitPointAdjust()">提交</button>
+<button class="btn-secondary" style="width:100%;padding:12px;" onclick="openSystemSettings()">← 返回</button></div>`);
+}
+
+async function submitPointAdjust(){
+  if(!isAdmin()){ toast('无权限操作', 'error'); return; }
+  const cid = document.getElementById('paCustomer').value;
+  const amt = Number(document.getElementById('paAmount').value);
+  const reason = document.getElementById('paReason').value.trim();
+  if(!cid || !amt || !reason){ toast('请填写完整信息', 'error'); return; }
+  const { data: c } = await db.from(S.cust).select('current_points').eq('id', Number(cid)).maybeSingle();
+  if(!c){ toast('客户不存在', 'error'); return; }
+  const newBal = (Number(c.current_points) || 0) + amt;
+  if(newBal < 0){ toast('扣减后积分不能为负', 'error'); return; }
+  if(!lockEnter('pointsAdjust')) return;
+  let historyId = null;
+  try{
+    const { data: hist, error } = await db.from('points_history').insert([{ customer_id: Number(cid), change_amount: amt, balance_after: newBal, reason, created_at: new Date().toISOString() }]).select('id');
+    if(error){ toast('写入失败：'+error.message, 'error'); return; }
+    historyId = hist && hist[0] ? hist[0].id : null;
+    const { error: custErr } = await db.from(S.cust).update({ current_points: newBal }).eq('id', Number(cid));
+    if(custErr){
+      if(historyId){ try{ await db.from('points_history').delete().eq('id', historyId); }catch(rb){ console.warn('[积分] 回滚积分流水失败，可能产生重复记录', rb); } }
+      toast('积分余额更新失败，已回滚', 'error'); return;
+    }
+  }finally{ lockExit('pointsAdjust'); }
+  const _cc = (window._customers||[]).find(x => String(x.id) === String(cid)); if(_cc) _cc.current_points = newBal;
+  if(_profileCust && String(_profileCust.id) === String(cid)) _profileCust.current_points = newBal;
+  toast('积分已调整，当前余额 '+newBal); closeModal();
+  if(_profileCust && Number(_profileCust.id) === Number(cid)){ openProfile(cid); }
+  loadCustomers();
+}
+
+
+/* ================== 3.5 提成点数配置（三轨制 + 管理岗） ================== */
+// 销售三轨：计价 / 计件 / 金条（按各明细行金额计提，逻辑在 v_monthly_commissions 视图）
+// 管理岗：店长 / 其他行政非销售（按全店当月净业绩百分点计提，逻辑在 v_monthly_manage_commissions 视图）
+function _pct(v, def){ var n = Number((v === undefined || v === null) ? def : v); return n; }
+async function openCommissionSettings(){
+  if(!isSuperAdmin()){ toast('无权限操作', 'error'); return; }
+  closeModal();
+  const { data, error } = await db.from('commission_settings').select('*').eq('id', 1).maybeSingle();
+  if(error){ toast('读取提成配置失败：' + error.message, 'error'); openSystemSettings(); return; }
+  const c = data || {};
+
+  var secSales =
+    '<div style="background:var(--bg);padding:12px;border-radius:8px;border-left:4px solid var(--success);margin-bottom:14px;">' +
+      '<div style="font-weight:600;color:var(--text);margin-bottom:8px;">\uD83D\uDC64 销售岗三轨提成（按各明细行实付金额计提）</div>' +
+      '<div class="fg-row">' +
+        '<div class="fg"><label>计价类提成 (%)</label><input id="cfgRateWeight" type="number" step="0.01" value="' + _pct(c.rate_by_weight, 1) + '" style="width:100%;padding:10px;border:1px solid var(--line-2);border-radius:8px;"><small style="color:var(--text-5);">默认 1%</small></div>' +
+        '<div class="fg"><label>计件类提成 (%)</label><input id="cfgRatePiece" type="number" step="0.01" value="' + _pct(c.rate_by_piece, 5) + '" style="width:100%;padding:10px;border:1px solid var(--line-2);border-radius:8px;"><small style="color:var(--text-5);">默认 5%</small></div>' +
+      '</div>' +
+      '<div class="fg-row" style="margin-top:8px;">' +
+        '<div class="fg"><label>金条/金豆提成 (%)</label><input id="cfgRateGold" type="number" step="0.001" value="' + _pct(c.rate_by_gold, 0.1) + '" style="width:100%;padding:10px;border:1px solid var(--line-2);border-radius:8px;"><small style="color:var(--text-5);">默认 0.1%</small></div>' +
+        '<div class="fg"><label>足金回收提成 (元/克)</label><input id="cfgRcGold" type="number" step="0.01" value="' + _pct(c.recycle_per_gram_gold, 1) + '" style="width:100%;padding:10px;border:1px solid var(--line-2);border-radius:8px;"><small style="color:var(--text-5);">默认 1 元/克</small></div>' +
+      '</div>' +
+      '<div class="fg-row" style="margin-top:8px;">' +
+        '<div class="fg"><label>非足金回收提成 (元/克)</label><input id="cfgRcOther" type="number" step="0.01" value="' + _pct(c.recycle_per_gram_other, 2) + '" style="width:100%;padding:10px;border:1px solid var(--line-2);border-radius:8px;"><small style="color:var(--text-5);">默认 2 元/克（22K/18K/铂金/钯金）</small></div>' +
+        '<div class="fg"></div>' +
+      '</div>' +
+      '<div style="font-size:12px;color:var(--text-6);margin-top:8px;line-height:1.6;">旧料回收提成按克计提 = 足金克重 × 足金单价 + 非足金克重 × 非足金单价。只对独立回收单计提；订单里"以旧换新"的回收料只并入克重统计，不重复计提成。</div>' +
+    '</div>';
+
+  var secDeduct =
+    '<div style="background:var(--bg);padding:12px;border-radius:8px;border-left:4px solid var(--warn);margin-bottom:14px;">' +
+      '<div style="font-weight:600;color:var(--text);margin-bottom:8px;">\uD83D\uDEE1\uFE0F 各品类积分抵扣上限（与下单熔断、提成口径一致）</div>' +
+      '<div class="fg-row">' +
+        '<div class="fg"><label>计价类抵扣上限 (%)</label><input id="cfgMaxDWeight" type="number" step="1" value="' + _pct(c.max_deduct_rate_weight, 50) + '" style="width:100%;padding:10px;border:1px solid var(--line-2);border-radius:8px;"><small style="color:var(--text-5);">默认 50%</small></div>' +
+        '<div class="fg"><label>计件类抵扣上限 (%)</label><input id="cfgMaxDPiece" type="number" step="1" value="' + _pct(c.max_deduct_rate_piece, 30) + '" style="width:100%;padding:10px;border:1px solid var(--line-2);border-radius:8px;"><small style="color:var(--text-5);">默认 30%</small></div>' +
+        '<div class="fg"><label>金条抵扣上限 (%)</label><input id="cfgMaxDGold" type="number" step="1" value="' + _pct(c.max_deduct_rate_gold, 10) + '" style="width:100%;padding:10px;border:1px solid var(--line-2);border-radius:8px;"><small style="color:var(--text-5);">默认 10%</small></div>' +
+      '</div>' +
+    '</div>';
+
+  var secManager =
+    '<div style="background:var(--bg);padding:12px;border-radius:8px;border-left:4px solid var(--brand);margin-bottom:14px;">' +
+      '<div style="font-weight:600;color:var(--text);margin-bottom:8px;">\uD83C\uDFEA 管理 / 行政非销售岗提成（按全店当月净业绩百分点计提）</div>' +
+      '<div class="fg-row">' +
+        '<div class="fg"><label>店长提成 (%)</label><input id="cfgRateManager" type="number" step="0.01" value="' + _pct(c.rate_store_manager, 0.5) + '" style="width:100%;padding:10px;border:1px solid var(--line-2);border-radius:8px;"><small style="color:var(--text-5);">默认 0.5%（按全店当月业绩）</small></div>' +
+        '<div class="fg"><label>其他行政非销售提成 (%)</label><input id="cfgRateAdmin" type="number" step="0.01" value="' + _pct(c.rate_admin, 0.2) + '" style="width:100%;padding:10px;border:1px solid var(--line-2);border-radius:8px;"><small style="color:var(--text-5);">默认 0.2%（财务/文员等非销售岗）</small></div>' +
+      '</div>' +
+      '<div style="font-size:12px;color:var(--text-6);margin-top:6px;line-height:1.6;">管理岗提成 = 全店当月净业绩（订单总额扣掉积分抵扣后）× 对应百分点。店长若同时亲自成单，其个人销售提成照常另计，二者不冲突。</div>' +
+    '</div>';
+
+  var tip = '<div style="font-size:12px;color:var(--text-5);background:var(--warn-bg);padding:10px;border-radius:6px;">\u26A0\uFE0F 界面按百分比填写，存库自动转小数。保存后业绩报表实时生效。</div>';
+
+  openFormDrawer({
+    title: '\uD83D\uDCA0 提成点数配置', submitText: '保存提成设置', accent: '#1e8e3e',
+    onConfirm: async () => {
+      const g = (id) => document.getElementById(id).value;
+      const rw = g('cfgRateWeight'), rp = g('cfgRatePiece'), rg = g('cfgRateGold');
+      const dw = g('cfgMaxDWeight'), dp = g('cfgMaxDPiece'), dg = g('cfgMaxDGold');
+      const rsm = g('cfgRateManager'), ra = g('cfgRateAdmin'), rgold = g('cfgRcGold'), rother = g('cfgRcOther');
+      const all = [rw,rp,rg,dw,dp,dg,rsm,ra,rgold,rother];
+      if (all.some(v => v === '' || isNaN(Number(v)))) { toast('请完整填写所有比例', 'error'); return; }
+      const payload = {
+        id: 1,
+        rate_by_weight:        Number(rw),
+        rate_by_piece:         Number(rp),
+        rate_by_gold:          Number(rg),
+        recycle_per_gram_gold:  Number(rgold),
+        recycle_per_gram_other: Number(rother),
+        max_deduct_rate_weight: Number(dw),
+        max_deduct_rate_piece:  Number(dp),
+        max_deduct_rate_gold:   Number(dg),
+        rate_store_manager:    Number(rsm),
+        rate_admin:            Number(ra),
+        updated_at: new Date().toISOString()
+      };
+      const { error: upErr } = await db.from('commission_settings').upsert(payload, { onConflict: 'id' });
+      if (upErr) { toast('保存失败：' + upErr.message, 'error'); return; }
+      closeFormDrawer(); toast('\u2705 提成设置已保存，业绩报表将自动按新点数计算', 'success');
+    },
+    body: secSales + secDeduct + secManager + tip
+  });
+}

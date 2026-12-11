@@ -1,0 +1,15 @@
+# 压缩包备份（版本控制里不需要，git 自己就是备份）
+*.zip
+*.7z
+
+# 快照目录
+.snapshots/
+_crm_backup_*/
+
+# 系统与编辑器杂项
+Thumbs.db
+desktop.ini
+.DS_Store
+.vscode/
+node_modules/
+*.log

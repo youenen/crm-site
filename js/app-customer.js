@@ -1,0 +1,1356 @@
+// ==========================================
+// app-customer.js - 客户管理、360画像、公海池
+// ==========================================
+let _custPage = 1, _custPageSize = (window.CONFIG?.RULES?.PAGE_SIZE) || 10, _custTotalCount = 0, _custLoading = false;
+let _custGroup = 'all', _drillCustIds = null, _prefillCustInfo = null;
+let _profileCust = null, _profileVisits = [], _profileOrders = [], _profileOrderItems = [], _profileSops = [], _profileTickets = [], _profileFromCloud = false, _tempVisitCust = null, _profileAftersales = [];
+let isFillingCustomer = false;
+
+const CUST_GROUPS = { new: ['潜客期','新客期','成长期'], old: ['成熟期'], dev: [] };
+
+// ================== 1. 客户列表 ==================
+function setCustGroup(g, btn){
+  _custGroup = g; clearDrillFilter();
+  document.querySelectorAll('#custQuickGroup button').forEach(b => { b.style.background = '#fff'; b.style.color = '#555'; b.style.borderColor = '#e0e0e0'; b.style.fontWeight = 'normal'; });
+  btn.style.background = '#e8f0fe'; btn.style.color = '#1a73e8'; btn.style.borderColor = '#1a73e8'; btn.style.fontWeight = '600';
+  loadCustomers();
+}
+
+async function loadCustomers(){
+  if (_custLoading) return; _custLoading = true;
+  const kw = (document.getElementById('custSearch')?.value||'').trim();
+  const lc = (document.getElementById('custLC') || {}).value || '';
+  const rfm = (document.getElementById('custRFM') || {}).value || '';
+  const src = (document.getElementById('custSource') || {}).value || '';
+  const from = (_custPage - 1) * _custPageSize, to = from + _custPageSize - 1;
+
+  // 构建过滤条件
+  const buildFilters = (q) => {
+    q = q.eq('is_deleted', false);
+    if(isSales()){
+      const isPhoneKw = /^1\d{10}$/.test(kw);
+      if (!isPhoneKw) q = q.eq(S.cOwner, me.id);
+    }
+    if(!_drillCustIds){
+      if(lc) q = q.eq(S.cLC, lc); 
+      if(rfm) q = q.eq(S.cRFM, rfm); 
+      if(src && src !== '未填写') q = q.eq('source', src);
+      if(_custGroup === 'new') q = q.in(S.cLC, ['潜客期','新客期','成长期']);
+      else if(_custGroup === 'old') q = q.in(S.cLC, ['成熟期']);
+      else if(_custGroup === 'dev') q = q.is('last_visit_staff_id', null).or('order_count.is.null,order_count.eq.0');
+    }
+    if(kw){ 
+      const safe = kw.replace(/[(),.!*%]/g, ''); 
+      if(safe) q = q.or(`${S.cName}.ilike.%${safe}%,${S.cPhone}.eq.${safe},member_card_no.ilike.%${safe}%`); 
+    }
+    return q;
+  };
+
+  try {
+    // 下钻：直接按 id 集合查库，而不是在当前分页的 10 条里过滤。
+    // 大集合（2000+ 人）不传 id，改由 _custGroup 走服务端条件筛选。
+    const _drillIds = _drillCustIds ? [..._drillCustIds].filter(v => v != null && v !== '') : null;
+    const _drillOn = !!(_drillIds && _drillIds.length);
+
+    // 1. 获取当前页数据（去掉 count: 'exact'）
+    let dataQuery = db.from(S.cust).select('*');
+    dataQuery = buildFilters(dataQuery);
+    if (_drillOn) dataQuery = dataQuery.in('id', _drillIds);
+    const { data, error } = await dataQuery.order(S.cCreated, { ascending: false }).range(from, to);
+    if(error) throw error;
+    
+    _custRows = data || [];
+    window._customers = _custRows; 
+
+    if (_drillOn) {
+      // 下钻的总数就是 id 集合大小，不必再走一遍计数 RPC
+      _custTotalCount = _drillIds.length;
+    } else if (_custGroup === 'dev') {
+      // 「待开发」是组合条件（未成交 + 无接待记录），计数 RPC 不认识，
+      // 直接用 PostgREST 的精确 count（只返回头部的计数，不传数据行）
+      let cq = db.from(S.cust).select('id', { count: 'exact', head: true });
+      cq = buildFilters(cq);
+      const { count, error: cErr } = await cq;
+      _custTotalCount = (!cErr && count != null) ? count : _custRows.length;
+    } else {
+      // 2. 调用 RPC 函数获取真实总数（完美绕过 Bug）
+      const { data: countData, error: cntErr } = await db.rpc('get_customers_count', {
+        p_is_sales: isSales(),
+        p_search: kw,
+        p_lc: lc,
+        p_rfm: rfm,
+        p_source: src,
+        p_group: _custGroup
+      });
+
+      if (!cntErr && countData !== null) {
+        _custTotalCount = countData;
+      } else {
+        // 极端情况兜底
+        _custTotalCount = _custRows.length; 
+      }
+    }
+
+    _custLoading = false; 
+    renderCustomers(); // 正常渲染页码
+
+  } catch (error) {
+    toast('加载失败：'+error.message, 'error'); 
+    _custLoading = false; 
+  }
+}
+
+function drillToCustomers({ lc = '', rfm = '', source = '', ids = null, label = '', group = '' } = {}){
+  // group 用于「无法用 id 列表表达」的大集合下钻（如待开发 2000+ 人）：
+  // 2000 多个 id 拼进 .in() 会让 URL 超过 80KB 直接被拒，改走服务端条件筛选。
+  _drillCustIds = ids ? new Set(ids.map(String)) : null;
+  _custGroup = group || 'all';
+  document.getElementById('custLC').value = lc || ''; document.getElementById('custRFM').value = rfm || '';
+  const srcEl = document.getElementById('custSource'); if(srcEl) srcEl.value = source || '';
+  document.getElementById('custSearch').value = '';
+  const _groupIdx = { all: 0, new: 1, old: 2, dev: 3 };
+  const _btns = document.querySelectorAll('#custQuickGroup button');
+  _btns.forEach(b => { b.style.background = '#fff'; b.style.color = '#555'; b.style.borderColor = '#e0e0e0'; b.style.fontWeight = 'normal'; });
+  const _hit = _btns[_groupIdx[group || 'all'] || 0];
+  if(_hit){ _hit.style.background = '#e8f0fe'; _hit.style.color = '#1a73e8'; _hit.style.borderColor = '#1a73e8'; _hit.style.fontWeight = '600'; }
+  const bar = document.getElementById('drillBar'); if(bar){ bar.style.display = 'flex'; document.getElementById('drillLabel').textContent = label || ''; }
+  switchPage('customers'); if(label) toast(`已筛选：${label}`, 'success');
+}
+
+function clearDrillFilter(){ _drillCustIds = null; const bar = document.getElementById('drillBar'); if(bar) bar.style.display = 'none'; }
+function clearDrillAndReload(){
+  _drillCustIds = null; _custGroup = 'all';
+  document.getElementById('custLC').value = ''; document.getElementById('custRFM').value = '';
+  const srcEl = document.getElementById('custSource'); if(srcEl) srcEl.value = '';
+  document.getElementById('custSearch').value = '';
+  const bar = document.getElementById('drillBar'); if(bar) bar.style.display = 'none';
+  loadCustomers();
+}
+
+function renderCustomers() {
+  const tb = document.getElementById('custTbody');
+  if (!tb) return;
+
+  let pager = document.getElementById('custPager');
+  if (!pager) {
+    pager = document.createElement('div');
+    pager.id = 'custPager';
+    pager.style.cssText = 'display:flex; justify-content:space-between; align-items:center; padding:16px 0; font-size:13px; color:#5f6368; flex-wrap:wrap; gap:10px;';
+    tb.closest('table').parentNode.appendChild(pager);
+  }
+
+  let batchBar = document.getElementById('custBatchBar');
+  if (!batchBar) {
+    batchBar = document.createElement('div');
+    batchBar.id = 'custBatchBar';
+    batchBar.style.cssText = 'display:none; padding: 10px 16px; background: #e8f0fe; border-radius: 8px; margin-bottom: 10px; align-items: center; justify-content: space-between; border: 1px solid #1a73e8;';
+    tb.closest('table').parentNode.insertBefore(batchBar, tb.closest('table'));
+  }
+
+  const theadTr = tb.closest('table').querySelector('thead tr');
+  if (theadTr && isSuperAdmin() && !theadTr.querySelector('.th-checkbox')) {
+    const newTh = document.createElement('th');
+    newTh.className = 'th-checkbox';
+    newTh.style.width = '40px';
+    newTh.style.textAlign = 'center';
+    newTh.innerHTML = `<input type="checkbox" id="custSelectAll" onclick="toggleAllCustSelect(this)" style="cursor:pointer;">`;
+    theadTr.insertBefore(newTh, theadTr.firstChild);
+  }
+
+  if (!_custRows.length) {
+    tb.innerHTML = `<tr><td colspan="${isSuperAdmin() ? 8 : 7}"><div class="empty-state"><div class="empty-icon">👥</div><div class="empty-text">暂无客户数据</div></div></td></tr>`;
+    pager.style.display = 'none';
+    batchBar.style.display = 'none';
+    return;
+  }
+
+  pager.style.display = 'flex';
+
+  const _activeDays = (window.CONFIG?.RULES?.ACTIVE_DAYS) || 90;
+  tb.innerHTML = _custRows.map(r => {
+    const owner = Array.isArray(_staffRows) ? _staffRows.find(x => x.user_id === r[S.cOwner]) : null;
+    const d = daysSince(r[S.cLast]);
+    const isMine = String(r[S.cOwner] || r.owner_id) === String(me && me.id);
+    const isSuper = isSuperAdmin();
+    const canEdit = isSuper || isAdmin() || isMine;
+    const canTransfer = isAdmin();
+    const canDel = isSuper;
+
+    const custTags = _custTagMap[r.id] || [];
+    const tags = custTags.slice(0,4).map(t => `<span class="tag tag-source">${esc(t.name)}</span>`).join('');
+    const pts = Number(r.current_points)||0;
+
+    const checkboxTd = isSuper
+      ? `<td style="text-align:center;"><input type="checkbox" class="cust-row-check" value="${r.id}" onclick="updateCustBatchBar()" style="width:18px;height:18px;cursor:pointer;"></td>`
+      : '';
+return `
+  <tr ondblclick="if(event.target.closest('button') || event.target.closest('a') || event.target.closest('input')) return; openProfile('${r.id}');" 
+      oncontextmenu="handleRowContextMenu(event, this, 'customer')"
+      data-id="${r.id}" 
+      data-owner-id="${r[S.cOwner] || r.owner_id || ''}"
+      data-name="${esc(r[S.cName])}" 
+      data-phone="${esc(r[S.cPhone]||'')}"
+      style="cursor: pointer;" title="双击查看360°画像">
+    ${checkboxTd} 
+<td>
+        <div class="cust-info-cell">
+          <div class="cust-avatar">${esc((r[S.cName]||'?').slice(0,1))}</div>
+          <div>
+            <div class="name">${esc(r[S.cName])}${r.source==='售后临时' ? '<span style="margin-left:4px;padding:1px 6px;border-radius:8px;font-size:10px;background:#fff3e0;color:#e65100;vertical-align:middle;">售后临时</span>' : ''}</div>
+            <div class="phone">${esc(r[S.cPhone]||'-')}</div>
+          </div>
+        </div>
+      </td>
+      <td>${tags||'<span style="color:#bbb">-</span>'}</td>
+      <td>
+        <div style="display:flex;flex-direction:column;gap:4px;align-items:center;">
+          <span class="tag tag-lifecycle" style="white-space:nowrap;" onclick="openProfile('${r.id}')">${esc(r[S.cLC]||'未标注')}</span>
+          <span class="tag tag-rfm" style="white-space:nowrap;" onclick="openProfile('${r.id}')">${esc(r[S.cRFM]||'-')}</span>
+        </div>
+      </td>
+      <td>
+        <span class="amount">¥${fmt(r[S.cTotal])}</span><br>
+        <span style="font-size:11px;color:var(--warn);">🪙 ${pts} 积分</span>
+      </td>
+      <td title="${d == null ? '本店无到店登记' : '距最后到店 '+d+' 天'}">${d == null ? '<span style="color:#bbb">未到店</span>' : (d > _activeDays ? `<span class="days-overdue">${d} 天</span>` : `<span class="days-ok">${d} 天</span>`)}</td>
+      <td>${owner?esc(owner[S.sName]):'-'}</td>
+      <td>
+        <button class="btn-profile" onclick="openProfile('${r.id}')">360°画像</button>
+        ${canEdit ? `<button class="link-btn blue" onclick="openEditCustomer('${r.id}')">编辑</button>` : ''}
+        ${canTransfer ? `<button class="link-btn green" onclick="openTransferCustOwner('${r.id}')">转移归属</button>` : ''}
+        ${canDel ? `<button class="link-btn danger" onclick="deleteCustomer('${r.id}')">删除</button>` : ''}
+      </td>
+    </tr>`;
+  }).join('');
+
+  batchBar.innerHTML = `
+    <div style="font-size:14px; font-weight:600; color:var(--brand);">已选择 <span id="custSelectedCount">0</span> 位客户</div>
+    <button class="btn-primary" style="padding:6px 16px; font-size:13px;" onclick="openBatchEditCust()">批量修改资料</button>
+  `;
+
+  renderPager(pager, {
+    total: _custTotalCount, page: _custPage, size: _custPageSize,
+    setVar: '_custPage', sizeVar: '_custPageSize', onPage: 'loadCustomers()'
+  });
+}
+
+// ================== 2. 标签管理 ==================
+async function loadAllTags(){ if(_allTags.length) return; const { data } = await db.from('tags').select('*').order('sort'); _allTags = data || []; }
+function renderTagChips(selectedIds){
+  _editingCustTags = Array.isArray(selectedIds) ? [...selectedIds] : [];
+  const groups = [ { category:'material', label:'💎 偏好材质' }, { category:'style', label:'✨ 佩戴风格' }, { category:'purchase', label:'🛒 购物偏好' } ];
+  return groups.map(g => {
+    const list = _allTags.filter(t => t.category === g.category); if(!list.length) return '';
+    const chips = list.map(t => {
+      const on = _editingCustTags.includes(t.id);
+      return `<button type="button" onclick="toggleCustTag(${t.id},this)" style="padding:4px 10px;margin:2px;border-radius:14px;font-size:12px;cursor:pointer;border:1px solid ${on?'#d4a017':'var(--line)'};background:${on?'#fef3c7':'var(--bg)'};color:${on?'#b45309':'var(--text-2)'};">${esc(t.name)}</button>`;
+    }).join('');
+    return `<div style="margin-bottom:8px;"><div style="font-size:12px;color:var(--text-6);margin-bottom:4px;">${g.label}</div><div style="display:flex;flex-wrap:wrap;">${chips}</div></div>`;
+  }).join('');
+}
+function toggleCustTag(tagId, btn){
+  if (!_allTags.some(t => t.id === tagId)) return;
+  const i = _editingCustTags.indexOf(tagId);
+  if(i >= 0){ _editingCustTags.splice(i,1); btn.style.background = '#f8f9fa'; btn.style.color = '#5f6368'; btn.style.borderColor = '#e0e0e0'; } 
+  else { _editingCustTags.push(tagId); btn.style.background = '#fef3c7'; btn.style.color = '#b45309'; btn.style.borderColor = '#d4a017'; }
+}
+async function syncCustomerTags(customerId){
+  const cid = Number(customerId);
+  const { data: existing } = await db.from('customer_tags').select('tag_id').eq('customer_id', cid);
+  const existingIds = (existing || []).map(r => r.tag_id);
+  const toAdd = _editingCustTags.filter(tid => !existingIds.includes(tid));
+  const toDel = existingIds.filter(tid => !_editingCustTags.includes(tid));
+  if (toDel.length) await db.from('customer_tags').delete().eq('customer_id', cid).in('tag_id', toDel);
+  if (toAdd.length) await db.from('customer_tags').insert(toAdd.map(tid => ({ customer_id: cid, tag_id: tid })));
+}
+
+// ================== 3. 客户增删改查 ==================
+// cOwner 写的是 owner_id（归属），标签别再叫「接待顾问」，否则容易把接待人当成归属改掉
+const OWNER_FIELD_HINT = '<div style="font-size:11px;color:var(--text-6);margin-top:4px;line-height:1.4;">接待顾问仅供追溯最近接待，不决定归属</div>';
+
+function openAddCustomer(){
+  const ownerField = isSales() ? `<div class="fg"><label>归属顾问</label><input value="${esc(me.name)}（本人）" disabled>${OWNER_FIELD_HINT}</div>` : `<div class="fg"><label>归属顾问</label><select id="cOwner">${getOwnerSelectOptions()}</select>${OWNER_FIELD_HINT}</div>`;
+  openModal('新增客户', `
+    <div class="fg-row">
+      <div class="fg"><label>姓名 *</label><input id="cName" placeholder="客户姓名"></div>
+      <div class="fg"><label>手机号 *</label><input id="cPhone" type="tel" maxlength="11" placeholder="11位手机号" oninput="this.value=this.value.replace(/\\D/g,'').slice(0,11);var _h=document.getElementById('cPhoneHint');if(_h)_h.innerHTML=''" onblur="checkCustPhoneInline(this.value)"><div id="cPhoneHint" style="margin-top:6px;"></div></div>
+    </div>
+    <div class="fg-row">
+      <div class="fg"><label>性别</label><select id="cGender"><option value="">未知</option><option value="男">男（先生）</option><option value="女">女（女士）</option></select></div>
+      <div class="fg"><label>会员卡号</label><input id="cCardNo" placeholder="选填"></div>
+    </div>
+    <div class="fg-row">
+      <div class="fg"><label>微信号/昵称</label><input id="cWechat" placeholder="选填"></div>
+      <div class="fg"><label>籍贯</label><input id="cNativePlace" placeholder="如：浙江温州"></div>
+    </div>
+    <div class="fg"><label>住址</label><input id="cAddress" placeholder="选填"></div>
+    <div class="fg-row">
+      <div class="fg"><label>生命周期 *</label><select id="cLC"><option value="潜客期" selected>潜客期</option><option value="新客期">新客期</option><option value="成长期">成长期</option><option value="成熟期">成熟期</option><option value="衰退期">衰退期</option><option value="流失期">流失期</option></select></div>
+      <div class="fg"><label>RFM 标签</label><select id="cRFM"><option value="未标注">未标注</option><option value="重要价值客户">重要价值客户</option><option value="重要发展客户">重要发展客户</option><option value="重要保持客户">重要保持客户</option><option value="重要挽留客户">重要挽留客户</option><option value="一般价值客户">一般价值客户</option><option value="一般发展客户">一般发展客户</option><option value="一般保持客户">一般保持客户</option><option value="一般挽留客户">一般挽留客户</option></select></div>
+    </div>
+    <div class="fg-row">
+      <div class="fg"><label>客户来源</label><select id="cSource"><option>自然进店</option><option>老带新</option><option>朋友圈/小红书</option><option>商场引流</option></select></div>
+      <div class="fg"><label>婚期/纪念日</label><input id="cAnniversary" type="date"></div>
+    </div>
+    <div class="fg">${getReferrerFieldHtml(false)}</div>
+    <div class="fg-row">
+      <div class="fg"><label>🎂 客户生日</label><input id="cBirthday" type="date"></div>
+      <div class="fg"><label>预算(元)</label><input id="cBudget" type="number"></div>
+    </div>
+    <div class="fg"><label>📝 客户备注 / 特殊偏好</label><textarea id="cRemark" rows="2" placeholder="如：只喜欢古法金、圈口12号、对某金属过敏等..."></textarea></div>
+    ${ownerField}
+    <div class="fg"><label>最近到店</label><input id="cLast" type="date"></div>
+    <div class="fg"><label>💎 客户偏好标签（点选）</label><div id="cTagChips" style="border:1px solid var(--line-3);border-radius:8px;padding:8px;max-height:220px;overflow-y:auto;"></div></div>
+    <button class="btn-primary" style="width:100%; height: 44px; padding: 0; font-size:15px; margin-top:10px;" onclick="saveCustomer()">保存客户</button>
+  `);
+  loadAllTags().then(() => { const box = document.getElementById('cTagChips'); if(box) box.innerHTML = renderTagChips([]); });
+}
+
+// ------------------------------
+// 【撞单检测】手机号唯一性
+// ------------------------------
+/**
+ * 按手机号查找已存在的客户（跨销售归属）
+ * 销售受 RLS 限制只能读自己名下客户，所以必须走云端 Edge Function；
+ * 云端不可用时回退本地缓存，至少能拦住自己名下的重复。
+ * @param {string} phone
+ * @param {number|string} [excludeId] 编辑场景排除自身
+ * @returns {Promise<object|null>} { id, name, owner_name, created_at }
+ */
+async function findDuplicateCustomer(phone, excludeId) {
+  const p = String(phone || '').trim();
+  if (!/^1[3-9]\d{9}$/.test(p)) return null;
+
+  try {
+    const ret = await callEdgeFn('search_customer_by_phone', { phone: p });
+    const hit = ret && ret.data;
+    if (hit && excludeId != null && String(hit.id) === String(excludeId)) return null;
+    return hit || null;
+  } catch (e) {
+    console.warn('云端查重失败，回退本地缓存', e);
+  }
+
+  const local = (window._customers || []).find(c =>
+    String(c[S.cPhone] || '') === p && String(c.id) !== String(excludeId)
+  );
+  return local
+    ? { id: local.id, name: local[S.cName], owner_name: '本人名下', created_at: local.created_at }
+    : null;
+}
+
+/** 撞单提示的 HTML（行内红框，带「查看客户」跳转） */
+function dupWarningHtml(hit, phone) {
+  const when = hit.created_at ? String(hit.created_at).slice(0, 10) : '';
+  const owner = hit.owner_name || '未知归属';
+  const link = hit.id
+    ? ` <a href="javascript:void(0)" onclick="closeModal();openProfile(${Number(hit.id)})" style="color:var(--brand);font-weight:600;white-space:nowrap;">查看该客户 →</a>`
+    : '';
+  return `<div style="font-size:12px;line-height:1.7;background:#fef2f2;border:1px solid #fecaca;color:#b91c1c;padding:9px 11px;border-radius:6px;">
+    ⚠️ 手机号 ${esc(phone)} 已存在：<b>${esc(hit.name || '未填写姓名')}</b>（${esc(owner)} 名下）${when ? ` · ${esc(when)} 录入` : ''}<br>
+    请勿重复建客，可在原客户下跟进。${link}
+  </div>`;
+}
+
+/** 手机号输入框失焦时实时查重 */
+async function checkCustPhoneInline(phone) {
+  const box = document.getElementById('cPhoneHint');
+  if (!box) return;
+  const p = String(phone || '').trim();
+  if (!/^1[3-9]\d{9}$/.test(p)) { box.innerHTML = ''; return; }
+
+  box.innerHTML = '<span style="color:var(--text-5);font-size:12px;">查重中...</span>';
+  const hit = await findDuplicateCustomer(p);
+  if (!box.isConnected) return;   // 弹窗已关闭
+  if (!hit) {
+    box.innerHTML = '<span style="color:var(--success);font-size:12px;">✓ 手机号可用</span>';
+    return;
+  }
+  box.innerHTML = dupWarningHtml(hit, p);
+}
+
+async function saveCustomer(){
+  const name = document.getElementById('cName').value.trim();
+  const phone = document.getElementById('cPhone').value.trim();
+  const cardNo = document.getElementById('cCardNo').value.trim();
+
+  if(!name){ toast('请填写客户姓名', 'error'); return; }
+  if(!/^1[3-9]\d{9}$/.test(phone)){ toast('请填写正确的11位手机号', 'error'); return; }
+
+  // 撞单检测：跨归属查手机号（云端 Edge Function，失败自动回退本地缓存）
+  const dup = await findDuplicateCustomer(phone);
+  if (dup) {
+    const box = document.getElementById('cPhoneHint');
+    if (box) {
+      box.innerHTML = dupWarningHtml(dup, phone);
+      box.scrollIntoView({ behavior: 'smooth', block: 'center' });
+    }
+    toast(`撞单拦截：${phone} 已被 ${dup.owner_name || '其他同事'} 录入`, 'error');
+    return;
+  }
+
+  if (cardNo) {
+    const { data: existCard } = await db.from(S.cust).select('id').eq('member_card_no', cardNo).maybeSingle();
+    if(existCard) { toast(`❌ 撞单拦截：会员卡号 ${cardNo} 已被录入！`, 'error'); return; }
+  }
+
+  const refVal = document.getElementById('cReferredBy').value;
+  const payload = {
+    [S.cName]: name, [S.cPhone]: phone, [S.cLC]: document.getElementById('cLC').value || '潜客期',
+    [S.cRFM]: document.getElementById('cRFM').value || '普通', [S.cOwner]: isSales() ? me.id : document.getElementById('cOwner').value,
+    source: document.getElementById('cSource').value, anniversary: document.getElementById('cAnniversary').value || null,
+    birthday: document.getElementById('cBirthday').value || null, budget: +document.getElementById('cBudget').value || null,
+    [S.cLast]: document.getElementById('cLast').value || null, [S.cReferrer]: refVal ? Number(refVal) : null,
+    remark: document.getElementById('cRemark').value.trim() || null, gender: document.getElementById('cGender').value || null,
+    member_card_no: cardNo || null, wechat_id: document.getElementById('cWechat').value.trim() || null,
+    native_place: document.getElementById('cNativePlace').value.trim() || null, address: document.getElementById('cAddress').value.trim() || null
+  };
+
+  const { data: ins, error } = await db.from(S.cust).insert([payload]).select();
+  if(error){
+    if(error.code === '23505'){ toast('手机号 ' + phone + ' 已存在，请勿重复添加', 'error'); return; }
+    toast('保存失败：'+error.message, 'error'); return;
+  }
+  if(ins && ins[0]) await syncCustomerTags(ins[0].id);
+
+  closeModal(); toast('客户已保存'); loadCustomers();
+}
+
+function openEditCustomer(id){
+  (async () => {
+    const { data: c, error } = await db.from(S.cust).select('*').eq('id', Number(id)).maybeSingle();
+    if(error || !c){ toast('加载客户数据失败', 'error'); return; }
+    const canEdit = isAdmin() || (isSales() && String(c[S.cOwner]) === String(me.id));
+    if(!canEdit){ toast('无权限修改该客户', 'error'); return; }
+    const isSalesRole = isSales(); const disableStyle = 'background:#f1f3f4;color:#80868b;cursor:not-allowed;';
+    const opts = Array.isArray(_staffRows) ? _staffRows.map(s => `<option value="${s.user_id}" ${c[S.cOwner] === s.user_id ? 'selected' : ''}>${esc(s[S.sName])}（${esc(s.role||'')}）</option>`).join('') : '';
+    const ownerField = isSalesRole ? `<div class="fg"><label>归属顾问</label><input value="${esc(me.name)}（本人）" disabled>${OWNER_FIELD_HINT}</div>` : `<div class="fg"><label>归属顾问</label><select id="cOwner">${opts}</select>${OWNER_FIELD_HINT}</div>`;
+    const { data: rel } = await db.from('customer_tags').select('tag_id').eq('customer_id', Number(id)); const existingTagIds = (rel||[]).map(r => r.tag_id);
+
+    openModal('编辑客户', `
+      <div class="fg-row">
+        <div class="fg"><label>姓名</label><input id="cName" value="${esc(c[S.cName])}"></div>
+        <div class="fg"><label>手机号</label><input id="cPhone" value="${esc(c[S.cPhone]||'')}" ${isSalesRole ? `disabled style="${disableStyle}"` : ''}></div>
+      </div>
+      <div class="fg-row">
+        <div class="fg"><label>性别</label><select id="cGender"><option value="">未知</option><option value="男" ${c.gender==='男'?'selected':''}>男（先生）</option><option value="女" ${c.gender==='女'?'selected':''}>女（女士）</option></select></div>
+        <div class="fg"><label>会员卡号</label><input id="cCardNo" value="${esc(c.member_card_no||'')}" ${isSalesRole ? `disabled style="${disableStyle}"` : ''}></div>
+      </div>
+      <div class="fg-row">
+        <div class="fg"><label>微信号/昵称</label><input id="cWechat" value="${esc(c.wechat_id||'')}"></div>
+        <div class="fg"><label>籍贯</label><input id="cNativePlace" value="${esc(c.native_place||'')}"></div>
+      </div>
+      <div class="fg"><label>住址</label><input id="cAddress" value="${esc(c.address||'')}"></div>
+      <div class="fg-row">
+        <div class="fg"><label>生命周期</label><select id="cLC">${['潜客期','新客期','成长期','成熟期','衰退期','流失期'].map(x => `<option ${c[S.cLC] === x ? 'selected' : ''}>${x}</option>`).join('')}</select></div>
+        <div class="fg"><label>RFM</label><select id="cRFM">${['未标注','重要价值客户','重要发展客户','重要保持客户','重要挽留客户','一般价值客户','一般发展客户','一般保持客户','一般挽留客户'].map(x => `<option ${c[S.cRFM] === x ? 'selected' : ''}>${x}</option>`).join('')}</select></div>
+      </div>
+      <div class="fg-row">
+        <div class="fg"><label>客户来源</label><select id="cSource">${['自然进店','老带新','朋友圈/小红书','商场引流'].map(x => `<option ${c.source === x ? 'selected' : ''}>${x}</option>`).join('')}</select></div>
+        <div class="fg"><label>纪念日</label><input id="cAnniversary" type="date" value="${c.anniversary?String(c.anniversary).slice(0,10):''}"></div>
+      </div>
+      <div class="fg">${getReferrerFieldHtml(isSalesRole)}</div>
+      <div class="fg-row">
+        <div class="fg"><label>🎂 客户生日</label><input id="cBirthday" type="date" value="${c.birthday?String(c.birthday).slice(0,10):''}"></div>
+        <div class="fg"><label>预算(元)</label><input id="cBudget" type="number" value="${Number(c.budget)||''}"></div>
+      </div>
+      <div class="fg"><label>📝 客户备注 / 特殊偏好</label><textarea id="cRemark" rows="2" placeholder="如：只喜欢古法金、圈口12号、对某金属过敏等...">${esc(c.remark || '')}</textarea></div>
+      ${ownerField}
+      <div class="fg-row">
+        <div class="fg"><label>累计贡献(元)</label><input id="cTotal" type="number" value="${Number(c[S.cTotal])||0}" ${isSalesRole ? `disabled style="${disableStyle}"` : ''}></div>
+      </div>
+      <div class="fg"><label>💎 客户偏好标签（点选）</label><div id="cTagChips" style="border:1px solid var(--line-3);border-radius:8px;padding:8px;max-height:220px;overflow-y:auto;"></div></div>
+      <button class="btn-primary" style="width:100%; height: 44px; padding: 0; font-size:15px; margin-top:10px;" onclick="saveEditCustomer('${id}')">保存修改</button>
+    `);
+
+    setTimeout(() => { const refSel = document.getElementById('cReferredBy'); if(refSel) refSel.value = c[S.cReferrer] ? String(c[S.cReferrer]) : ''; }, 50);
+    loadAllTags().then(() => { const box = document.getElementById('cTagChips'); if(box) box.innerHTML = renderTagChips(existingTagIds); });
+  })();
+}
+
+async function saveEditCustomer(id){
+  let freshC = _custRows.find(r => Number(r.id) === Number(id));
+  if(!freshC){ const { data: reloaded } = await db.from(S.cust).select('*').eq('id', Number(id)).maybeSingle(); if(!reloaded){ toast('客户不存在', 'error'); return; } freshC = reloaded; }
+  const canEdit = isAdmin() || (isSales() && String(freshC[S.cOwner]) === String(me.id));
+  if(!canEdit){ toast('无权限修改该客户', 'error'); return; }
+  const isSalesRole = isSales();
+  const editName = document.getElementById('cName').value.trim();
+  if(!editName){ toast('请填写客户姓名', 'error'); return; }
+  const editPhone = isSalesRole ? freshC[S.cPhone] : document.getElementById('cPhone').value.trim();
+  const cardNo = isSalesRole ? freshC.member_card_no : (document.getElementById('cCardNo').value.trim() || null);
+  const refVal = isSalesRole ? freshC[S.cReferrer] : document.getElementById('cReferredBy').value;
+  const totalSpend = isSalesRole ? freshC[S.cTotal] : (+document.getElementById('cTotal').value || 0);
+  if(!isSalesRole && (!editPhone || !/^1\d{10}$/.test(editPhone))){ toast('手机号格式不正确', 'error'); return; }
+
+  // 管理员可改手机号/卡号，改前查重（排除自身，避免把号码改到别人头上）
+  if (!isSalesRole) {
+    const dup = await findDuplicateCustomer(editPhone, id);
+    if (dup) { toast(`撞单拦截：${editPhone} 已被 ${dup.owner_name || '其他同事'} 录入`, 'error'); return; }
+    if (cardNo) {
+      const { data: cardHit } = await db.from(S.cust).select('id').eq('member_card_no', cardNo).neq('id', Number(id)).maybeSingle();
+      if (cardHit) { toast(`撞单拦截：会员卡号 ${cardNo} 已被占用`, 'error'); return; }
+    }
+  }
+
+  const payload = {
+    [S.cName]: editName,
+    [S.cPhone]: editPhone,
+    [S.cLC]: document.getElementById('cLC').value,
+    [S.cRFM]: document.getElementById('cRFM').value,
+    source: document.getElementById('cSource').value,
+    anniversary: document.getElementById('cAnniversary').value || null,
+    birthday: document.getElementById('cBirthday').value || null,
+    remark: document.getElementById('cRemark').value.trim() || null,
+    budget: +document.getElementById('cBudget').value || null,
+    [S.cTotal]: totalSpend,
+    [S.cLast]: freshC[S.cLast],
+    [S.cOwner]: isSalesRole ? me.id : document.getElementById('cOwner').value,
+    [S.cReferrer]: refVal ? Number(refVal) : null,
+    gender: document.getElementById('cGender').value || null,
+    member_card_no: cardNo,
+    wechat_id: document.getElementById('cWechat').value.trim() || null,
+    native_place: document.getElementById('cNativePlace').value.trim() || null,
+    address: document.getElementById('cAddress').value.trim() || null
+  };
+  const { error } = await db.from(S.cust).update(payload).eq('id', Number(id));
+  if(error){ toast('修改失败：'+error.message, 'error'); return; }
+
+  await syncCustomerTags(id);
+  closeModal();
+  toast('已保存');
+  loadCustomers();
+}
+
+async function deleteCustomer(id){
+  const c = _custRows.find(r => String(r.id) === String(id)); if(!c) return; if(!canDeleteCust(c)){ toast('无权限删除该客户', 'error'); return; }
+  const ok = await appConfirm('确认删除客户「'+c[S.cName]+'」？\n(删除后可在系统设置-回收站中恢复)', { title:'删除客户', okText:'放入回收站' }); if(!ok) return;
+  const { error } = await db.from(S.cust).update({ is_deleted: true }).eq('id', id); if(error){ toast('删除失败：'+error.message, 'error'); return; }
+  await logAudit('DELETE_CUSTOMER', id, c[S.cName], { phone: c[S.cPhone] }); toast('客户已放入回收站'); loadCustomers();
+}
+
+async function openTransferCustOwner(custId){
+  if(!isAdmin()){ toast('无权限操作', 'error'); return; } const c = _custRows.find(r => String(r.id) === String(custId)); if(!c){ toast('客户不存在', 'error'); return; }
+  const custName = c[S.cName] || c.name || ('客户'+custId); const curOwner = c[S.cOwner] || c.owner_id || '';
+  const opts = Array.isArray(_staffRows) ? _staffRows.filter(s => s[S.sRole] === '销售顾问').map(s => `<option value="${s[S.sUserId]}" ${String(s[S.sUserId]) === String(curOwner) ? 'selected' : ''}>${esc(s[S.sName])}（${esc(s[S.sRole])}）</option>`).join('') : '';
+  openModal('转移客户归属', `<div style="background:var(--brand-bg);padding:12px;border-radius:8px;margin-bottom:16px;font-size:13px;color:var(--brand);">将客户「${esc(custName)}」的归属顾问变更为：</div><div class="fg"><label>新归属顾问</label><select id="transferNewOwner">${opts}</select></div><div class="fg"><label>转移原因</label><input id="transferReason" placeholder="选填，如：离职交接"></div><button class="btn-primary" style="width:100%;padding:12px;" onclick="doTransferCustOwner('${custId}')">确认转移</button>`);
+}
+async function doTransferCustOwner(custId){
+  if(!isAdmin()){ toast('无权限操作', 'error'); return; } const newOwner = document.getElementById('transferNewOwner').value; if(!newOwner){ toast('请选择新归属顾问', 'error'); return; }
+  const _c = (window._customers||[]).find(x => String(x.id) === String(custId)) || (_profileCust && String(_profileCust.id) === String(custId) ? _profileCust : null); const _oldOwner = _c ? (_c[S.cOwner] || _c.owner_id || '') : '';
+  const { error } = await db.from(S.cust).update({ [S.cOwner]: newOwner }).eq('id', Number(custId)); if(error){ toast('转移失败：'+error.message, 'error'); return; }
+  [_custRows, window._customers].forEach(arr => { (arr||[]).forEach(r => { if(String(r.id) === String(custId)){ r[S.cOwner] = newOwner; r.owner_id = newOwner; } }); });
+  const _profileHit = _profileCust && String(_profileCust.id) === String(custId); if(_profileHit){ _profileCust[S.cOwner] = newOwner; _profileCust.owner_id = newOwner; }
+  if(!_staffRows || !_staffRows.length) await loadStaffCache();
+  const _ns = Array.isArray(_staffRows) ? _staffRows.find(x => String(x[S.sUserId]) === String(newOwner)) : null;
+  const _os = Array.isArray(_staffRows) ? _staffRows.find(x => String(x[S.sUserId]) === String(_oldOwner)) : null;
+  await auditTrail(_ns && _ns[S.sEmail], '客户归属转移', '客户【'+(_c?(_c[S.cName]||_c.name||custId):custId)+'】归属由 '+((_os&&_os[S.sName])||_oldOwner||'无归属')+' 调整为 '+((_ns&&_ns[S.sName])||newOwner));
+  await logAudit('TRANSFER_CUSTOMER', custId, _c?(_c[S.cName]):'客户', { old_owner: _oldOwner, new_owner: newOwner });
+  closeModal(); toast('客户归属已转移', 'success'); loadCustomers(); if(_profileHit) openProfile(custId);
+}
+
+// ================== 4. 导入 / 导出 ==================
+let exportingCustomer = false;
+async function exportCustomers() {
+  if (exportingCustomer) { toast("导出任务正在处理中，请不要重复点击", "warning"); return; }
+  if (typeof checkPermission === 'function' && !checkPermission('customers_export')) { toast('权限不足：仅超级管理员、财务可导出客户', 'error'); return; }
+
+  toast("正在生成客户导出文件，请稍候...", "warning"); exportingCustomer = true;
+  try {
+    const session = await db.auth.getSession(); const token = session.data.session?.access_token;
+    const payload = { module:"customers", action:"export" };
+    const res = await fetch(`${_sbClient_URL}/functions/v1/app_api`, { method: 'POST', headers: { 'Content-Type': 'application/json', 'Authorization': 'Bearer ' + token }, body: JSON.stringify(payload) });
+    const ret = await res.json();
+    if(ret.error || !ret?.success){ toast(ret?.error || "客户导出失败", "error"); return; }
+    const blob = new Blob([ret.csvContent], { type: 'text/csv;charset=utf-8' });
+    const url = URL.createObjectURL(blob); const a = document.createElement('a');
+    a.href = url; a.download = ret.filename; document.body.appendChild(a); a.click(); a.remove(); URL.revokeObjectURL(url);
+    toast("✅ 客户导出成功", "success");
+  } catch (e) { console.error("exportCustomers err:", e); toast("导出请求异常", "error"); } finally { exportingCustomer = false; }
+}
+function renderExportCustBtn(){ renderSuperAdminBtn('exportCustBtn', '导出客户', 'exportCustomers()'); }
+
+function importCustomers(file){
+  if(!file) return; const reader = new FileReader();
+  reader.onload = async (ev) => {
+    const buffer = ev.target?.result; if(!buffer) return;
+    let text = '';
+    try { text = new TextDecoder('utf-8').decode(buffer); if (text.includes('\uFFFD')) text = new TextDecoder('gbk').decode(buffer); } catch (e) { text = new TextDecoder('gbk').decode(buffer); }
+    const lines = String(text).split(/\r?\n/).filter(Boolean); if(lines.length < 2){ toast('CSV内容不足', 'error'); return; }
+    const _h = (parseCsvLine(lines[0])||[]).map(x => String(x||'').replace(/^\uFEFF/,'').trim()); const _idx = {};
+    const _ALIAS = { name: ['姓名','客户姓名'], phone: ['手机号','手机','电话'], gender: ['性别', '称谓'], card_no: ['会员卡号', '卡号', '会员编号'], wechat: ['微信号/昵称', '微信号', '微信', '微信昵称'], native: ['籍贯', '祖籍'], address: ['住址', '地址', '家庭住址'], lc: ['生命周期'], rfm: ['RFM'], source: ['客户来源','来源'], anniversary: ['纪念日'], birthday: ['生日'], budget: ['预算'], total: ['累计贡献','累计贡献(元)'], points: ['当前积分','积分'], last: ['最近到店'], referrer: ['推荐人客户ID'], owner: ['接待顾问ID','归属顾问ID'] };
+    Object.keys(_ALIAS).forEach(k => { _ALIAS[k].forEach(a => { const p = _h.indexOf(a); if(p >= 0 && _idx[k] === undefined) _idx[k] = p; }); });
+    if(_idx.name === undefined || _idx.phone === undefined){ _idx.name = 0; _idx.phone = 1; _idx.gender = 2; _idx.card_no = 3; _idx.wechat = 4; _idx.address = 5; _idx.lc = 6; _idx.rfm = 7; _idx.source = 8; _idx.anniversary = 9; _idx.birthday = 10; _idx.budget = 11; _idx.total = 12; _idx.points = 13; _idx.last = 14; _idx.referrer = 16; _idx.owner = 17; }
+    const cell = (cols, k, d) => { const i = _idx[k]; return (i === undefined || cols[i] === undefined || String(cols[i]).trim() === '') ? (d === undefined ? null : d) : String(cols[i]).trim(); };
+    const items = []; const seenPhone = new Set();
+    
+    for(let i = 1; i < lines.length; i++){
+      const cols = parseCsvLine(lines[i]); if(!cols || cols.length < 2) continue;
+      const name = cell(cols,'name',''); const phone = cell(cols,'phone','').replace(/[(),.!*%]/g, '');
+      if(!name || !/^1\d{10}$/.test(phone)) continue; if(seenPhone.has(phone)) continue; seenPhone.add(phone);
+      items.push({ [S.cName]: name, [S.cPhone]: phone, gender: cell(cols,'gender'), member_card_no: cell(cols,'card_no'), wechat_id: cell(cols,'wechat'), native_place: cell(cols,'native'), address: cell(cols,'address'), [S.cLC]: cell(cols,'lc','潜客期'), [S.cRFM]: cell(cols,'rfm','未标注'), source: cell(cols,'source','自然进店'), anniversary: cell(cols,'anniversary') || null, birthday: cell(cols,'birthday') || null, budget: Number(cell(cols,'budget')) || null, [S.cTotal]: Number(cell(cols,'total')) || 0, current_points: Number(cell(cols,'points')) || 0, [S.cLast]: cell(cols,'last') || null, [S.cReferrer]: cell(cols,'referrer') ? Number(cell(cols,'referrer')) : null, [S.cOwner]: cell(cols,'owner') || me.id });
+    }
+    
+    if(!items.length){ toast('未解析到有效数据，请检查文件内容或表头', 'error'); return; } 
+    if(items.length > 2000){ toast('单次导入上限 2000 条，请拆分文件后重试', 'error'); return; }
+    
+    toast('正在校验数据，请稍候...', 'warning'); const phones = [...seenPhone]; const existSet = new Set();
+    for(let i = 0; i < phones.length; i += 200){
+      const { data: ex } = await db.from(S.cust).select(S.cPhone).in(S.cPhone, phones.slice(i, i+200));
+      (ex||[]).forEach(r => existSet.add(String(r[S.cPhone])));
+    }
+    const fresh = items.filter(x => !existSet.has(String(x[S.cPhone])));
+    const dup = items.length - fresh.length;
+    if(!fresh.length){ toast('待导入的 '+dup+' 条手机号已存在，未做任何写入', 'warning'); return; }
+    const ok = await appConfirm('确认导入 '+fresh.length+' 条客户数据？'+(dup?('（已自动跳过重复手机号 '+dup+' 条）'):''), { title:'导入客户', okText:'导入' });
+    if(!ok) return;
+
+    let done = 0; const totalBatches = Math.ceil(fresh.length / 200);
+    for(let i = 0; i < fresh.length; i += 200){
+      const batch = fresh.slice(i, i+200); const currentBatch = Math.floor(i / 200) + 1;
+      if (totalBatches > 1) toast(`正在保存：第 ${currentBatch}/${totalBatches} 批数据...`, 'warning');
+      try{
+        const { error: upErr } = await db.from(S.cust).insert(batch);
+        if(upErr){ toast(`导入异常，第${currentBatch}批失败：${upErr.message}`, 'error'); return; }
+        done += batch.length;
+      }catch(ex){ toast(`导入中断，已成功${done}条，异常：${ex.message}`,'error'); return; }
+    }
+    if(done) toast(done === fresh.length ? ('✅ 导入成功 '+done+' 条'+(dup?('，跳过重复 '+dup+' 条'):'')) : ('已导入 '+done+'/'+fresh.length+' 条，其余未导入'), 'success');
+    invalidateAllCaches(); loadCustomers();
+  };
+  reader.readAsArrayBuffer(file);
+}
+
+// ================== 5. 批量操作 ==================
+function toggleAllCustSelect(master) {
+  const checks = document.querySelectorAll('.cust-row-check');
+  checks.forEach(c => c.checked = master.checked);
+  updateCustBatchBar();
+}
+function updateCustBatchBar() {
+  const checked = document.querySelectorAll('.cust-row-check:checked');
+  const bar = document.getElementById('custBatchBar'); const countEl = document.getElementById('custSelectedCount');
+  if (!bar || !countEl) return;
+  if (checked.length > 0) { bar.style.display = 'flex'; countEl.textContent = checked.length; } 
+  else { bar.style.display = 'none'; const master = document.getElementById('custSelectAll'); if (master) master.checked = false; }
+}
+async function openBatchEditCust() {
+  if (!isSuperAdmin()) { toast('权限不足，仅超级管理员可操作', 'error'); return; }
+  const checked = document.querySelectorAll('.cust-row-check:checked'); if (checked.length === 0) return;
+  const ids = Array.from(checked).map(c => Number(c.value));
+  if (!_staffRows || !_staffRows.length) await loadStaffCache();
+  await loadAllTags();
+
+  const staffOpts = (_staffRows || []).filter(s => s[S.sRole] === '销售顾问' || s[S.sRole] === '店长').map(s => `<option value="${s[S.sUserId]}">${esc(s[S.sName])}（${esc(s[S.sRole])}）</option>`).join('');
+  const tagOpts = (_allTags || []).map(t => `<option value="${t.id}">${esc(t.name)} (${esc(t.category)})</option>`).join('');
+
+  openFormDrawer({
+    title: `✏️ 批量修改客户 (${ids.length} 位)`, submitText: '确认批量修改', accent: '#1a73e8',
+    onConfirm: async () => {
+      const newOwner = document.getElementById('batchOwner').value;
+      const newVisitor = document.getElementById('batchVisitor').value;
+      const newSource = document.getElementById('batchSource').value;
+      const newNativePlace = document.getElementById('batchNativePlace').value.trim();
+      const newTagId = document.getElementById('batchTag').value;
+
+      if (!newOwner && !newVisitor && !newSource && !newNativePlace && !newTagId) { toast('请至少选择或填写一项要修改的内容', 'warning'); return; }
+      const ok = await appConfirm(`确认将选中的 ${ids.length} 位客户资料进行批量修改？\n${newTagId ? '注意：标签操作将追加，不会覆盖原有标签。' : ''}`, { title: '批量修改', okText: '确认执行' });
+      if (!ok) return;
+
+      const btn = document.querySelector('.btn-primary'); if (btn) { btn.disabled = true; btn.textContent = '处理中...'; }
+      try {
+        const updateData = {};
+        if (newOwner) updateData[S.cOwner] = newOwner;
+        if (newVisitor) updateData.last_visit_staff_id = newVisitor;
+        if (newSource) updateData.source = newSource;
+        if (newNativePlace) updateData.native_place = newNativePlace;
+
+        if (Object.keys(updateData).length > 0) {
+          for (let i = 0; i < ids.length; i += 50) {
+            const chunk = ids.slice(i, i + 50);
+            const { error } = await db.from(S.cust).update(updateData).in('id', chunk);
+            if (error) throw error;
+          }
+        }
+
+        if (newTagId) {
+          const { data: existingTags } = await db.from('customer_tags').select('customer_id, tag_id').in('customer_id', ids);
+          const insertData = [];
+          ids.forEach(cid => {
+            const hasTag = (existingTags || []).some(et => Number(et.customer_id) === cid && Number(et.tag_id) === Number(newTagId));
+            if (!hasTag) insertData.push({ customer_id: cid, tag_id: Number(newTagId) });
+          });
+          if (insertData.length > 0) { const { error: tagErr } = await db.from('customer_tags').insert(insertData); if (tagErr) throw tagErr; }
+        }
+
+        await logAudit('BATCH_EDIT_CUSTOMERS', 'multiple', `批量修改了${ids.length}位客户`, { updateData, tagId: newTagId });
+        toast(`✅ 成功批量修改 ${ids.length} 位客户`, 'success');
+        closeFormDrawer(); _custTagMap = {}; loadCustomers();
+      } catch (e) { toast('批量修改失败：' + e.message, 'error'); if (btn) { btn.disabled = false; btn.textContent = '确认批量修改'; } }
+    },
+    body: `
+      <div style="background:var(--warn-bg); color:var(--warn); padding:12px; border-radius:8px; margin-bottom:16px; font-size:13px; line-height:1.5;">
+        ⚠️ 你正在批量修改 <b>${ids.length}</b> 位客户的资料。<br>留空的输入框或下拉框将<b>保持原样不变</b>。
+      </div>
+      <div class="fg-row">
+        <div class="fg"><label>修改归属销售</label><select id="batchOwner"><option value="">-- 不修改 --</option>${staffOpts}</select></div>
+        <div class="fg"><label>修改最近接待人</label><select id="batchVisitor"><option value="">-- 不修改 --</option>${staffOpts}</select>
+          <div style="font-size:11px;color:var(--text-6);margin-top:4px;line-height:1.4;">接待顾问仅供追溯最近接待，不决定归属</div></div>
+      </div>
+      <div class="fg-row">
+        <div class="fg"><label>修改客户来源</label><select id="batchSource"><option value="">-- 不修改 --</option><option value="自然进店">自然进店</option><option value="老带新">老带新</option><option value="朋友圈/小红书">朋友圈/小红书</option><option value="商场引流">商场引流</option><option value="其他">其他</option></select></div>
+        <div class="fg"><label>修改籍贯</label><input id="batchNativePlace" placeholder="留空则不修改，如：浙江温州"></div>
+      </div>
+      <div class="fg">
+        <label>批量追加标签 (不会覆盖原有标签)</label>
+        <select id="batchTag"><option value="">-- 不追加标签 --</option>${tagOpts}</select>
+      </div>
+    `
+  });
+}
+
+// ================== 6. 360° 画像 ==================
+async function openProfileVisitRecord(custId, preset){
+  const c = preset || (window._customers||[]).find(x => String(x.id) === String(custId)) || (_tempVisitCust && String(_tempVisitCust.id) === String(custId) ? _tempVisitCust : null);
+  let custDisplay = '';
+  if(c){
+    const nameVal = c.name || c[S.cName] || ('客户'+custId);
+    const phoneVal = c.phone || c[S.cPhone] || '';
+    custDisplay = phoneVal ? `${nameVal}（${phoneVal}）` : nameVal;
+  } else custDisplay = '客户'+custId;
+
+  closeSearchModal(); closeDrawer('profileMask','profileDrawer');
+  openModal('临时接待登记', `
+    <div style="background:var(--warn-bg);padding:12px;border-radius:8px;margin-bottom:16px;font-size:13px;color:var(--warn);">当前为临时接待模式（客户归属不变），仅登记最近接待记录。</div>
+    <div class="fg"><label>客户</label><input value="${esc(custDisplay)}" disabled></div>
+    <div class="fg-row">
+      <div class="fg"><label>接待日期</label><input id="tmpvDate" type="date" value="${todayLocal()}"></div>
+      <div class="fg"><label>接待方式</label><select id="tmpvType"><option>到店接待</option><option>电话</option><option>微信</option></select></div>
+    </div>
+    <div class="fg"><label>沟通内容</label><textarea id="tmpvContent" rows="3" placeholder="记录本次接待要点..."></textarea></div>
+    <button class="btn-primary" style="width:100%;padding:12px;" onclick="saveTempVisitRecord(${custId})">保存接待记录</button>
+  `);
+}
+
+async function saveTempVisitRecord(custId){
+  const visitorId = me.id; const visitDate = document.getElementById('tmpvDate').value || todayLocal();
+  const payload = { customer_id: Number(custId), created_by: visitorId, created_at: new Date().toISOString(), visit_date: visitDate, type: document.getElementById('tmpvType').value, content: document.getElementById('tmpvContent').value.trim() };
+  const { error } = await db.from(S.visit).insert([payload]); if(error){ toast('保存失败：'+error.message, 'error'); return; }
+  await db.from(S.cust).update({ last_visit_staff_id: visitorId, [S.cLast]: visitDate }).eq('id', Number(custId)); closeModal(); toast('接待记录已保存（归属不变）', 'success'); openProfile(custId, true);
+}
+
+function getProfileActionButtons(c) {
+  const custId = c.id;
+  const isMine = String(c[S.cOwner] || c.owner_id) === String(me && me.id);
+  const canNormal = isMine || isAdmin();
+  const followAction = canNormal ? `document.querySelector('.record-form')?.scrollIntoView({behavior:'smooth',block:'center'})` : `openProfileVisitRecord('${custId}')`;
+
+  const pillMine = (bg) => `flex:1;min-width:110px;padding:8px 6px;border:none;border-radius:999px;background:${bg};color:#fff;font-size:12px;font-weight:700;cursor:pointer;white-space:nowrap;box-shadow:0 2px 4px rgba(0,0,0,.08);`;
+  const pillForeign = `flex:1;min-width:110px;padding:8px 6px;border:none;border-radius:999px;background:#f2994a;color:#fff;font-size:12px;font-weight:700;cursor:pointer;white-space:nowrap;box-shadow:0 2px 4px rgba(242,153,74,.15);`;
+  // 「去微信 / 去企微」统一放在下方跟进表单里（和「AI 生成话术」并排），顶部不再重复
+  const mineButtons = `
+    <button onclick="routeOrderByOwnership('${custId}')" style="${pillMine('#22c55e')}">🧾 为此客户开单</button>
+    <button onclick="${followAction}" style="${pillMine('#0ea5e9')}">📝 接待登记</button>
+    <button onclick="viewOrdersForCust('${custId}')" style="${pillMine('#f59e0b')}">📋 查看订单</button>
+    <button onclick="openAddTicket('${custId}')" style="${pillMine('#f97316')}">🛠️ 售后工单</button>
+    <button onclick="openReminderDialog('${custId}')" style="${pillMine('var(--purple-2)')}">📌 加提醒</button>
+  `;
+  const foreignButtons = `
+    <button onclick="routeOrderByOwnership('${custId}')" style="${pillForeign}">🧾 为此客户开单</button>
+    <button onclick="${followAction}" style="${pillForeign}">📝 接待登记</button>
+    <button onclick="viewOrdersForCust('${custId}')" style="${pillForeign}">📋 查看订单</button>
+    <button onclick="openAddTicket('${custId}')" style="${pillForeign}">🛠️ 售后工单</button>
+    <button onclick="openReminderDialog('${custId}')" style="${pillForeign}">📌 加提醒</button>
+  `;
+
+  const wrapStyle = `display:flex;gap:8px;margin-top:16px;width:100%;flex-wrap:wrap;`;
+  return canNormal ? `<div style="${wrapStyle}">${mineButtons}</div>` : `<div style="${wrapStyle}">${foreignButtons}</div>`;
+}
+
+async function routeOrderByOwnership(custId, preset){
+  const c = preset || (window._customers||[]).find(x => String(x.id) === String(custId));
+  const owner = c ? (c.owner_id != null ? c.owner_id : c[S.cOwner]) : null;
+  const isMine = String(owner) === String(me && me.id);
+  const canNormal = isMine || isAdmin();
+  closeSearchModal(); closeDrawer('profileMask','profileDrawer');
+
+  if(canNormal){
+    if(c) _profileCust = c;
+    toast(isMine ? '该客户归属本人，按正常单/跟进单开单' : '管理员权限，按正常单开单', 'success');
+    if(c){
+      _prefillCustInfo = { id: custId, nameVal: c.name || c[S.cName] || '未填写', phoneVal: c.phone || c[S.cPhone] || '', pts: Number(c.current_points || 0) };
+    }
+    await openAddOrder(custId, null, true);
+  } else {
+    const ownerName = (c && c.owner_name) ? c.owner_name : '他人';
+    toast('该客户归属「'+ownerName+'」，已按临时接待登记', 'warning');
+    openProfileVisitRecord(custId);
+  }
+}
+
+async function openAddOrderForTempCust(custId, preset){
+  const _tc = preset || (window._customers||[]).find(x => String(x.id) === String(custId)) || (window._tempVisitCust && String(window._tempVisitCust.id) === String(custId) ? window._tempVisitCust : null);
+  const custName = _tc ? (_tc.name || _tc[S.cName] || ('客户'+custId)) : ('客户'+custId); const custPhone = _tc ? (_tc.phone || _tc[S.cPhone] || '') : '';
+  closeDrawer('profileMask','profileDrawer'); closeModal(); _profileFromCloud = true; _tempVisitCust = { id: custId, name: custName, phone: custPhone };
+  
+  openSearchModal('🧾 临时接待开单（业绩归本人）', `
+    <div style="background:var(--warn-bg);padding:12px;border-radius:8px;margin-bottom:16px;font-size:13px;color:var(--warn);">临时接待模式：客户归属保持不变，本单业绩归当前接待人。</div>
+    <div class="fg"><label>客户（已锁定）</label><input value="${esc(custName)} (${esc(custPhone||'')})" disabled></div>
+    <div class="fg"><label>订单日期</label><input id="oDate" type="date" value="${todayLocal()}"></div>
+    <div style="margin:16px 0 8px;font-weight:700;font-size:14px;">📦 商品明细</div>
+    <div id="orderItemsContainer"></div>
+    <button class="link-btn blue" style="margin-bottom:12px;" onclick="addOrderItemRow()">+ 添加商品</button>
+    <div style="margin-top:16px;padding:12px;background:#f0fdf4;border:1px solid #bbf7d0;border-radius:8px;">
+      <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:8px;">
+        <div style="font-weight:600;font-size:13px;color:#166534;">♻️ 旧料抵扣明细</div>
+        <button type="button" class="link-btn green" onclick="addTradeInRow()" style="font-size:12px;">+ 添加旧料</button>
+      </div>
+      <div id="tradeInContainer"></div>
+    </div>
+    <div class="fg-row" style="margin-top:12px;padding-top:12px;border-top:1px dashed var(--line-3);">
+      <div class="fg"><label>备注</label><input id="oRemark" placeholder="选填"></div>
+      <div class="fg"><label>抹零金额(元) <span style="font-size:11px;color:var(--text-5);font-weight:normal;">(正数)</span></label><input id="oRounding" type="number" min="0" step="0.01" value="0" oninput="calcOrderTotal()"></div>
+    </div>
+    <div style="text-align:right;margin-bottom:12px;">
+      <div style="font-size:13px;color:var(--text-7);">商品原价：<span id="oOriginal" style="font-weight:600;">¥0.00</span></div>
+      <div style="font-size:13px;color:var(--success);margin-top:4px;">旧金抵扣（换货）：<span id="oTradeShow" style="font-weight:600;">- ¥0.00</span></div>
+      <div id="oRefundRow" style="font-size:13px;color:#f2994a;margin-top:4px;display:none;">返还客户现金：<span id="oRefundShow" style="font-weight:700;">¥0.00</span></div>
+      <div style="font-size:13px;color:var(--danger);margin-top:4px;">抹零减免：<span id="oRoundShow" style="font-weight:600;">- ¥0.00</span></div>
+    </div>
+    <div class="fg" style="background:var(--danger-bg);padding:12px;border-radius:8px;border:1px solid #fce4ec;">
+      <label style="color:var(--danger);font-weight:700;font-size:15px;margin-bottom:0;display:flex;justify-content:space-between;align-items:center;">
+        <span>订单实收：</span><input id="oTotal" type="number" readonly style="width:120px;text-align:right;font-size:20px;font-weight:800;color:var(--danger);background:transparent;border:none;padding:0;">
+      </label>
+    </div>
+    <button class="btn-primary" style="width:100%;padding:12px;font-size:14px;margin-top:12px;" onclick="saveTempOrder(${custId})">创建订单（业绩归本人）</button>
+  `);
+  addOrderItemRow();
+}
+
+async function saveTempOrder(custId){
+  if(_orderSubmitting){ toast('订单提交中，请勿重复点击', 'warning'); return; }
+  const { data: tempCustCheck, error: checkErr } = await db.from('customers').select('id').eq('id', Number(custId)).maybeSingle();
+  if(checkErr || !tempCustCheck){ toast('客户不存在，无法创建订单','error'); return; }
+  const orderDate = document.getElementById('oDate')?.value;
+  if(!orderDate || isNaN(new Date(orderDate).getTime())){ toast('请选择有效订单日期', 'error'); return; }
+  
+  const remark = document.getElementById('oRemark')?.value?.trim() || null;
+  const collected = collectOrderItemsFromDOM();
+  if(!collected) return;
+  const { items, totalAmount } = collected;
+
+  _orderSubmitting = true;
+  const btn = document.querySelector('#searchModalBody .btn-primary') || document.querySelector('.btn-primary');
+  const origBtnText = btn ? btn.textContent : '';
+  if(btn){ btn.disabled = true; btn.textContent = '提交中...'; }
+
+  try{
+    const session = await db.auth.getSession(); const token = session.data.session?.access_token;
+    const tradeWeight = window._currentTradeInWeight || 0;
+    const tradeAmount = getTradeInTotal();
+    const roundingAmount = parseFloat(document.getElementById('oRounding')?.value) || 0;
+    // 旧料回收上线后订单允许负数（回收超出货款时差额退客户），
+    // 这里原来有 if (actualAmount < 0) actualAmount = 0，与正式开单口径不一致
+    const actualAmount = Math.round((totalAmount - tradeAmount - roundingAmount) * 100) / 100;
+
+    const bodyPayload = {
+      module: "orders", action: "create", customer_id: Number(custId),
+      order_data: {
+        order_no: null, order_date: orderDate, total_amount: actualAmount, original_amount: totalAmount,
+        rounding_amount: roundingAmount, rounding_strategy: "none", trade_in_weight: tradeWeight, trade_in_amount: tradeAmount,
+        trade_in_details: window._currentTradeInDetails || [], points_deducted: 0, points_discount_amount: 0,
+        status: "pending_review", remark: remark, staff_user_id: me.id
+      },
+      items: items
+    };
+
+    const res = await fetch(`${_sbClient_URL}/functions/v1/app_api`, {
+      method:'POST', headers: { 'Content-Type':'application/json', 'Authorization': `Bearer ${token}` }, body: JSON.stringify(bodyPayload)
+    });
+
+    const ret = await res.json();
+    if(ret.error || !res.ok) throw new Error(ret.error || '请求失败');
+    if(!ret.order?.id) throw new Error('缺少订单ID');
+
+    closeSearchModal(); toast('临时接待订单已创建，业绩归本人！', 'success'); invalidateOrderCache();
+    if (typeof loadOrders === 'function') loadOrders();
+    if (_profileCust && String(_profileCust.id) === String(custId)) openProfile(custId, _profileFromCloud);
+    _profileFromCloud = false;
+  } catch(e) { toast('创建订单失败：'+ (e?.message||'未知错误'), 'error'); } 
+  finally { _orderSubmitting = false; if(btn){ btn.disabled = false; btn.textContent = origBtnText; } }
+}
+
+async function openProfile(id, fromCloud, preset){
+  _profileFromCloud = !!fromCloud; if(!_profileFromCloud){ _tempVisitCust = null; } const sid = String(id);
+  // preset：云函数已查到的客户对象。跨归属客户走 DB 会因 RLS 读不到，
+  // 用 preset 直接渲染，避免写进 window._customers 污染客户列表数据源
+  let c = preset || (window._customers||[]).find(x => String(x.id) === sid);
+  if(!c){ const { data: cd, error: ce } = await db.from(S.cust).select('*').eq('id', sid).maybeSingle(); if(ce || !cd){ toast('客户不存在', 'error'); return; } c = cd; const arr = window._customers || (window._customers = []); if(!arr.find(x => String(x.id) === sid)) arr.push(c); }
+  // 云端预设 / 精简查询返回的对象可能缺 phone、wechat_id、member_card_no 等列，
+  // 画像里会全部显示成'-'，微信跳转也拿不到号码。缺字段（undefined，不是空串）时补一次全量查询
+  if (c && (c.phone === undefined || c.member_card_no === undefined || c.wechat_id === undefined
+            || c.birthday === undefined || c.current_points === undefined || c.category_prefs === undefined)) {
+    try {
+      const { data: full } = await db.from(S.cust).select('*').eq('id', sid).maybeSingle();
+      if (full) {
+        c = Object.assign({}, c, full);
+        // 同步回列表数据源，避免后续开单/跳转仍用那个不完整的对象
+        const _list = window._customers || [];
+        const _idx = _list.findIndex(x => String(x.id) === sid);
+        if (_idx >= 0) _list[_idx] = c;
+      }
+    } catch (e) { console.warn('画像补全客户资料失败', e); }
+  }
+  _profileCust = c; const custIdNum = Number(sid); const custIdForQuery = isNaN(custIdNum) ? sid : custIdNum;
+  
+  const [visitRes, orderRes, sopRes, tagRes, ticketRes, aftersaleRes] = await Promise.all([
+    db.from(S.visit).select('*').eq('customer_id', sid).order('created_at', { ascending: false }),
+    db.from('orders').select('*').eq('customer_id', custIdForQuery).order('created_at', { ascending: false }),
+    db.from('sop_tasks').select('*').eq('customer_id', custIdForQuery).eq('status','待完成').order('task_date', { ascending: false }).limit(3),
+    db.from('customer_tags').select('tag_id, tags(name,category)').eq('customer_id', custIdForQuery),
+    db.from('after_sales_tickets').select('*').eq('customer_id', custIdForQuery).order('created_at', { ascending: false }),
+    db.from('aftersale_orders').select('*').eq('customer_id', custIdForQuery).order('created_at', { ascending: false })
+  ]);
+  
+  _profileTickets = ticketRes.data || []; 
+  _profileAftersales = aftersaleRes.data || []; 
+  _profileVisits = ((visitRes.data)||[]).filter(x => x.source !== 'system_order'); 
+  _profileOrders = ((orderRes.data)||[]).filter(o => o.status !== '已取消' && o.status !== 'cancelled'); 
+  _profileSops = sopRes.data || [];
+  c._tags = tagRes.error ? [] : ((tagRes.data)||[]).filter(x => x.tags).map(x => ({ id: x.tag_id, name: x.tags.name, category: x.tags.category }));
+  
+  if(_profileOrders.length){ const oIds = _profileOrders.map(o => o.id); const { data: oiData } = await db.from('order_items').select('order_id,product_name,quantity,subtotal').in('order_id', oIds); _profileOrderItems = oiData || []; }
+  else { _profileOrderItems = []; }
+  
+  renderProfile(); openDrawer('profileMask','profileDrawer');
+}
+
+async function loadPointsHistory(customerId, containerId){
+  const box = document.getElementById(containerId); if(!box) return; box.innerHTML = '<div style="text-align:center;padding:10px;color:var(--text-5);font-size:12px;">加载中...</div>';
+  const { data, error } = await db.from('points_history').select('*').eq('customer_id', Number(customerId)).order('created_at', { ascending: false }).limit(20);
+  if(error || !data || !data.length){ box.innerHTML = '<div style="text-align:center;padding:10px;color:#bbb;font-size:12px;">暂无积分记录</div>'; return; }
+  box.innerHTML = data.map(r => { const isPlus = r.change_amount > 0; const bal = r.balance_after != null ? `<span style="color:#bbb;font-weight:400;margin-left:6px;">余${r.balance_after}</span>` : ''; return `<div style="display:flex;justify-content:space-between;align-items:center;padding:6px 0;border-bottom:1px solid var(--bg-3);font-size:12px;"><div style="flex:1;min-width:0;"><span style="color:var(--text-8);">${esc(r.reason)}</span><span style="color:#bbb;margin-left:8px;">${dateStr(r.created_at)}</span></div><div style="font-weight:700;color:${isPlus?'var(--success)':'var(--danger)'};flex-shrink:0;">${isPlus?'+':''}${r.change_amount}${bal}</div></div>`; }).join('');
+}
+
+function renderProfile(){
+  const c = _profileCust, v = _profileVisits; 
+  const owner = (_staffRows||[]).find(x => x.user_id === c[S.cOwner]); 
+  const recentStaff = c.last_visit_staff_id ? (_staffRows||[]).find(x => x.user_id === c.last_visit_staff_id) : null; 
+  const d = daysSince(c[S.cLast]); 
+  const tagObjs = Array.isArray(c._tags) ? c._tags : [];
+
+  const tagsHtml = tagObjs.length ? (() => { 
+    const shown = tagObjs.slice(0,8).map(t => `<span class="tag tag-source">${esc(t.name)}</span>`).join(''); 
+    const hiddenTags = tagObjs.slice(8); 
+    const hiddenHtml = hiddenTags.length ? `<span id="moreTags" style="display:none;">${hiddenTags.map(t => `<span class="tag tag-source">${esc(t.name)}</span>`).join('')}</span><span class="tag tag-source" style="cursor:pointer;background:var(--brand-bg);color:var(--brand);" onclick="var h=document.getElementById('moreTags');var b=this;if(h.style.display==='none'){h.style.display='';b.textContent='收起';}else{h.style.display='none';b.textContent='展开全部(+${hiddenTags.length})';}">展开全部(+${hiddenTags.length})</span>` : ''; 
+    return `<div style="display:flex;flex-wrap:wrap;gap:4px;align-items:center;">${shown}${hiddenHtml}</div>`; 
+  })() : '-';
+
+  const prefHtml = (() => {
+    const p = c.category_prefs;
+    if (!p || typeof p !== 'object') return '<span style="color:var(--text-5);font-size:12px;">暂无成交数据</span>';
+    const cats = p.categories || {}, mats = p.materials || {}, pr = p.pricing || {};
+    const chip = (txt, fg, bg) => `<span style="display:inline-block;padding:2px 10px;border-radius:12px;font-size:12px;font-weight:600;background:var(${bg});color:var(${fg});margin:0 6px 6px 0;">${txt}</span>`;
+    const chips = (obj, fg, bg) => Object.entries(obj)
+      .sort((a, b) => (b[1]?.count || 0) - (a[1]?.count || 0))
+      .map(([k, val]) => chip(`${esc(k)} ×${val?.count || 0}`, fg, bg))
+      .join('');
+    const catStr = chips(cats, '--brand', '--brand-bg');
+    const matStr = chips(mats, '--warn', '--warn-bg');
+    const piece = Number(pr.piece || 0), weight = Number(pr.weight || 0);
+    let prStr = '';
+    if (piece) prStr += chip(`计件 ×${piece}`, '--success', '--success-bg');
+    if (weight) prStr += chip(`计价(克重) ×${weight}`, '--purple', '--purple-bg');
+    if (!catStr && !matStr && !prStr) return '<span style="color:var(--text-5);font-size:12px;">暂无成交数据</span>';
+    return `<div style="line-height:1.9;">
+      ${catStr ? `<div><span style="color:var(--text-5);font-size:12px;margin-right:6px;">品类</span>${catStr}</div>` : ''}
+      ${matStr ? `<div><span style="color:var(--text-5);font-size:12px;margin-right:6px;">材质</span>${matStr}</div>` : ''}
+      ${prStr ? `<div><span style="color:var(--text-5);font-size:12px;margin-right:6px;">方式</span>${prStr}</div>` : ''}
+    </div>`;
+  })();
+
+  const pts = Number(c.current_points)||0; 
+  const totalPts = Number(c.total_points_earned)||0; 
+  const orderCnt = Number(c.order_count)||_profileOrders.length||0;
+  
+  const followups = v.map(x => ({ _type:'visit', date: x.visit_date||x.created_at, data: x }));
+  const orders = _profileOrders.map(o => { const items = _profileOrderItems.filter(oi => oi.order_id === o.id); return { _type:'order', date: o.order_date||o.created_at, data: o, items }; });
+  const tickets = (_profileTickets || []).map(t => ({ _type:'ticket', date: t.created_at, data: t }));
+  const aftersales = (_profileAftersales || []).map(a => ({ _type:'aftersale', date: a.created_at, data: a }));
+  
+  const allTimeline = [...followups, ...orders, ...tickets, ...aftersales].sort((a,b) => new Date(b.date) - new Date(a.date));
+  
+  const followCount = v.length; 
+  const orderCount = _profileOrders.length; 
+  const firstOrderDate = orders.length ? new Date(Math.min(...orders.map(o => new Date(o.date)))) : null; 
+  let dividerShown = false;
+
+  const timeline = allTimeline.length ? allTimeline.map(item => {
+    if(item._type === 'ticket'){ 
+      const t = item.data; 
+      const _tst = { pending:['#f9ab00','待接单','#fff8e1'], processing:['#1a73e8','维修中','#f4f8fe'], ready:['#8b5cf6','待取件','#f5f0ff'], completed:['#1e8e3e','已完成','#e6f4ea'], cancelled:['#9aa0a6','已作废','#f1f3f4'] };
+      const _st = _tst[t.status] || ['#f9ab00', (t.status||'待接单'), '#fff8e1'];
+      const _fee = Number(t.repair_fee||0);
+      const _isReady = t.status === 'ready';
+      const _wait = (_isReady && t.finished_at) ? Math.floor((Date.now()-new Date(t.finished_at))/86400000) : 0;
+      const _over = _isReady && _wait>=7;
+      let _actBtn = '';
+      if(t.status==='pending') _actBtn = `<button class="link-btn blue" style="font-size:11px;flex-shrink:0;" onclick="profileTicketAction(${t.id},'accept')">接单</button>`;
+      else if(t.status==='processing') _actBtn = `<button class="link-btn green" style="font-size:11px;flex-shrink:0;" onclick="profileTicketAction(${t.id},'finish')">完工</button>`;
+      else if(_isReady) _actBtn = `<button class="link-btn" style="font-size:11px;color:var(--purple-2);flex-shrink:0;" onclick="profileTicketAction(${t.id},'complete')">取件</button>`;
+      return `<div class="timeline-item">
+        <div class="timeline-date" style="color:${_st[0]};">${dateStr(item.date)} · 售后工单</div>
+        <div class="timeline-card" style="border-left:3px solid ${_st[0]};background:${_st[2]};padding:8px 12px;">
+          <div style="display:flex;justify-content:space-between;align-items:flex-start;gap:8px;">
+            <div style="flex:1;min-width:0;font-size:13px;">
+              <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap;">
+                <b style="color:${_st[0]};">${esc(t.ticket_type||'其他')}</b>
+                <span style="display:inline-block;padding:2px 8px;border-radius:10px;font-size:11px;font-weight:600;color:${_st[0]};background:var(--white);">${_st[1]}</span>
+                ${_fee>0?`<span style="color:var(--danger);font-weight:600;font-size:12px;">维修费 ¥${_fee.toFixed(2)}</span>`:''}
+              </div>
+              <div style="margin-top:4px;color:var(--text-9);">${esc(t.description||'无备注')}</div>
+              <div style="margin-top:4px;color:var(--text-5);font-size:11px;">接待：${esc(t.creator_name||'系统')}${t.source_order_no?` · 关联订单：${esc(t.source_order_no)}`:''}${t.finished_at?` · 完工：${dateStr(t.finished_at)}`:''}</div>
+              ${_over?`<div style="margin-top:6px;background:var(--danger-bg-2);color:var(--danger);padding:4px 8px;border-radius:4px;font-size:12px;font-weight:600;">已完工 ${_wait} 天未取件，请尽快邀约客户到店</div>`:''}
+            </div>
+            <div style="flex-shrink:0;">${_actBtn}</div>
+          </div>
+        </div>
+      </div>`; 
+    }
+
+    if(item._type === 'aftersale'){ 
+      const a = item.data; 
+      const isReturn = a.aftersale_type === 'return';
+      const statusMap = { pending: '待审核', approved: '已通过', rejected: '已驳回' };
+      return `<div class="timeline-item">
+        <div class="timeline-date" style="color:var(--brand);">${dateStr(item.date)} · 🔁 售后${isReturn ? '退货' : '换货'}</div>
+        <div class="timeline-card" style="border-left:3px solid var(--brand);background:#f4f8fe;padding:8px 12px;">
+          <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;">
+            <div style="flex:1;min-width:0;font-size:13px;">
+              <b style="color:var(--brand);">单号：${esc(a.aftersale_no)}</b><span style="color:var(--text-5);font-size:11px;margin-left:8px;">关联订单: ${esc(a.source_order_no||'-')}</span>
+              <div style="margin-top:4px;">状态：<span style="font-weight:600;color:${a.status==='pending'?'var(--danger)':(a.status==='approved'?'var(--success)':'var(--text-2)')}">${statusMap[a.status] || a.status}</span>${isReturn ? ` · 退款：<b style="color:var(--danger);">¥${Number(a.refund_amount||0).toFixed(2)}</b>` : ` · 差价：<b>¥${Number(a.net_amount||0).toFixed(2)}</b>`}</div>
+              <div style="color:var(--text-7);font-size:12px;margin-top:6px;background:var(--white);padding:6px;border-radius:4px;">原因：${esc(a.remark||'无')}</div>
+            </div>
+          </div>
+        </div>
+      </div>`; 
+    }
+
+    if(item._type === 'order'){ 
+      const o = item.data; 
+      const itemNames = (item.items||[]).map(it => esc(it.product_name)).join('、') || '—'; 
+      const warranty = o.warranty_end ? ` · 质保${dateStr(o.warranty_end)}` : ''; 
+      const isFirstOrder = firstOrderDate && new Date(item.date).getTime() === firstOrderDate.getTime(); 
+      const dividerAfter = isFirstOrder && !dividerShown ? (() => { 
+        dividerShown = true; 
+        return `<div style="text-align:center;color:var(--text-5);font-size:11px;padding:6px 0;margin:6px 0;border-top:1px dashed #ccc;border-bottom:1px dashed #ccc;">—— 成交分界线 · 以上为售后复购，以下为首购前跟进 ——</div>`; 
+      })() : ''; 
+      return `<div class="timeline-item">
+        <div class="timeline-date" style="color:var(--danger);">${dateStr(item.date)} · 🔴 成交</div>
+        <div class="timeline-card" style="border-left:3px solid var(--danger);background:var(--danger-bg);padding:8px 12px;">
+          <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;">
+            <div style="flex:1;min-width:0;font-size:12px;"><span style="color:var(--text-5);">${esc(o.order_no||'-')}</span> · ${itemNames} · <b style="color:var(--danger);">¥${fmt(o.total_amount)}</b>${warranty}</div>
+            <button class="link-btn blue" style="font-size:11px;flex-shrink:0;" onclick="openOrderDetailFromProfile('${o.id}')">详情</button>
+          </div>
+        </div>
+      </div>${dividerAfter}`; 
+    }
+    
+    const x = item.data; 
+    const hasPlan = !!x.next_plan; 
+    const dotColor = hasPlan ? '#1e8e3e' : '#1a73e8'; 
+    const borderColor = hasPlan ? '#e6f4ea' : '#f8f9fa';
+    let vName = x.visitor_name || ''; 
+    if(!vName && x.created_by){ const vs = (_staffRows||[]).find(s => s[S.sUserId] === x.created_by); vName = vs ? vs[S.sName] : ''; } 
+    vName = esc(vName || '系统');
+    const rows = []; 
+    if(x.type) rows.push(`<div class="timeline-row"><span class="tl-label">方式</span><span class="tl-value">${esc(x.type)}</span></div>`); 
+    if(x.demand) rows.push(`<div class="timeline-row"><span class="tl-label">需求</span><span class="tl-value">${esc(x.demand)}</span></div>`); 
+    if(x.expect_budget) rows.push(`<div class="timeline-row"><span class="tl-label">本轮预算</span><span class="tl-value" style="color:var(--warn);">¥${fmt(x.expect_budget)}</span></div>`); 
+    if(x.content) rows.push(`<div class="timeline-row"><span class="tl-label">沟通</span><span class="tl-value">${esc(x.content)}</span></div>`); 
+    if(x.next_plan) rows.push(`<div class="timeline-row" style="background:var(--success-bg);padding:4px 8px;border-radius:4px;margin-top:4px;"><span class="tl-label">📌 下一步</span><span class="tl-value" style="color:var(--success);font-weight:600;">${esc(x.next_plan)}</span></div>`); 
+    if(x.remind_date) rows.push(`<div class="timeline-reminder">🔔 提醒时间：${dateStr(x.remind_date)}</div>`); 
+    if(!rows.length) rows.push(`<div style="color:#aaa;font-size:12px;">（本条跟进未填写内容）</div>`);
+    return `<div class="timeline-item">
+      <div class="timeline-date" style="color:${dotColor};">${dateStr(x.created_at)} · ${vName}${hasPlan?' · 📌':''}</div>
+      <div class="timeline-card" style="border-left:3px solid ${dotColor};background:${borderColor};">${rows.join('')}</div>
+    </div>`;
+  }).join('') : '<div class="empty-state"><div class="empty-text">暂无跟进记录</div></div>';
+  
+  const titlePrefix = c.gender === '男' ? '先生' : c.gender === '女' ? '女士' : ''; 
+  const custNameForQR = c[S.cName] || c.name || '客户';
+  const titleEl = document.getElementById('profileTitle'); 
+  if (titleEl) { 
+    titleEl.innerHTML = `
+      <div style="display:flex; align-items:center; flex-wrap:wrap; gap:8px;">
+        <span>360° 画像 · ${esc(custNameForQR)} ${titlePrefix}</span>
+        <button class="btn-secondary" onclick="showCustomerQRCode('${c.id}', '${jsAttr(custNameForQR)}')" style="padding:4px 10px; font-size:12px; display:inline-flex; align-items:center; gap:4px; border-radius:12px; color:var(--brand); border-color:#c6dafc; background:#f4f8fe; cursor:pointer;">📱 专属护照</button>
+      </div>`; 
+  }
+  
+  const LC_STAGES = ['潜客期','新客期','成长期','成熟期','衰退期','流失期']; 
+  const curLC = LC_STAGES.indexOf(c[S.cLC]);
+  const lcBar = LC_STAGES.map((s,i) => { const reached = i <= curLC, isCur = i === curLC; return `<div class="lc-step ${reached?'reached':''} ${isCur?'current':''}"><div class="lc-dot">${isCur?'★':(reached?'✓':(i+1))}</div><div class="lc-label">${s}</div></div>`; }).join('');
+
+  let sopHtml = '';
+  if (_profileSops.length) {
+    sopHtml = `
+      <div class="timeline-section">
+        <div class="timeline-title">📋 待办SOP任务 <span style="font-size:12px;color:var(--danger);font-weight:normal;margin-left:8px;">${_profileSops.length} 项待处理</span></div>
+        <div style="display:flex;flex-direction:column;gap:8px;max-height:160px;overflow-y:auto;padding-right:6px;">
+          ${_profileSops.map(s => `
+            <div style="background:var(--warn-bg);border:1px solid #ffe082;border-radius:8px;padding:10px 14px;font-size:13px;">
+              <div style="font-weight:600;color:var(--warn);margin-bottom:4px;">${esc(s.task_name||s.rule_code||'SOP任务')}</div>
+              <div style="color:var(--text-7);font-size:12px;margin-bottom:6px;">${esc(s.script_snippet||'')}</div>
+              <div style="font-size:11px;color:var(--text-5);">计划日期：${dateStr(s.task_date)}</div>
+            </div>`).join('')}
+        </div>
+      </div>`;
+  }
+
+  let recordFormHtml = '';
+  const isMine = String(c[S.cOwner] || c.owner_id) === String(me && me.id); 
+  const canFollowUp = isMine || isAdmin(); 
+  if (!(_profileFromCloud && !canFollowUp)) {
+    const visitorSelectHtml = (isManager()||isSuperAdmin()) 
+      ? `<div class="fg"><label>接待顾问（默认归属顾问）</label><select id="vVisitorId">${(_staffRows||[]).map(s => `<option value="${s[S.sUserId]}" ${c[S.cOwner] === s[S.sUserId] ? 'selected' : ''}>${esc(s[S.sName])}（${esc(s[S.sRole])}）</option>`).join('')}</select>${OWNER_FIELD_HINT}</div>` 
+      : `<input type="hidden" id="vVisitorId" value="${me.id}">`;
+    recordFormHtml = `
+      <div class="record-form">
+        <div class="form-title">✍️ 新增跟进记录</div>
+        <div class="fg-row">
+          <div class="fg"><label>跟进日期</label><input id="vDate" type="date" value="${todayLocal()}"></div>
+          <div class="fg"><label>跟进方式</label><select id="vType"><option>到店接待</option><option>电话</option><option>微信</option><option>上门</option></select></div>
+        </div>
+        ${visitorSelectHtml}
+        <div class="fg"><label>客户需求</label><input id="vDemand" placeholder="如：婚戒 / 对戒"></div>
+        <div class="fg-row">
+          <div class="fg"><label>本次意向预算(元)</label><input id="vExpectBudget" type="number" placeholder="本轮新需求预算，选填"></div>
+          <div class="fg"><label>下次提醒</label><input id="vRemind" type="date"></div>
+        </div>
+        <div class="fg">
+          <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:6px;gap:8px;flex-wrap:wrap;">
+            <label style="margin:0;">沟通内容</label>
+            <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap;">
+              <a href="${wechatHref('wechat')}" onclick="return jumpWechatLink('wechat','${c.id}')" title="复制微信号/手机号并唤起微信" style="background:var(--wechat);color:var(--white);padding:2px 10px;border-radius:12px;font-size:12px;font-weight:600;text-decoration:none;white-space:nowrap;">💬 去微信</a>
+              <a href="${wechatHref('wxwork')}" onclick="return jumpWechatLink('wxwork','${c.id}')" title="复制微信号/手机号并唤起企业微信" style="background:var(--wxwork);color:var(--white);padding:2px 10px;border-radius:12px;font-size:12px;font-weight:600;text-decoration:none;white-space:nowrap;">🏢 去企微</a>
+              <button type="button" id="btnAIScript" class="link-btn blue" style="background:var(--brand-bg);padding:2px 8px;border-radius:12px;font-size:12px;" onclick="generateAIScript('${c.id}', 'vContent')">✨ AI 生成话术</button>
+            </div>
+          </div>
+          <textarea id="vContent" placeholder="记录本次沟通要点，或点击右上角 AI 生成..."></textarea>
+        </div>
+        <div class="fg"><label>下一步计划</label><input id="vNext" placeholder="如：3天后邀约试戴"></div>
+        <button class="btn-save" onclick="saveVisitRecord('${c.id}')">保存跟进记录</button>
+      </div>`;
+  }
+
+  const profileBodyHtml = `
+    <div class="lc-progress">${lcBar}</div>
+    ${getProfileActionButtons(c)}
+    <div class="profile-info-grid">
+      <div class="info-card"><div class="label">生命周期</div><div class="value"><span class="tag tag-lifecycle ${esc(c[S.cLC]||'')}">${esc(c[S.cLC]||'未标注')}</span></div></div>
+      <div class="info-card"><div class="label">RFM 分层</div><div class="value"><span class="tag tag-rfm ${esc(c[S.cRFM]||'')}">${esc(c[S.cRFM]||'-')}</span></div></div>
+      <div class="info-card"><div class="label">🪙 当前积分</div><div class="value" style="color:var(--warn);">${pts}<span style="font-size:10px;color:#aaa;font-weight:400;"> / ${totalPts}</span></div></div>
+      <div class="info-card"><div class="label">累计贡献</div><div class="value" style="color:var(--danger);">¥${fmt(c[S.cTotal])}</div></div>
+      <div class="info-card"><div class="label">消费次数</div><div class="value">${orderCnt} 次</div></div>
+      <div class="info-card"><div class="label">距上次到店</div><div class="value">${d == null ? '<span style="color:#bbb;font-size:13px;">未到店</span>' : d+' 天'}</div></div>
+      <div class="info-card"><div class="label">意向预算</div><div class="value" style="color:var(--warn);">${c.budget?'¥'+fmt(c.budget):'-'}</div></div>
+      <div class="info-card"><div class="label">客户来源</div><div class="value">${esc(c.source||'-')}</div></div>
+      <div class="info-card"><div class="label">📞 手机号</div><div class="value">${c.phone ? `<span onclick="phoneTap('${jsAttr(c.phone)}')" title="${isMobileDevice()?'点击拨号':'点击复制手机号'}" style="cursor:pointer;font-family:monospace;font-weight:600;color:var(--brand);">${esc(c.phone)}</span>` : '-'}</div></div>
+      <div class="info-card"><div class="label">会员卡号</div><div class="value" style="font-family:monospace;font-weight:600;color:var(--brand);">${esc(c.member_card_no||'-')}</div></div>
+      <div class="info-card"><div class="label">微信号/昵称</div><div class="value">${c.wechat_id ? `<a href="${wechatHref('wechat')}" onclick="return jumpWechatLink('wechat','${c.id}')" title="点击复制并唤起微信搜索" style="cursor:pointer;color:var(--wechat);font-weight:600;text-decoration:none;">${esc(c.wechat_id)} 💬</a>` : '-'}</div></div>
+      <div class="info-card"><div class="label">籍贯</div><div class="value" style="color:var(--danger);font-weight:600;">${esc(c.native_place||'-')} ${c.native_place && !c.native_place.includes('温州') ? '<span style="font-size:10px;background:#fef3c7;color:#b45309;padding:1px 4px;border-radius:4px;margin-left:4px;">外地</span>' : ''}</div></div>
+      <div class="info-card"><div class="label">住址</div><div class="value" style="font-size:12px;">${esc(c.address||'-')}</div></div>
+      <div class="info-card"><div class="label">称谓</div><div class="value">${c.gender ? (c.gender === '男' ? '先生' : '女士') : '-'}</div></div>
+      <div class="info-card"><div class="label">归属顾问</div><div class="value">${esc(owner?owner[S.sName]:'-')}</div></div>
+      <div class="info-card"><div class="label">最近接待</div><div class="value">${esc(recentStaff?recentStaff[S.sName]:'-')}</div></div>
+      <div class="info-card"><div class="label">🎂 生日</div><div class="value">${c.birthday?dateStr(c.birthday):'-'}</div></div>
+      <div class="info-card"><div class="label">纪念日</div><div class="value">${c.anniversary?dateStr(c.anniversary):'-'}</div></div>
+      <div class="info-card" style="grid-column:1 / -1;"><div class="label">标签</div><div class="value" style="display:flex;flex-wrap:wrap;gap:6px;align-items:center;">${tagsHtml}</div></div>
+      <div class="info-card" style="grid-column:1 / -1;"><div class="label">💎 品类偏好</div><div class="value">${prefHtml}</div></div>
+    </div>
+    <div class="timeline-section">
+      <div class="timeline-title">🕒 跟进时间轴 <span style="font-size:12px;color:var(--text-5);font-weight:normal;margin-left:8px;">共 ${followCount} 次跟进 · ${orderCount} 笔成交</span></div>
+      <div class="timeline" style="max-height:400px;overflow-y:auto;padding-right:6px;">${timeline}</div>
+    </div>
+    ${sopHtml}
+    <div class="timeline-section">
+      <div class="timeline-title">🪙 积分流水 ${isAdmin() ? `<button class="link-btn green" style="font-size:11px;margin-left:8px;" onclick="openPointAdjustDialog('${c.id}')">✏️ 手动调整</button>` : ''}</div>
+      <div id="pointsHistoryBox" style="background:var(--white);border-radius:10px;padding:10px 14px;box-shadow:0 1px 3px rgba(0,0,0,.04);max-height:220px;overflow-y:auto;"></div>
+    </div>
+    ${recordFormHtml}
+  `;
+  document.getElementById('profileBody').innerHTML = profileBodyHtml;
+  loadPointsHistory(c.id, 'pointsHistoryBox');
+}
+
+async function saveVisitRecord(cid) {
+  try {
+    const visitorId = document.getElementById('vVisitorId')?.value;
+    const vDate = document.getElementById('vDate')?.value || todayLocal();
+    const type = document.getElementById('vType')?.value;
+    const demand = document.getElementById('vDemand')?.value.trim();
+    const expectBudget = Number(document.getElementById('vExpectBudget')?.value) || null;
+    const content = document.getElementById('vContent')?.value.trim();
+    const next_plan = document.getElementById('vNext')?.value.trim();
+    const remind_date = document.getElementById('vRemind')?.value || null;
+
+    if (!visitorId) { toast('接待顾问异常', 'error'); return; }
+
+    const payload = { customer_id: Number(cid), created_by: visitorId, created_at: new Date().toISOString(), visit_date: vDate, type, demand, expect_budget: expectBudget, content, next_plan, remind_date };
+    const { error } = await db.from(S.visit).insert([payload]);
+    if (error) throw error;
+
+    const { error: _upErr } = await db.from(S.cust).update({ last_visit_staff_id: visitorId, last_visit: vDate }).eq('id', Number(cid));
+    if (_upErr) console.warn('最近接待更新失败，跟进记录已保存：', _upErr.message);
+
+    [_custRows, window._customers].forEach(arr => {
+      if (!Array.isArray(arr)) return;
+      arr.forEach(r => { if (String(r.id) === String(cid)) { r.last_visit = vDate; r.last_visit_staff_id = visitorId; } });
+    });
+    _followCache = null;
+    await autoCloseWarnings(cid);
+    toast('跟进记录已保存');
+    await openProfile(cid, _profileFromCloud);
+  } catch (e) { console.error(e); toast('保存跟进记录失败：' + e.message, 'error'); }
+}
+
+
+function showCustomerQRCode(custId, custName) {
+  const domain = window.location.origin + window.location.pathname.replace('index.html', ''); const h5Url = `${domain}h5.html?cid=${custId}`;
+  const fallbackApiUrl = `https://api.qrserver.com/v1/create-qr-code/?size=200x200&data=${encodeURIComponent(h5Url)}`;
+  openSearchModal('📱 客户专属护照', `<div style="text-align:center; padding:20px;">
+    <div style="font-size:18px; font-weight:bold; color:var(--text); margin-bottom:8px;">${esc(custName)} 的专属微网页</div>
+    <div style="font-size:13px; color:var(--text-6); margin-bottom:20px;">扫码即可查看专属积分与珠宝柜，可直接发至客户微信</div>
+    <div id="qrContainer" style="background:var(--white); padding:20px; border-radius:12px; box-shadow:0 4px 12px rgba(0,0,0,0.1); min-width: 200px; min-height: 200px; display: flex; align-items: center; justify-content: center; margin: 0 auto;"><span style="color:var(--text-5); font-size:13px;">二维码加载中...</span></div>
+    <div style="margin-top:24px;"><button class="btn-primary" style="width:100%; padding:12px;" onclick="copyText('${h5Url}')">📋 复制 H5 链接</button></div>
+  </div>`);
+  
+  setTimeout(() => {
+    const container = document.getElementById('qrContainer'); if (!container) return;
+    if (typeof QRCode !== 'undefined' && QRCode.toDataURL) {
+      QRCode.toDataURL(h5Url, { width: 200, margin: 1 }, function (error, url) {
+        if (!error && url) container.innerHTML = `<img src="${url}" style="width:200px; height:200px; display:block;">`;
+        else useFallbackApi(container, fallbackApiUrl);
+      });
+    } else { useFallbackApi(container, fallbackApiUrl); }
+  }, 100);
+}
+function useFallbackApi(container, apiUrl) {
+  container.innerHTML = `<span style="color:var(--text-5); font-size:13px;">正在切换备用通道...</span>`; 
+  const img = new Image(); img.style.width = '200px'; img.style.height = '200px'; img.style.display = 'block';
+  img.onload = function() { container.innerHTML = ''; container.appendChild(img); };
+  img.onerror = function() { container.innerHTML = '<span style="color:var(--danger); font-size:13px;">二维码生成失败，请使用下方链接</span>'; };
+  img.src = apiUrl + '&t=' + Date.now();
+}
+
+// ================== 画像内售后工单状态流转 ==================
+async function profileTicketAction(ticketId, act){
+  const cid = _profileCust ? _profileCust.id : null;
+  const req = (a, extra) => (typeof callAfterSalesApi==='function')
+    ? callAfterSalesApi(a, Object.assign({ticket_id:Number(ticketId)}, extra||{}))
+    : callEdgeFn('app_api', Object.assign({module:'after_sales', action:a, ticket_id:Number(ticketId)}, extra||{}));
+  try{
+    if(act==='accept'){
+      if(!confirm('确认接单？接单后进入维修中')) return;
+      const ret = await req('ticket_accept');
+      if(!ret?.success) throw new Error(ret?.message||'接单失败'); toast('已接单','success');
+    } else if(act==='complete'){
+      if(!confirm('确认客户已取件？工单将闭环')) return;
+      const ret = await req('ticket_complete');
+      if(!ret?.success) throw new Error(ret?.message||'操作失败'); toast('工单已闭环','success');
+    } else if(act==='finish'){
+      if(typeof openTicketFinish==='function'){ openTicketFinish(ticketId); return; }
+      const fee = prompt('维修费用（元），免费填0', '0'); if(fee===null) return;
+      const note = prompt('维修说明', '') || '';
+      const ret = await req('ticket_finish', {repair_fee:Number(fee)||0, repair_note:note});
+      if(!ret?.success) throw new Error(ret?.message||'完工失败'); toast('已完工，待客户取件','success');
+    }
+    if(cid) await openProfile(cid, _profileFromCloud);
+  }catch(e){ toast((e && e.message) || '操作失败','error'); }
+}
+
+// ================== 7. 公海池 ==================
+let _poolRows = [], _poolPage = 1, _poolPageSize = 20, _poolTotal = 0;
+async function loadPool() {
+  const kw = (document.getElementById('poolSearch').value || '').trim();
+  const { data: cfg } = await db.from('system_settings').select('key,value').in('key', ['pool_drop_days', 'pool_max_claim']);
+  const cMap = {}; (cfg||[]).forEach(r => cMap[r.key] = r.value);
+  document.getElementById('poolRuleTip').textContent = `规则：超过 ${cMap.pool_drop_days || 30} 天未跟进掉落，每人每天最多抢 ${cMap.pool_max_claim || 10} 个`;
+
+  const from = (_poolPage - 1) * _poolPageSize, to = from + _poolPageSize - 1;
+  let q = db.from('customers')
+    .select('id, name, phone, lifecycle, total_spend, last_visit, created_at', { count: 'exact' })
+    .is('owner_id', null).eq('is_deleted', false);
+  if(kw){
+    // 剥掉 PostgREST or 表达式的语法字符，避免用户输入破坏过滤条件
+    const safeKw = String(kw).replace(/[(),.!*%]/g, '');
+    if(safeKw) q = q.or(`name.ilike.%${safeKw}%,phone.eq.${safeKw}`);
+  }
+  const { data, count, error } = await q.order('created_at', { ascending: true }).range(from, to);
+  if(error) { toast('加载公海池失败', 'error'); return; }
+
+  _poolRows = data || []; _poolTotal = count || 0;
+  const tb = document.getElementById('poolTbody');
+  if(!_poolRows.length) {
+    tb.innerHTML = '<tr><td colspan="6"><div class="empty-state"><div class="empty-text">公海池空空如也，大家都很勤奋！</div></div></td></tr>';
+  } else {
+    tb.innerHTML = _poolRows.map(r => `<tr>
+    <td><div style="font-weight:600;">${esc(r.name)}</div></td>
+    <td>${esc(r.phone)}</td>
+    <td><span class="tag tag-lifecycle ${esc(r.lifecycle||'')}">${esc(r.lifecycle||'潜客期')}</span></td>
+    <td><span style="color:var(--danger);font-weight:600;">¥${fmt(r.total_spend)}</span></td>
+    <td><span style="color:var(--text-5);">${r.last_visit ? dateStr(r.last_visit) : '无记录'}</span></td>
+    <td><button class="btn-profile" onclick="claimPoolCustomer('${r.id}', '${jsAttr(r.name)}')">抢到我的名下</button></td>
+  </tr>`).join('');
+  }
+  renderPoolPager();
+}
+
+function renderPoolPager(){
+  const el = document.getElementById('poolPager'); if(!el) return;
+  const pages = Math.max(1, Math.ceil(_poolTotal / _poolPageSize));
+  if(_poolPage > pages) _poolPage = pages;
+  renderPager(el, {
+    total: _poolTotal, page: _poolPage, size: _poolPageSize,
+    setVar: '_poolPage', sizeVar: '_poolPageSize', onPage: 'loadPool()',
+    sizes: [20, 50, 100], unit: '人'
+  });
+}
+
+async function claimPoolCustomer(custId, custName) {
+  const { data: cfg } = await db.from('system_settings').select('value').eq('key', 'pool_max_claim').maybeSingle();
+  const maxClaim = Number(cfg?.value) || 10;
+  const todayStart = new Date(); todayStart.setHours(0, 0, 0, 0);
+
+    // 【修复 1】统计上限时，改为查询 claimed_at（认领时间），而不是 last_visit
+  const { count, error: cntErr } = await db.from('customers').select('id', { count: 'exact', head: true }).eq('owner_id', me.id).gte('claimed_at', todayStart.toISOString());
+  if (cntErr) { toast('校验今日认领数量失败', 'error'); return; }
+  
+  const todayClaimed = count ?? 0;
+  if (todayClaimed >= maxClaim) { toast(`您今天已经领取了 ${todayClaimed} 个客户，达到上限 ${maxClaim} 个，请明天再来！`, 'warning'); return; }
+
+  const ok = await appConfirm(`确定要认领客户「${custName}」吗？认领后将归入您的名下。`, { title: '认领客户', okText: '确认认领' });
+  if (!ok) return;
+
+  // 抢单只改归属和认领时间，不写 last_visit / last_visit_staff_id。
+  // 抢单不等于到店：写进去的话客户会立刻从「待开发」变「活跃」，污染活跃度统计。
+  // claimed_at 同时作为掉落计时基准，抢了不跟进 30 天后会重新回公海。
+  const { error } = await db.from('customers').update({ 
+    owner_id: me.id, 
+    claimed_at: new Date().toISOString()
+  }).eq('id', custId).is('owner_id', null);
+  if (error) { toast('领取失败：' + error.message, 'error'); return; }
+  
+  toast('🎉 抢单成功！客户已进入您的名下', 'success'); loadPool(); loadCustomers();
+}
+
+function clearCustSearch() {
+  const input = document.getElementById('custSearch'); input.value = '';
+  document.getElementById('clearCustSearch').style.display = 'none';
+  if(typeof clearDrillFilter === 'function') clearDrillFilter();
+  _custPage = 1; loadCustomers(); input.focus(); 
+}
+
+document.addEventListener('DOMContentLoaded', () => {
+  const searchInput = document.getElementById('custSearch'); const clearBtn = document.getElementById('clearCustSearch');
+  if (searchInput && clearBtn) { searchInput.addEventListener('input', function() { clearBtn.style.display = this.value.length > 0 ? 'block' : 'none'; }); }
+});

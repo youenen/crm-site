@@ -1,0 +1,494 @@
+<!DOCTYPE html>
+<html lang="zh-CN"><head>
+<meta charset="UTF-8">
+<meta name="color-scheme" content="light only">
+<meta name="nightmode" content="disable">
+<meta name="viewport" content="width=device-width,initial-scale=1.0">
+<meta http-equiv="Cache-Control" content="no-cache, no-store, must-revalidate">
+<meta http-equiv="Pragma" content="no-cache">
+<meta http-equiv="Expires" content="0">
+<title>珠宝CRM决策大脑</title>
+<script src="./js/supabase.min.js"></script>
+<script src="./js/chart.umd.min.js"></script>
+<link rel="stylesheet" href="./style.css">
+<link rel="manifest" href="./manifest.json">
+<meta name="theme-color" content="#1a73e8">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-status-bar-style" content="default">
+<meta name="apple-mobile-web-app-title" content="珠宝CRM">
+<link rel="apple-touch-icon" href="./images/apple-touch-icon-180.png">
+<link rel="icon" type="image/svg+xml" href="./images/icon.svg">
+<script src="./js/qrcode.min.js"></script>
+</head>
+<body class="app-booting">
+<div id="loginPage" style="display:flex !important;">
+<div class="login-box">
+<h2>💎 珠宝CRM决策大脑</h2>
+<form onsubmit="event.preventDefault(); doLogin();">
+    <input type="email" id="loginEmail" autocomplete="username" placeholder="工作邮箱" onkeydown="if(event.key==='Enter'){document.getElementById('loginPwd').focus();event.preventDefault();}">
+    <input type="password" id="loginPwd" autocomplete="current-password" placeholder="密码">
+    <button type="submit" data-orig-text="登 录">登 录</button>
+</form><div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 15px;margin-top: 10px;">
+<div style="display: flex; align-items: center;"><input type="checkbox" id="rememberMe" style="width: auto; margin: 0 5px 0 0; cursor: pointer;"><label for="rememberMe" style="margin-bottom: 0; cursor: pointer; font-size: 14px;">记住账号并保持登录</label></div><a href="javascript:void(0)" onclick="forgotPassword(); return false;" style="color:var(--brand); font-size:13px; text-decoration:none;">忘记密码？</a></div>
+<div id="loginErr"></div></div></div>
+<div class="toast-container" id="toastContainer"></div>
+<div id="mainApp" style="display:none;">
+<div class="sidebar" id="sidebar">
+<div class="sidebar-brand">
+<div class="brand-name"><i style="font-style:normal;margin-right:8px">💎</i>CRM决策大脑</div>
+<button class="toggle-sidebar-btn brand-toggle" id="toggleSidebarBtn" onclick="toggleSidebar()" title="折叠侧边栏">
+<span class="icon-collapse">◀</span><span class="icon-expand">≡</span>
+</button>
+</div>
+<div class="user-profile">
+<div class="profile-avatar" id="avatarJ">-</div>
+<div class="profile-name" id="userName">-</div>
+<div class="profile-phone" id="userPhone">-</div>
+<div class="profile-role-row">
+<span class="role-tag t-admin" id="roleTag">销售顾问</span>
+<span class="edit-profile-link" onclick="openProfileDrawer()">修改</span>
+</div>
+</div>
+<div class="sidebar-nav">
+<div class="nav-item active" onclick="switchPage('cockpit',this)"><i>📊</i><span class="nav-text">智能驾驶舱</span></div>
+<div class="nav-item" onclick="switchPage('bi',this)"><i>📈</i><span class="nav-text">BI 智能分析</span></div>
+<div class="nav-item" onclick="switchPage('customers',this)"><i>👥</i><span class="nav-text">会员深度运营</span></div>
+<div class="nav-item" onclick="switchPage('orders',this)"><i>📦</i><span class="nav-text">订单管理</span></div>
+<div class="nav-item" onclick="switchPage('recycle',this)"><i>♻️</i><span class="nav-text">旧料回收</span></div>
+<div class="nav-item" onclick="switchPage('scripts',this)"><i>📝</i><span class="nav-text">话术库</span></div>
+<div class="nav-item" onclick="switchPage('pool',this)"><i>🌊</i><span class="nav-text">客户公海池</span></div>
+<div class="nav-item" onclick="switchPage('aftersales',this)"><i>🔁</i><span class="nav-text">售后管理</span></div>
+<div class="nav-item" onclick="switchPage('calendar',this)"><i>📅</i><span class="nav-text">营销日历</span></div>
+<div class="nav-item" id="staffNav" style="display:none;" onclick="switchPage('staff',this)"><i>👤</i><span class="nav-text">员工管理</span></div>
+<div class="nav-item" onclick="switchPage('remind',this)"><i>📌</i><span class="nav-text">我的待办</span></div>
+<div class="nav-item" onclick="openSystemSettings()" id="navSystemSettings" style="display:none;"><i>⚙️</i><span class="nav-text"> 系统设置</span></div>
+</div>
+<div class="sidebar-footer">
+<button class="logout-btn" onclick="doLogout()">🚪 <span>退出登录</span></button>
+</div>
+</div>
+<div class="content-area">
+<div class="topbar">
+<div class="page-title" id="pageTitle">智能驾驶舱</div>
+<div style="display:flex;align-items:center">
+<div class="today-date" id="todayDate">10月23日星期五</div>
+<button class="msg-btn" id="msgToggleBtn" onclick="event.stopPropagation();toggleMsg()">🔔<div class="msg-badge" id="msgBadge" style="display: none;">0</div></button>
+</div>
+</div>
+<div class="msg-dropdown" id="msgDropdown" style="display: none;">
+<div class="msg-header"><span>内部消息 <span id="msgUnreadCount" class="msg-unread-pill empty">0</span></span><span class="msg-actions"><button onclick="markAllRead()">全部已读</button><button onclick="clearMyMessages()" style="color:var(--danger)">清空收件箱</button></span></div>
+<div class="msg-list" id="msgList"><div class="msg-empty">暂无消息</div></div>
+</div>
+<div class="main-scroll" onclick="closeMsg(event)">
+<div class="page-content active" id="page-cockpit">
+<div class="grid-4">
+<div class="kpi-card"><div class="kpi-title">今日接待</div><div class="kpi-value" id="k1">0 <span style="font-size:14px;color:var(--text-4);font-weight:normal">人</span></div><div class="kpi-sub">今日新增客户数</div></div>
+<div class="kpi-card"><div class="kpi-title">本月成交</div><div class="kpi-value" id="k2">0</div><div class="kpi-sub">成交单数（含环比）</div></div>
+<div class="kpi-card"><div class="kpi-title">本月销售额</div><div class="kpi-value" id="k3">0</div><div class="kpi-sub">单位：万元（含环比）</div></div>
+<div class="kpi-card"><div class="kpi-title">平均客单价</div><div class="kpi-value" id="k4">0</div><div class="kpi-sub">单位：元</div></div>
+</div>
+
+<div id="afterSaleStatWrap"></div>
+<div id="dashTicketRow"></div>
+
+<div class="grid-3" style="grid-template-columns:1fr 1fr">
+<div class="chart-panel">
+<div style="font-size:15px;font-weight:600;color:var(--text);margin-bottom:14px">⚙️ SOP 任务引擎</div>
+<div id="sopTaskList"></div>
+</div>
+<div class="chart-panel">
+<div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:8px;margin-bottom:14px;">
+<div style="font-size:15px;font-weight:600;color:var(--danger);">⚠️ 异常监控</div>
+<select id="warnStaffFilter" onchange="renderWarnings()" style="display:none;padding:6px 10px;border:1px solid var(--line);border-radius:8px;font-size:12px;max-width:180px;"></select>
+</div>
+<div id="sopWarningList"></div>
+</div>
+</div>
+<div class="grid-3" style="grid-template-columns:1fr 1fr;margin-top:0">
+<div class="chart-panel">
+<div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:8px;margin-bottom:12px;">
+<div id="rankPeriodTabs" style="display:flex;gap:4px;flex-wrap:wrap;"></div>
+</div>
+<div id="rankPeriodHint" class="rank-period-hint"></div>
+<div id="rankList"></div>
+</div>
+<div class="chart-panel">
+  <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:6px;">
+    <div style="font-size:15px;font-weight:600;color:var(--text);">📈 成交趋势</div>
+    <div id="cTrendScope" style="font-size:12px;padding:2px 8px;border-radius:10px;background:var(--brand-bg);color:var(--brand);">全店</div>
+  </div>
+  <div id="cTrendWrap" style="height:172px;width:100%;">
+    <canvas id="cTrendMini" style="width:100%;height:100%;display:block;"></canvas>
+  </div>
+</div>
+</div>
+</div>
+<div class="page-content" id="page-bi">
+<div id="biHint" style="background:var(--brand-bg);color:var(--brand);padding:12px 16px;border-radius:10px;margin-bottom:20px;font-size:13px"></div>
+<div class="filter-bar">
+<select id="biRange" onchange="loadBI()"><option value="7">近7天</option><option value="30" selected>近30天</option><option value="90">近90天</option><option value="0">全部</option></select>
+<select id="biStaff" onchange="loadBI()" style="display:none"><option value="">全部顾问 (全店业绩)</option></select>
+<span id="exportBIBtn"></span>
+</div>
+<div class="grid-4">
+<div class="kpi-card"><div class="kpi-title">周期成交额</div><div class="kpi-value" id="biK1">--</div><div class="kpi-sub" id="biK1s"></div></div>
+<div class="kpi-card"><div class="kpi-title">成交单数</div><div class="kpi-value" id="biK2">--</div><div class="kpi-sub" id="biK2s"></div></div>
+<div class="kpi-card"><div class="kpi-title">平均客单价</div><div class="kpi-value" id="biK3">--</div><div class="kpi-sub" id="biK3s"></div></div>
+<div class="kpi-card"><div class="kpi-title">客户总数</div><div class="kpi-value" id="biK4">--</div><div class="kpi-sub" id="biK4s"></div></div>
+</div>
+<div class="grid-4" style="margin-bottom:18px">
+<div class="kpi-card"><div class="kpi-title">复购率</div><div class="kpi-value" id="biK5">--</div><div class="kpi-sub" id="biK5s"></div></div>
+<div class="kpi-card"><div class="kpi-title">连带率</div><div class="kpi-value" id="biK6">--</div><div class="kpi-sub" id="biK6s"></div></div>
+<div class="kpi-card"><div class="kpi-title">SOP 完成率</div><div class="kpi-value" id="biK7">--</div><div class="kpi-sub" id="biK7s"></div></div>
+<div class="kpi-card"><div class="kpi-title">待开发客户</div><div class="kpi-value" id="biK8">--</div><div class="kpi-sub" id="biK8s"></div></div>
+</div>
+<div class="chart-panel" style="margin-bottom:18px">
+<div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:8px;margin-bottom:12px;">
+<div style="font-size:15px;font-weight:600;color:var(--text);">📈 成交趋势</div>
+<div id="biTrendTabs" style="display:flex;gap:4px;flex-wrap:wrap;"></div>
+</div>
+<div class="trend-box" style="height:300px"><canvas id="cTrendBI"></canvas></div>
+</div>
+<div class="grid-4 chart-row" style="grid-template-columns:1fr 1fr;gap:18px;margin-bottom:18px">
+<div class="chart-panel" id="newOldPanel" style="height:320px"><canvas id="cNewOld"></canvas></div>
+<div class="chart-panel" style="height:320px" id="staffComparePanel"><canvas id="cStaffCompare"></canvas></div>
+</div>
+<div class="grid-4 chart-row" style="grid-template-columns:1fr 1fr;gap:18px;margin-bottom:18px">
+<div class="chart-panel" style="height:320px"><canvas id="cRFM"></canvas></div>
+<div class="chart-panel" style="height:320px"><canvas id="cFunnel"></canvas></div>
+</div>
+<div class="grid-4 chart-row" style="grid-template-columns:1fr 1fr;gap:18px;margin-bottom:18px">
+<div class="chart-panel" style="height:320px"><canvas id="cLife"></canvas></div>
+<div class="chart-panel" style="height:320px"><canvas id="cBCG"></canvas></div>
+</div>
+
+<!-- 业绩提成报表 -->
+<div class="chart-panel" id="commReportBody" style="margin-bottom:18px;padding:18px 20px;">
+  <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:8px;margin-bottom:14px;">
+    <div style="font-size:15px;font-weight:600;color:var(--text);">业绩提成报表</div>
+    <div style="display:flex;gap:8px;align-items:center;">
+      <select id="commMonthSel" onchange="loadCommissionReport()" style="padding:6px 10px;border:1px solid var(--line);border-radius:8px;font-size:12px;max-width:180px;"></select>
+      <span id="exportCommBtn"></span>
+    </div>
+  </div>
+
+  <div id="commSummary" style="display:flex;gap:12px;flex-wrap:wrap;margin-bottom:16px;"></div>
+
+  <div style="position:relative;height:320px;margin-bottom:20px;">
+    <canvas id="cCommRank"></canvas>
+  </div>
+
+  <div id="commTableBody" style="overflow-x:auto;"></div>
+</div>
+
+<!-- 渠道分析（保持原样） -->
+<div class="grid-4 chart-row" style="grid-template-columns:1fr 1fr;gap:18px;margin-bottom:18px">
+  <div class="chart-panel" style="height:320px"><canvas id="cSource"></canvas></div>
+  <div class="chart-panel" style="height:320px"><canvas id="cReferral"></canvas></div>
+</div>
+</div>
+<div class="page-content" id="page-customers">
+<div class="perm-tip" id="custPermTip">🔒 销售顾问仅可编辑本人创建的客户；店长可编辑全部客户。</div>
+<div class="filter-bar">
+<div class="search-wrap">
+  <input type="text" id="custSearch" placeholder="搜索姓名 / 手机 / 会员号 / 标签..." onkeydown="if(event.key==='Enter'){clearDrillFilter();loadCustomers()}">
+  <span id="clearCustSearch" onclick="clearCustSearch()" style="display:none;">✕</span>
+</div>
+<select id="custLC" onchange="clearDrillFilter();loadCustomers()"><option value="">全部生命周期</option><option>潜客期</option><option>新客期</option><option>成长期</option><option>成熟期</option><option>衰退期</option><option>流失期</option></select>
+<select id="custRFM" onchange="clearDrillFilter();loadCustomers()"><option value="">全部RFM</option><option value="重要价值客户">重要价值客户</option><option value="重要发展客户">重要发展客户</option><option value="重要保持客户">重要保持客户</option><option value="重要挽留客户">重要挽留客户</option><option value="一般价值客户">一般价值客户</option><option value="一般发展客户">一般发展客户</option><option value="一般保持客户">一般保持客户</option><option value="一般挽留客户">一般挽留客户</option></select>
+<select id="custSource" onchange="clearDrillFilter();loadCustomers()"><option value="">全部渠道</option><option>自然进店</option><option>老带新</option><option>朋友圈/小红书</option><option>商场引流</option><option>未填写</option></select>
+<button class="btn-search" onclick="clearDrillFilter();loadCustomers()">搜索</button>
+<button class="btn-add" onclick="openAddCustomer()">+ 新增客户</button>
+<button class="btn-secondary" onclick="openSearchCustomerModal('search')">📞 手机号查客户</button>
+<button class="btn-secondary" onclick="document.getElementById('custImportFile').click()">导入客户</button>
+<span id="exportCustBtn" style="display: inline-flex;"></span>
+</div>
+<div id="drillBar" style="display:none;align-items:center;gap:10px;background:#fef7e0;border:1px solid var(--warn-light);border-radius:8px;padding:8px 14px;margin-bottom:14px;font-size:13px;color:#5f4b00;">
+<span>🎯 BI 下钻筛选：<strong id="drillLabel"></strong></span>
+<button onclick="clearDrillAndReload()" style="margin-left:auto;padding:4px 12px;border:1px solid var(--warn-light);background:var(--white);color:var(--warn);border-radius:6px;cursor:pointer;font-size:12px;">清除下钻 ✕</button>
+</div>
+<div style="display:flex;gap:8px;margin-bottom:16px;flex-wrap:wrap;" id="custQuickGroup">
+<button onclick="setCustGroup('all',this)" style="padding:6px 16px;border-radius:16px;border:1px solid var(--brand);background:var(--brand-bg);color:var(--brand);font-size:12px;cursor:pointer;font-weight:600;">全部客户</button>
+<button onclick="setCustGroup('new',this)" style="padding:6px 16px;border-radius:16px;border:1px solid var(--line);background:var(--white);color:var(--text-9);font-size:12px;cursor:pointer;">🎯 首购意向（潜客/新客/成长）</button>
+<button onclick="setCustGroup('old',this)" style="padding:6px 16px;border-radius:16px;border:1px solid var(--line);background:var(--white);color:var(--text-9);font-size:12px;cursor:pointer;">💎 成交老客（成熟期）</button>
+<button onclick="setCustGroup('dev',this)" style="padding:6px 16px;border-radius:16px;border:1px solid var(--line);background:var(--white);color:var(--text-9);font-size:12px;cursor:pointer;">🌱 待开发（未成交·未接待）</button>
+</div>
+<input id="custImportFile" type="file" accept=".csv" style="display:none" onchange="importCustomers(this.files[0]);this.value='';">
+<div class="data-table"><table><thead><tr>
+<th>会员信息</th><th>深度挖掘标签</th><th>生命周期</th><th>累计贡献</th><th>距上次到店</th><th>归属顾问</th><th>操作</th>
+</tr></thead><tbody id="custTbody"></tbody></table></div>
+</div>
+<div class="page-content" id="page-orders">
+  <!-- 👇 所有的筛选条件、按钮、条数统计，全部放在同一个 filter-bar 里 -->
+  <div class="filter-bar">
+    <select id="orderStatusFilter" onchange="loadOrdersSoon()">
+      <option value="">全部状态</option>
+      <option value="pending">待处理</option>
+      <option value="pending_review">待审核</option>
+      <option value="completed">已完成</option>
+      <option value="cancelled">已取消</option>
+    </select>
+    <div class="search-wrap">
+      <input type="text" id="orderSearch" placeholder="搜索订单号 / 客户名 / 手机号..." oninput="debounceSearchOrders()">
+      <span id="clearOrderSearch" onclick="clearOrderSearch()" style="display:none;">✕</span>
+    </div>
+    <div class="date-range-wrap">
+    <input type="date" id="orderDateFrom" title="开始日期" onchange="loadOrdersSoon()">
+    <span class="date-separator">-</span>
+    <input type="date" id="orderDateTo" title="结束日期" onchange="loadOrdersSoon()">
+  </div>
+    
+    <button class="btn-secondary" onclick="clearOrderDateFilter()">清除日期</button>
+    <button class="btn-secondary" onclick="refreshOrderList()" style="display:flex; align-items:center; gap:4px;">🔄 刷新</button>
+    <button class="btn-add" onclick="openAddOrder()">+ 新建订单</button>
+    <button id="btnExportOrder" class="btn-primary" onclick="openExportOrderModal()">导出订单</button>
+    <span id="orderCount" style="font-size:12px;color:var(--text-4);margin-left:auto;">共 0 条</span>
+  </div>
+
+  <div id="orderCustFilterBar" style="display:none;align-items:center;gap:10px;background:var(--brand-bg);border-radius:8px;padding:8px 14px;margin-bottom:14px;font-size:13px;color:var(--brand);">
+    <span>🎯 正在筛选客户：<strong id="orderCustFilterName"></strong></span>
+    <button onclick="clearOrderCustFilter()" style="margin-left:auto;padding:4px 12px;border:1px solid var(--brand);background:var(--white);color:var(--brand);border-radius:6px;cursor:pointer;font-size:12px;">清除筛选 ✕</button>
+  </div>
+
+  <div class="data-table">
+    <table style="width:100%;border-collapse:collapse;">
+      <thead>
+        <tr>
+          <th style="text-align:center;padding:10px 12px;font-size:12px;color:var(--text-7);">订单号</th>
+          <th style="text-align:center;padding:10px 12px;font-size:12px;color:var(--text-7);">客户</th>
+          <th style="text-align:center;padding:10px 12px;font-size:12px;color:var(--text-7);">金额</th>
+          <th style="text-align:center;padding:10px 12px;font-size:12px;color:var(--text-7);">状态</th>
+          <th id="th_consultant" title="仅供追溯最近一次接待是谁，不决定客户归属" style="display: none;text-align:center;padding:10px 12px;font-size:12px;color:var(--text-7);">接待顾问</th>
+          <th style="text-align:center;padding:10px 12px;font-size:12px;color:var(--text-7);">日期</th>
+          <th style="text-align:center;padding:10px 12px;font-size:12px;color:var(--text-7);">操作</th>
+        </tr></thead> <tbody id="orderTbody"></tbody></table></div></div>
+
+<div class="page-content" id="page-recycle">
+  <div class="filter-bar">
+    <div class="search-wrap">
+      <input type="text" id="recycleSearch" placeholder="搜索客户名 / 手机号 / 回收单号..." oninput="debounceSearchRecycle()">
+    </div>
+    <div class="date-range-wrap">
+      <input type="date" id="recycleFrom" title="开始日期" onchange="loadRecycleOrders()">
+      <span class="date-separator">-</span>
+      <input type="date" id="recycleTo" title="结束日期" onchange="loadRecycleOrders()">
+    </div>
+    <button class="btn-secondary" onclick="loadRecycleOrders()">🔄 刷新</button>
+    <button class="btn-add" onclick="openAddRecycle()">+ 新建回收单</button>
+    <span id="recycleCount" style="font-size:12px;color:var(--text-4);margin-left:auto;">共 0 条</span>
+  </div>
+
+  <div id="recycleStatGrid" style="display:grid;grid-template-columns:repeat(auto-fit,minmax(170px,1fr));gap:12px;margin-bottom:14px;"></div>
+
+  <div class="data-table">
+    <table style="width:100%;border-collapse:collapse;">
+      <thead>
+        <tr>
+          <th style="text-align:center;padding:10px 12px;font-size:12px;color:var(--text-7);">回收单号</th>
+          <th style="text-align:center;padding:10px 12px;font-size:12px;color:var(--text-7);">客户</th>
+          <th style="text-align:center;padding:10px 12px;font-size:12px;color:var(--text-7);">克重</th>
+          <th style="text-align:center;padding:10px 12px;font-size:12px;color:var(--text-7);">回收金额</th>
+          <th style="text-align:center;padding:10px 12px;font-size:12px;color:var(--text-7);">支付方式</th>
+          <th style="text-align:center;padding:10px 12px;font-size:12px;color:var(--text-7);">经办人</th>
+          <th style="text-align:center;padding:10px 12px;font-size:12px;color:var(--text-7);">提成</th>
+          <th style="text-align:center;padding:10px 12px;font-size:12px;color:var(--text-7);">日期</th>
+          <th style="text-align:center;padding:10px 12px;font-size:12px;color:var(--text-7);">操作</th>
+        </tr>
+      </thead>
+      <tbody id="recycleTbody"></tbody>
+    </table>
+  </div>
+</div>
+
+<div class="page-content" id="page-scripts">
+<div class="perm-tip" id="scriptPermTip">🔒 销售顾问仅可编辑本人创建且 2 天内的话术；店长可编辑全部话术但不能删除；超管拥有全部权限。</div>
+<div class="scripts-layout">
+<div class="script-cat-nav" id="scriptCatNav"></div>
+<div class="scripts-main">
+<div class="filter-bar">
+<input type="text" id="scriptSearch" placeholder="搜索话术关键词..." onkeydown="if(event.key==='Enter')loadScripts()">
+<select id="scriptCat" style="display:none;"><option value="">全部分类</option><option>到店接待·初访</option><option>首购转化·逼单跟进</option><option>品类专项</option><option>售后维护·复购跟进</option><option>转介绍专项</option><option>沉睡召回·流失激活</option><option>节日营销</option><option>生日祝福</option><option>纪念日关怀</option><option>客诉处理</option></select>
+<button class="btn-search" onclick="loadScripts()">搜索</button>
+<button class="btn-add" onclick="openAddScript()">+ 新增话术</button>
+<button class="btn-primary" style="background:linear-gradient(135deg,var(--purple),var(--purple-3));" onclick="openAIBatchGenerate()">✨ AI 批量生成</button>
+<button class="btn-secondary" onclick="document.getElementById('scriptImportFile').click()">导入话术</button>
+<span id="exportScriptBtn"></span>
+</div>
+<input id="scriptImportFile" type="file" accept=".csv" style="display:none" onchange="importScripts(this.files[0]);this.value='';">
+<div class="script-list" id="scriptList"></div>
+</div>
+</div>
+</div>
+<div class="page-content" id="page-staff">
+<div class="staff-hint">💡 新增员工时会自动创建登录账号（通过云端 Edge Function），员工收到邮箱后即可直接登录系统。</div>
+<div style="margin-bottom:16px"><button class="btn-add" onclick="openAddStaff()">+ 新增员工</button></div>
+<div class="data-table"><table><thead><tr>
+<th>姓名</th><th>邮箱</th><th>角色</th><th>手机号</th><th>创建时间</th><th>操作</th>
+</tr></thead><tbody id="staffTbody"></tbody></table></div>
+</div>
+<div class="page-content" id="page-remind">
+<div class="chart-panel" style="max-width:560px;margin:0 auto 20px">
+<div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:8px;margin-bottom:14px;">
+<div style="font-size:15px;font-weight:600;color:var(--text);">📌 我的待办提醒 <span style="font-size:12px;color:var(--text-5);font-weight:normal;" id="reminderScopeTip"></span></div>
+<button id="clearDoneRemindersBtn" style="display:none;padding:5px 12px;border:1px solid var(--line);border-radius:8px;background:var(--white);color:var(--text-2);font-size:12px;cursor:pointer;" onclick="clearDoneReminders()">🗑 清除已完成</button>
+</div>
+<div class="fg-row">
+<div class="fg"><label>关联客户（选填）</label><select id="rmCustomer"><option value="">不关联客户</option></select></div>
+<div class="fg"><label>类型</label><select id="rmType"><option>回访跟进</option><option>到店邀约</option><option>生日祝福</option><option>纪念日关怀</option><option>售后保养</option><option>节日问候</option><option>其他</option></select></div>
+</div>
+<div class="fg-row">
+<div class="fg"><label>提醒标题 *</label><input id="rmTitle" placeholder="如：张女士婚戒保养提醒"></div>
+<div class="fg"><label>到期日期</label><input id="rmDue" type="date"></div>
+</div>
+<button class="btn-primary" style="width:100%;padding:12px;font-size:14px" onclick="saveReminder()">➕ 添加提醒</button>
+<div id="reminderList" style="margin-top:18px;"></div>
+</div>
+<div class="chart-panel" id="broadcastPanel" style="max-width:560px;margin:0 auto">
+<div style="font-size:15px;font-weight:600;color:var(--text);margin-bottom:14px">📢 群发站内通知 <span style="font-size:12px;color:var(--text-5);font-weight:normal;">（仅店长 / 超管）</span></div>
+<div class="fg"><label>接收人</label><select id="remindType"><option value="all">全店员工</option><option value="sales">仅销售顾问</option></select></div>
+<div class="fg"><label>通知内容</label><textarea id="remindContent" rows="5" placeholder="请输入通知内容..."></textarea></div>
+<button class="btn-primary" style="width:100%;padding:12px;font-size:14px" onclick="sendRemind()">发送通知</button>
+</div>
+</div>
+
+<div class="page-content" id="page-calendar">
+  <div class="chart-panel" style="min-height:600px;">
+    <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:20px;flex-wrap:wrap;gap:10px;">
+      <div style="display:flex;align-items:center;gap:16px;">
+        <button class="btn-secondary" onclick="changeMonth(-1)">← 上月</button>
+        <h2 id="calendarTitle" style="font-size:18px;font-weight:600;color:var(--text);margin:0;">2024年 5月</h2>
+        <button class="btn-secondary" onclick="changeMonth(1)">下月 →</button>
+      </div>
+      <button class="btn-add" onclick="openAddCalendarEvent()">+ 添加营销活动</button>
+    </div>
+    <div style="display:grid;grid-template-columns:repeat(7,1fr);text-align:center;font-weight:600;color:var(--text-2);margin-bottom:10px;">
+      <div>一</div><div>二</div><div>三</div><div>四</div><div>五</div><div>六</div><div>日</div>
+    </div>
+    <div id="calendarGrid" style="display:grid;grid-template-columns:repeat(7,1fr);gap:8px;"></div>
+  </div>
+</div>
+
+<div class="page-content" id="page-pool">
+  <div class="filter-bar">
+    <input type="text" id="poolSearch" placeholder="搜索姓名 / 手机号..." onkeydown="if(event.key==='Enter'){_poolPage=1;loadPool();}">
+    <button class="btn-search" onclick="_poolPage=1;loadPool()">搜索</button>
+    <span style="font-size:12px;color:var(--danger);margin-left:auto;font-weight:600;" id="poolRuleTip">规则：超过 30 天未跟进掉落，每人每天最多抢 10 个</span>
+  </div>
+  <div class="data-table">
+    <table>
+      <thead>
+        <tr>
+          <th>客户姓名</th><th>手机号</th><th>生命周期</th><th>累计贡献</th><th>最后到店</th><th>操作</th>
+        </tr>
+      </thead>
+      <tbody id="poolTbody"></tbody>
+    </table>
+  </div>
+  <div id="poolPager" style="display:flex;align-items:center;gap:8px;margin-top:12px;flex-wrap:wrap;"></div>
+</div>
+<div class="page-content" id="page-aftersales">
+<div class="perm-tip" id="asPermTip">🔒 销售顾问仅可查看本人记录与全店工单；店长可查看全部售后（订单与工单）。</div>
+<div id="afterSalesRoot">
+<div class="empty-tip" style="padding:30px;text-align:center;color:var(--text-4);">售后管理加载中...</div>
+</div>
+</div>
+
+
+</div>
+</div>
+</div>
+<nav class="bottom-nav" id="bottomNav">
+<div class="bottom-nav-items">
+<div class="bottom-nav-item" onclick="switchPage('cockpit',this)"><i>📊</i><span>驾驶舱</span></div>
+<div class="bottom-nav-item" onclick="switchPage('customers',this)"><i>👥</i><span>会员</span></div>
+<div class="bottom-nav-item" onclick="switchPage('orders',this)"><i>📦</i><span>订单</span></div>
+<div class="bottom-nav-item" onclick="switchPage('scripts',this)"><i>📝</i><span>话术</span></div>
+<div class="bottom-nav-item" id="moreNavBtn" onclick="openMoreSheet()"><i>⋯</i><span>更多</span></div>
+</div>
+</nav>
+<div class="sheet-mask" id="moreSheetMask" onclick="closeMoreSheet()"></div>
+<div class="action-sheet" id="moreSheet">
+<div class="sheet-title">更多功能</div>
+<div class="sheet-item" onclick="closeMoreSheet();switchPage('bi')"><i>📈</i><span>BI 分析</span></div>
+<div class="nav-item" onclick="switchPage('pool',this)"><i>🌊</i><span class="nav-text">客户公海池</span></div>
+<div class="sheet-item" onclick="closeMoreSheet();switchPage('aftersales')"><i>🔁</i><span>售后管理</span></div>
+<div class="sheet-item" onclick="closeMoreSheet();switchPage('recycle')"><i>♻️</i><span>旧料回收</span></div>
+<div class="sheet-item" onclick="closeMoreSheet();switchPage('remind')"><i>📌</i><span>我的待办</span></div>
+<div class="sheet-item" onclick="closeMoreSheet();switchPage('calendar')"><i>📅</i><span>营销日历</span></div>
+<div class="sheet-item" id="sheetStaff" style="display:none;" onclick="closeMoreSheet();switchPage('staff')"><i>👤</i><span>员工管理</span></div>
+<div class="sheet-item" onclick="closeMoreSheet();openProfileDrawer()"><i>🪪</i><span>个人资料</span></div>
+<div class="sheet-item" id="sheetSettings" style="display:none;" onclick="closeMoreSheet();openSystemSettings()"><i>⚙️</i><span>系统设置</span></div>
+<div class="sheet-item sheet-logout" onclick="closeMoreSheet();doLogout()"><i>🚪</i><span>退出登录</span></div>
+</div>
+<div class="drawer-mask" id="profileMask" onclick="closeDrawer('profileMask','profileDrawer')" style="display: none;"></div>
+<div class="drawer wide" id="profileDrawer" style="right:-820px; display: none;">
+<div class="drawer-header"><h3 id="profileTitle">360° 画像</h3><button class="drawer-close" onclick="closeDrawer('profileMask','profileDrawer')">✕</button></div>
+<div class="drawer-body" id="profileBody"></div>
+</div>
+<div class="drawer-mask" id="editProfileMask" onclick="closeDrawer('editProfileMask','editProfileDrawer')" style="display: none;"></div>
+<div class="drawer" id="editProfileDrawer" style="right:-820px;width:460px; display: none;">
+<div class="drawer-header"><h3>修改个人资料</h3><button class="drawer-close" onclick="closeDrawer('editProfileMask','editProfileDrawer')">✕</button></div>
+<div class="drawer-body">
+<div class="avatar-upload-wrap" style="margin-bottom:20px">
+<div class="avatar-upload-btn" id="drawerAvatarBtn"><span id="drawerAvatarText">上传头像</span><input type="file" id="avatarFileInput" accept="image/*" onchange="previewAndUploadAvatar(this)"></div>
+<div style="font-size:12px;color:var(--text-3)">点击更换头像</div>
+<button id="avatarDeleteBtn" type="button" onclick="deleteMyAvatar()" style="display:none;margin-top:8px;padding:4px 14px;font-size:12px;color:var(--danger);background:var(--danger-bg);border:1px solid #fce4ec;border-radius:6px;cursor:pointer;">🗑 删除头像</button>
+<div class="upload-progress" id="avatarProgress"></div>
+</div>
+<div class="fg"><label>显示姓名</label><input id="editNameInput" placeholder="请输入姓名"></div>
+<div class="fg" id="editEmailWrap"></div>
+<div class="fg"><label>手机号</label><input id="editPhoneInput" placeholder="选填"></div>
+<div style="margin: 20px 0; border-bottom: 1px solid var(--line-3);"></div>
+<div style="font-size: 13px; color: var(--text-7); margin-bottom: 12px;">修改密码（不修改请留空）</div>
+<div class="fg"><label>旧密码</label><input id="editPwOld" type="password" placeholder="修改密码时必填"></div>
+<div class="fg-row">
+<div class="fg"><label>新密码</label><input id="editPwNew" type="password" placeholder="留空则不改"></div>
+<div class="fg"><label>确认新密码</label><input id="editPwConfirm" type="password" placeholder="再次输入新密码"></div>
+</div>
+<div style="border-top:1px solid #e8eaed;margin-top:20px;padding-top:20px">
+<div style="font-size:14px;font-weight:600;color:var(--text);margin-bottom:10px;margin-top:6px">📬 消息自动清理设置</div>
+<div style="font-size:12px;color:var(--text-3);margin-bottom:14px;line-height:1.5">设置自动清理天数后，系统每3天会自动清除您收件箱中超过设定天数的消息。设为0或留空则关闭。</div>
+<div class="fg"><label>自动清理天数 (1-89天)</label><input id="msgAutoCleanInput" type="number" min="1" max="89" placeholder="例如: 30"></div>
+<div style="display:flex;gap:14px;margin-top:14px">
+<button class="btn-primary" style="flex:1;padding:10px;font-size:13px" onclick="saveMyMsgAutoClean()">保存清理设置</button>
+<button class="btn-primary" style="flex:1;padding:10px;font-size:13px;background:linear-gradient(135deg,var(--danger),#ea4335)" onclick="clearMyMessages()">一键清空收件箱</button>
+</div>
+</div>
+<div style="margin-top:20px"></div>
+<button class="btn-primary" style="width:100%;padding:12px;font-size:14px" onclick="saveProfile()">保存修改</button>
+</div>
+</div>
+<div class="drawer-mask" id="modalMask" onclick="closeModal()" style="display: none;"></div>
+<div class="drawer" id="modalDrawer" style="right:-820px;width:600px; display: none;">
+<div class="drawer-header"><h3 id="modalTitle">弹窗</h3><button class="drawer-close" onclick="closeModal()">✕</button></div>
+<div class="drawer-body" id="modalBody"></div>
+</div>
+<div class="drawer-mask" id="searchModalMask" onclick="closeSearchModal()" style="display:none;z-index:1099;"></div>
+<div id="searchModal" style="position:fixed;top:0;right:-820px;width:720px;max-width:100%;height:100%;background:var(--bg);z-index:1100;transition:right .35s cubic-bezier(.4,0,.2,1);display:flex;flex-direction:column;box-shadow:-4px 0 20px rgba(0,0,0,.12);">
+<div class="drawer-header"><h3 id="searchModalTitle">手机号查客户</h3><button class="drawer-close" onclick="closeSearchModal()">✕</button></div>
+<div class="drawer-body" id="searchModalBody"></div>
+</div>
+
+<script src="js/config.js"></script>
+<script src="js/app-core.js"></script>
+<script src="js/app-shared.js"></script>
+<script src="js/app-order.js"></script>
+<script src="js/app-recycle.js"></script>
+<script src="js/app-ui.js"></script>
+<script src="js/app-customer.js"></script>
+<script src="js/app-bi.js"></script>
+<script src="js/app-aftersales.js"></script>
+<script src="js/app-system.js"></script>
+<script src="js/app-message.js"></script>
+<script src="js/app-boot.js"></script>
+ 
+<script>
+  if ('serviceWorker' in navigator) {
+    window.addEventListener('load', () => {
+      navigator.serviceWorker.register('./sw.js').catch(err => console.log('SW注册失败', err));
+    });
+  }
+</script>
+</body>
+</html>

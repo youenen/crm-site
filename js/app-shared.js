@@ -1,0 +1,1248 @@
+// ==========================================
+// app-shared.js - 公共通用业务库
+// 依赖前置：constants.js、db-init.js、common.js
+// 加载顺序：常量 -> db 实例 -> toast/权限函数 -> app-shared -> 业务js
+// ==========================================
+
+// ------------------------------
+// 【DOM 辅助】等待元素出现
+// ------------------------------
+/**
+ * 等待元素存在，超时返回 null
+ * @param {string} selector
+ * @param {number} maxMs 最大等待毫秒
+ * @returns {Promise<Element|null>}
+ */
+function waitEl(selector, maxMs = 1200) {
+  return new Promise((resolve) => {
+    const start = Date.now();
+    function tick() {
+      const el = document.querySelector(selector);
+      if (el) return resolve(el);
+      if (Date.now() - start > maxMs) {
+        console.warn(`waitEl 超时：${selector}`);
+        return resolve(null);
+      }
+      requestAnimationFrame(tick);
+    }
+    tick();
+  });
+}
+
+// ------------------------------
+// 统一请求底层
+// ------------------------------
+async function fetchEdge(targetUrl, payload, addApiKey = false, method = 'POST') {
+  const app = window.__app;
+  if (!app || !app.supabase) {
+    console.error('[fetchEdge] window.__app 未初始化');
+    toast('系统初始化未完成，请刷新页面后重试', 'error');
+    throw new Error('APP_NOT_READY');
+  }
+  const { supabase, SUPABASE_URL, SUPABASE_ANON_KEY } = app;
+
+  // 统一会话获取 + 刷新
+  let { data: sessionData, error: sessionErr } = await supabase.auth.getSession();
+  if (sessionErr || !sessionData?.session) {
+    const r = await supabase.auth.refreshSession();
+    sessionData = r.data;
+    sessionErr = r.error;
+  }
+  if (sessionErr || !sessionData?.session) {
+    toast('登录已过期，请重新登录', 'error');
+    console.error('[fetchEdge] 无有效会话');
+    throw new Error('NO_SESSION');
+  }
+  const token = sessionData.session.access_token;
+
+  const headers = {
+    'Content-Type': 'application/json',
+    'Authorization': `Bearer ${token}`,
+    // Supabase 网关要求 apikey；直连与代理都要带，否则会 401
+    'apikey': SUPABASE_ANON_KEY
+  };
+  void addApiKey;
+
+  const res = await fetch(targetUrl, {
+    method,
+    headers,
+    body: method === 'GET' ? undefined : JSON.stringify(payload)
+  });
+  const body = await res.json().catch(() => ({}));
+  if (!res.ok) {
+    console.error('[fetchEdge] 异常', targetUrl, res.status, body);
+    throw new Error(body.message || body.error || `HTTP ${res.status}`);
+  }
+  return body;
+}
+
+/** 直连 edge 函数（原有 callEdgeFn） */
+async function callEdgeFn(name, payload = {}, method = 'POST') {
+  const url = `${window.__app.SUPABASE_URL}/functions/v1/${name}`;
+  return fetchEdge(url, payload, true, method);
+}
+
+/** 本地代理调用 app_api（原有 _callAppApi） */
+async function _callAppApi(payload) {
+  // 用 SUPABASE_URL 拼接：生产=同源 /api/proxy，本地=线上 worker，避免本地静态服务器 404
+  const url = `${window.__app.SUPABASE_URL}/functions/v1/app_api`;
+  return fetchEdge(url, payload, true, 'POST');
+}
+
+/**
+ * 调用 staff_manager 员工管理云函数
+ * @param {string} action
+ * @param {object} payload
+ * @returns {Promise<any>}
+ */
+async function callStaffFn(action, payload = {}) {
+  return callEdgeFn('staff_manager', { action, ...payload });
+}
+
+// ------------------------------
+// 【导入工具】CSV 单行解析（各页面的导出各自实现，无需通用导出函数）
+// ------------------------------
+/**
+ * 简易 CSV 单行解析（配合导入使用）
+ * @param {string} line
+ * @returns {string[]}
+ */
+function parseCsvLine(line) {
+  const r = [];
+  let cur = '';
+  let q = false;
+  for (let i = 0; i < line.length; i++) {
+    const ch = line[i];
+    if (q) {
+      if (ch === '"' && line[i + 1] === '"') {
+        cur += '"';
+        i++;
+      } else if (ch === '"') {
+        q = false;
+      } else {
+        cur += ch;
+      }
+    } else {
+      if (ch === '"') {
+        q = true;
+      } else if (ch === ',') {
+        r.push(cur.trim());
+        cur = '';
+      } else {
+        cur += ch;
+      }
+    }
+  }
+  r.push(cur.trim());
+  return r;
+}
+
+// ------------------------------
+// 【抽屉弹窗】searchModal 通用侧滑抽屉
+// ------------------------------
+/**
+ * 打开侧滑抽屉
+ * @param {string} title
+ * @param {string} html
+ * @param {Function} [onReady] DOM就绪后回调
+ */
+function openSearchModal(title, html, onReady) {
+  // 作废进行中的关闭动画，否则它 360ms 后的 display:none 会把刚打开的抽屉一起关掉
+  window._smCloseToken = (window._smCloseToken || 0) + 1;
+  document.getElementById('searchModalTitle').textContent = title;
+  document.getElementById('searchModalBody').innerHTML = html;
+  document.getElementById('searchModalMask').style.display = 'block';
+
+  const m = document.getElementById('searchModal');
+  m.style.display = 'flex';
+  void m.offsetWidth; // 触发回流，保证动画生效
+  m.style.right = '0';
+
+  if (typeof onReady === 'function') {
+    Promise.resolve().then(async () => {
+      try {
+        await onReady();
+      } catch (e) {
+        console.error('openSearchModal onReady 回调异常', e);
+      }
+    });
+  }
+}
+
+/**
+ * 关闭侧滑抽屉（带动画）
+ */
+function closeSearchModal() {
+  document.getElementById('searchModalMask')?.style.setProperty('display', 'none');
+  const m = document.getElementById('searchModal');
+  if (!m) return;
+  m.style.right = '-820px';
+  const tk = window._smCloseToken = (window._smCloseToken || 0) + 1;
+  setTimeout(() => {
+    if (tk !== window._smCloseToken) return;  // 期间又打开了新抽屉，别再关它
+    m.style.display = 'none';
+  }, 360);
+}
+
+// 表单提交抽屉封装
+let _formDrawerOnConfirm = null;
+
+/**
+ * 打开带确认按钮的表单抽屉
+ * @param {object} opts
+ */
+function openFormDrawer(opts) {
+  const o = Object.assign({
+    title: '',
+    body: '',
+    submitText: '确认',
+    accent: '#1a73e8',
+    onConfirm: null
+  }, opts || {});
+  _formDrawerOnConfirm = typeof o.onConfirm === 'function' ? o.onConfirm : null;
+
+  const btn = _formDrawerOnConfirm
+    ? `<button class="btn-primary" style="width:100%;padding:12px;font-size:14px;margin-top:8px;background:${o.accent};" onclick="_runFormDrawerConfirm(this)">${esc(o.submitText)}</button>`
+    : '';
+  openSearchModal(o.title, o.body + btn);
+}
+
+/**
+ * 表单抽屉确认回调
+ * @param {HTMLElement} btnEl
+ */
+async function _runFormDrawerConfirm(btnEl) {
+  if (!_formDrawerOnConfirm) return closeFormDrawer();
+  const origText = btnEl ? btnEl.textContent : '';
+  if (btnEl) {
+    btnEl.disabled = true;
+    btnEl.textContent = '处理中...';
+  }
+  try {
+    await _formDrawerOnConfirm();
+  } catch (e) {
+    toast('操作失败：' + (e && e.message ? e.message : e), 'error');
+  } finally {
+    if (btnEl) {
+      btnEl.disabled = false;
+      btnEl.textContent = origText;
+    }
+  }
+}
+
+/**
+ * 关闭表单抽屉，清空确认回调
+ */
+function closeFormDrawer() {
+  _formDrawerOnConfirm = null;
+  closeSearchModal();
+}
+
+// ------------------------------
+// 【下拉渲染】员工、客户、推荐人选项
+// ------------------------------
+/**
+ * 构建员工 option 列表
+ * @param {string[]|null} roles 角色过滤
+ * @param {object} opt
+ * @returns {string} html
+ */
+function buildStaffOptions(roles = null, { emptyLabel = '', activeOnly = false } = {}) {
+  let list = (_staffRows || []).slice();
+  if (roles) list = list.filter(s => roles.includes(s[S.sRole]));
+  if (activeOnly) list = list.filter(s => s.is_active !== false);
+
+  const opts = list.map(s =>
+    `<option value="${s[S.sUserId]}">${esc(s[S.sName] || '无姓名')}（${esc(s[S.sRole] || '')}）</option>`
+  ).join('');
+  return (emptyLabel ? `<option value="">${esc(emptyLabel)}</option>` : '') + opts;
+}
+
+/**
+ * 推荐人客户下拉选项（去重、排序，上限 800）
+ * @param {string} excludeId
+ * @returns {string} html
+ */
+function getReferredByOptions(excludeId) {
+  const seen = new Set();
+  const list = (_custRows || [])
+    .filter(c => c && c.id != null && String(c.id) !== String(excludeId) && !seen.has(String(c.id)) && (seen.add(String(c.id)) || true))
+    .sort((a, b) => String(a[S.cName] || '').localeCompare(String(b[S.cName] || ''), 'zh'))
+    .slice(0, 800);
+  const tail = list.length >= 800 ? '<option value="" disabled>（仅显示前 800 位，可用手机号搜索选择推荐人）</option>' : '';
+  return list.map(c => `<option value="${c.id}">${esc(c.name)} (${esc(c.phone || '')})</option>`).join('') + tail;
+}
+
+/**
+ * 推荐人字段完整 HTML
+ * @param {boolean} isDisabled
+ * @returns {string} html
+ */
+function getReferrerFieldHtml(isDisabled = false) {
+  return `<div class="fg">
+    <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:6px;">
+      <label style="margin:0; font-weight:500; color:var(--text-2); font-size:13px; white-space:nowrap;">🤝 来店推荐人（老客户）</label>
+      ${!isDisabled ? `
+        <button type="button" class="btn-secondary"
+                style="padding:4px 10px; font-size:12px; border-radius:6px; display:inline-flex; align-items:center; gap:4px; cursor:pointer;"
+                onclick="openSearchCustomerModal('referrer')">📞 手机号搜索</button>` : ''}
+    </div>
+    <select id="cReferredBy" ${isDisabled ? 'disabled style="background:var(--bg-2);color:var(--text-3);cursor:not-allowed;"' : ''}>
+      <option value="">无（自然进店）</option>${getReferredByOptions('')}
+    </select>
+    ${isDisabled ? '<div style="font-size:11px;color:var(--danger);margin-top:4px;">⚠️ 推荐人绑定后不可修改</div>' : ''}
+  </div>`;
+}
+
+// ------------------------------
+// 【手机号查客户】走云端 search_customer_by_phone（可跨销售归属）
+// ------------------------------
+let _phoneCustMode = 'search';
+let _phoneCustRow = null;
+
+/**
+ * 手机号查客户 / 选推荐人
+ * 数据源统一为 edge 函数 search_customer_by_phone：
+ * 销售角色受 RLS 限制只能读到本人客户，跨归属必须由云函数用 service_role 查。
+ *
+ * 注意：这里必须自建浮层，不能复用 openSearchModal —— 本按钮就长在 #searchModal
+ * 的表单内部（客户新增/编辑、开单抽屉都是 openFormDrawer → openSearchModal），
+ * 复用会把表单已填内容整块冲掉，回调也一起失效。
+ * @param {'search'|'referrer'} mode
+ * @param {string} [presetKw] 预填关键字（从开单/新建表单里带过来的手机号或卡号），填了就直接查
+ */
+function openSearchCustomerModal(mode = 'search', presetKw = '') {
+  _phoneCustMode = mode;
+  _phoneCustRow = null;
+  window._phoneCustLastKey = null;
+  document.getElementById('phoneCustModal')?.remove();
+
+  const wrap = document.createElement('div');
+  wrap.id = 'phoneCustModal';
+  wrap.style.cssText = 'position:fixed;inset:0;z-index:99995;background:rgba(0,0,0,.35);display:flex;align-items:center;justify-content:center;padding:16px;';
+  wrap.innerHTML = `<div style="background:var(--white);border-radius:14px;width:100%;max-width:460px;max-height:80vh;display:flex;flex-direction:column;box-shadow:0 12px 40px rgba(0,0,0,.25);">
+      <div style="display:flex;align-items:center;justify-content:space-between;padding:14px 16px;border-bottom:1px solid var(--line-3);flex-shrink:0;">
+        <b style="font-size:15px;">${mode === 'referrer' ? '📞 选择来店推荐人' : mode === 'aftersale' ? '📞 手机号查客户（可查他人客户）' : '📞 手机号查客户'}</b>
+        <span onclick="closePhoneCustModal()" style="cursor:pointer;color:var(--text-6);font-size:22px;line-height:1;padding:0 4px;">×</span>
+      </div>
+      <div style="padding:14px 16px;display:flex;flex-direction:column;min-height:0;overflow:hidden;">
+        <input type="text" id="phoneCustKw" placeholder="手机号 或 会员卡号" autocomplete="off"
+               oninput="onPhoneCustInput(this)"
+               onkeydown="if(event.key==='Enter'){event.preventDefault();onPhoneCustInput(this,true)}"
+               style="width:100%;box-sizing:border-box;padding:12px;border:1px solid var(--brand);border-radius:8px;font-size:16px;background:#f4f8fe;outline:none;">
+        <div id="phoneCustList" style="margin-top:12px;overflow-y:auto;min-height:64px;">
+          <div style="color:var(--text-5);font-size:13px;text-align:center;padding:20px;">手机号满 11 位 / 会员卡号满 4 位后自动查询</div>
+        </div>
+      </div>
+    </div>`;
+  wrap.addEventListener('click', e => { if (e.target === wrap) closePhoneCustModal(); });
+  document.body.appendChild(wrap);
+  const kwEl = document.getElementById('phoneCustKw');
+  const kw = String(presetKw || '').trim();
+  if (kw && kwEl) {
+    kwEl.value = kw;
+    setTimeout(() => { kwEl.focus(); kwEl.setSelectionRange(kw.length, kw.length); onPhoneCustInput(kwEl, true); }, 60);
+  } else {
+    setTimeout(() => kwEl?.focus(), 60);
+  }
+}
+
+window.closePhoneCustModal = function () {
+  // 清掉待触发的防抖查询，并让在途请求的结果作废（否则关掉浮层还会白打一次云函数）
+  clearTimeout(window._phoneCustTimer);
+  window._phoneCustSeq = (window._phoneCustSeq || 0) + 1;
+  document.getElementById('phoneCustModal')?.remove();
+};
+
+/**
+ * 开单抽屉此刻是否真的打开着
+ * 注意：#searchModal 关闭只是 display:none + 移出屏幕，DOM 里的 #oCustId 会留在原地，
+ * 只靠 getElementById 判断会把列表页的查询误认为"在开单表单里"。
+ */
+function _isOrderDrawerOpen() {
+  const sm = document.getElementById('searchModal');
+  if (!sm || sm.style.display === 'none') return false;
+  if (sm.getBoundingClientRect().left >= window.innerWidth - 20) return false;
+  return !!document.getElementById('oCustId');
+}
+
+/**
+ * 画像抽屉(.drawer 501)会被开单抽屉(#searchModal 1100)盖死，
+ * 需要压在上面时临时提层。只在"从查客户浮层跳画像"这两处用，不动全局层级。
+ */
+function _raiseProfileLayer() {
+  const pm = document.getElementById('profileMask');
+  const pd = document.getElementById('profileDrawer');
+  if (pm) pm.style.zIndex = '1200';
+  if (pd) pd.style.zIndex = '1201';
+}
+
+/**
+ * 自动判别查询类型：11 位纯手机号走 phone，其余满 4 位按会员卡号查
+ * 云函数两种参数都支持且都是精确匹配，不做模糊查询
+ */
+window.onPhoneCustInput = function (el, force) {
+  const raw = String(el.value || '').trim();
+  const listEl = document.getElementById('phoneCustList');
+  if (!listEl) return;
+  clearTimeout(window._phoneCustTimer);
+  _phoneCustRow = null;
+
+  if (!raw) {
+    window._phoneCustLastKey = null;
+    listEl.innerHTML = '<div style="color:var(--text-5);font-size:13px;text-align:center;padding:24px;">手机号满 11 位 / 会员卡号满 4 位后自动查询</div>';
+    return;
+  }
+
+  const isPhone = /^1\d{10}$/.test(raw);
+  // 输入手机号的中途（1 开头、未满 11 位）别当成会员卡号打云函数，
+  // 否则每停一次就是一个请求，1 分钟 10 次的限流额度几下就耗光
+  if (!isPhone && /^1\d{0,9}$/.test(raw)) {
+    window._phoneCustLastKey = null;
+    listEl.innerHTML = `<div style="color:var(--text-5);font-size:13px;text-align:center;padding:24px;">手机号还需 ${11 - raw.length} 位</div>`;
+    return;
+  }
+  if (!isPhone && raw.length < 4) {
+    window._phoneCustLastKey = null;
+    listEl.innerHTML = `<div style="color:var(--text-5);font-size:13px;text-align:center;padding:24px;">会员卡号还需 ${4 - raw.length} 位</div>`;
+    return;
+  }
+
+  // 同一个关键字不重复打云函数（云函数限流：1 分钟 10 次）
+  const key = (isPhone ? 'p:' : 'm:') + raw;
+  if (!force && key === window._phoneCustLastKey) return;
+  window._phoneCustLastKey = key;
+
+  const payload = isPhone ? { phone: raw } : { member_no: raw };
+  const label = isPhone ? '手机号' : '会员卡号';
+  listEl.innerHTML = `<div style="color:var(--text-5);font-size:13px;text-align:center;padding:24px;">按${label}查询中...</div>`;
+  window._phoneCustTimer = setTimeout(() => lookupPhoneCust(payload, label), force ? 0 : (isPhone ? 250 : 500));
+};
+
+/**
+ * 调云函数精确查询
+ * 云函数内部 select('*') + service_role，返回 customers 全字段并附加 owner_name，
+ * 积分/卡号已在返回体内，不需要二次请求
+ */
+async function lookupPhoneCust(payload, label) {
+  const listEl = document.getElementById('phoneCustList');
+  if (!listEl) return;
+
+  // 请求序号：慢请求晚回来时不能覆盖用户已经改成的新关键字的结果
+  window._phoneCustSeq = (window._phoneCustSeq || 0) + 1;
+  const seq = window._phoneCustSeq;
+
+  let cust = null;
+  try {
+    const ret = await callEdgeFn('search_customer_by_phone', payload);
+    if (seq !== window._phoneCustSeq) return;
+    cust = (ret && ret.data) || null;
+  } catch (e) {
+    if (seq !== window._phoneCustSeq) return;
+    console.error('[lookupPhoneCust]', e);
+    listEl.innerHTML = `<div style="color:var(--danger);padding:16px;font-size:13px;">查询失败：${esc(e.message || '网络异常')}</div>`;
+    return;
+  }
+  if (!cust || !cust.id) {
+    _phoneCustRow = null;
+    listEl.innerHTML = `<div style="color:var(--text-5);font-size:13px;text-align:center;padding:24px;">未找到该${label || '客户'}<br><span style="font-size:12px;">只支持精确匹配，可到「客户」页新增后再试</span></div>`;
+    return;
+  }
+
+  _phoneCustRow = cust;
+  const r = _phoneCustRow;
+  const isMine = String(r.owner_id || '') === String((me && me.id) || '');
+  const adminMode = typeof isAdmin === 'function' && isAdmin();
+  const canNormal = isMine || adminMode;
+  const isReferrer = _phoneCustMode === 'referrer';
+  const inOrderForm = _isOrderDrawerOpen();
+
+  const pill = (bg) => `flex:1 1 auto;padding:8px 4px;border:none;border-radius:8px;background:${bg};color:#fff;font-size:12px;font-weight:600;cursor:pointer;white-space:nowrap;box-shadow:0 2px 4px rgba(0,0,0,.10);`;
+  const badge = isMine
+    ? '<div style="margin-top:10px;font-size:12px;font-weight:600;color:var(--success);">✓ 归属本人</div>'
+    : adminMode
+      ? '<span style="display:inline-block;margin-top:10px;padding:2px 10px;border-radius:10px;font-size:11px;font-weight:700;color:var(--white);background:linear-gradient(90deg,var(--brand),var(--brand-light));">管理员模式</span>'
+      : `<span style="display:inline-block;margin-top:10px;padding:2px 10px;border-radius:10px;font-size:11px;font-weight:700;color:var(--warn);background:#fff3e0;">归属：${esc(r.owner_name || '其他同事')}</span>`;
+
+  const isAftersale = _phoneCustMode === 'aftersale';
+
+  let btns;
+  if (isAftersale) {
+    // 售后选客户不涉及业绩归属，谁接待都能选，选中即可
+    btns = `<button onclick="pickPhoneCust('${r.id}')" style="${pill('var(--success)')}">✅ 选中此客户</button>`;
+  } else if (isReferrer) {
+    // 推荐人只是绑个关系，不给开单/接待入口；仅本人或店长·超管可以顺便看画像
+    btns = `<button onclick="pickPhoneCust('${r.id}')" style="${pill('var(--success)')}">🤝 设为来店推荐人</button>`;
+    if (isMine || adminMode) {
+      btns += `<button onclick="phoneCustAction('profile')" style="${pill('var(--brand)')}">👤 查看360画像</button>`;
+    }
+  } else if (inOrderForm && canNormal) {
+    btns = `<button onclick="pickPhoneCust('${r.id}')" style="${pill('var(--success)')}">✅ 选中此客户</button>
+            <button onclick="phoneCustAction('profile')" style="${pill('var(--brand)')}">👤 查看360画像</button>`;
+  } else if (inOrderForm) {
+    // 手上这张是"正常单"，客户却归属别人：硬塞进去业绩会算错，
+    // 直接转成临时接待开单（openAddOrderForTempCust 会覆盖当前抽屉）
+    btns = `<button onclick="phoneCustAction('tempOrder')" style="${pill('#f2994a')}">🧾 临时接待开单</button>
+            <button onclick="phoneCustAction('profile')" style="${pill('var(--brand)')}">👤 查看360画像</button>`;
+  } else if (canNormal) {
+    btns = `<button onclick="phoneCustAction('profile')" style="${pill('var(--brand)')}">👤 查看360画像</button>
+            <button onclick="phoneCustAction('order')" style="${pill('var(--success)')}">🧾 为该客户开单</button>
+            <button onclick="phoneCustAction('followup')" style="${pill('#0ea5e9')}">📝 登记跟进</button>
+            <button onclick="phoneCustAction('ticket')" style="${pill('#f97316')}">🛠️ 售后工单</button>`;
+  } else {
+    btns = `<button onclick="phoneCustAction('profile')" style="${pill('var(--brand)')}">👤 查看360画像</button>
+            <button onclick="phoneCustAction('tempOrder')" style="${pill('#f2994a')}">🧾 临时接待开单</button>
+            <button onclick="phoneCustAction('tempVisit')" style="${pill('#f59e0b')}">📝 临时接待</button>
+            <button onclick="phoneCustAction('ticket')" style="${pill('#f97316')}">🛠️ 售后工单</button>`;
+  }
+
+  listEl.innerHTML = `
+    <div style="padding:14px;border:1px solid #bbf7d0;border-radius:10px;background:#e8f5e9;">
+      <div style="font-weight:700;font-size:17px;color:#1f2937;">${esc(r.name || '未填写')}</div>
+      <div style="font-size:13px;color:#374151;margin-top:6px;">手机号：${esc(r.phone || '-')}${r.member_card_no ? `　｜　卡号：${esc(r.member_card_no)}` : ''}</div>
+      <div style="font-size:13px;color:#374151;margin-top:4px;">生命周期：${esc(r.lifecycle || '未标注')}　｜　RFM：${esc(r.rfm || '未标注')}</div>
+      <div style="font-size:13px;color:#374151;margin-top:4px;">累计贡献：¥${fmt(r.total_spend)}　｜　最近到店：${r.last_visit ? dateStr(r.last_visit) : '-'}</div>
+      <div style="font-size:13px;color:#374151;margin-top:4px;">归属顾问：${esc(r.owner_name || '-')}　｜　🪙 ${r.current_points != null ? r.current_points : 0} 分</div>
+      ${badge}
+      <div style="display:flex;gap:6px;flex-wrap:wrap;margin-top:12px;">${btns}</div>
+      ${(!isReferrer && !inOrderForm) ? '<div style="margin-top:10px;"><button onclick="phoneCustAction(\'back\')" style="padding:8px 14px;border:1px solid var(--line);border-radius:8px;background:var(--white);color:var(--text-2);font-size:13px;cursor:pointer;">← 返回客户列表</button></div>' : ''}
+    </div>`;
+}
+
+/**
+ * 手机号查客户结果卡上的动作分派
+ * @param {'profile'|'order'|'followup'|'tempOrder'|'tempVisit'|'back'} action
+ */
+window.phoneCustAction = async function (action) {
+  const r = _phoneCustRow || {};
+  const id = r.id;
+
+  if (action === 'back') {
+    closePhoneCustModal();
+    const pc = document.getElementById('page-customers');
+    if (pc && pc.offsetParent === null && typeof switchPage === 'function') switchPage('customers');
+    return;
+  }
+
+  closePhoneCustModal();
+  if (!id) return;
+
+  if (action === 'profile') {
+    _raiseProfileLayer();
+    if (typeof openProfile === 'function') await openProfile(id, false, r);
+    return;
+  }
+  if (action === 'order') {
+    if (typeof routeOrderByOwnership === 'function') await routeOrderByOwnership(id, r);
+    return;
+  }
+  if (action === 'followup') {
+    // 正常跟进表单在画像里，先开画像再滚到跟进区
+    _raiseProfileLayer();
+    if (typeof openProfile === 'function') {
+      await openProfile(id, false, r);
+      setTimeout(() => document.querySelector('.record-form')?.scrollIntoView({ behavior: 'smooth', block: 'center' }), 420);
+    }
+    return;
+  }
+  if (action === 'tempOrder') {
+    if (typeof openAddOrderForTempCust === 'function') await openAddOrderForTempCust(id, r);
+    return;
+  }
+  if (action === 'tempVisit') {
+    if (typeof openProfileVisitRecord === 'function') await openProfileVisitRecord(id, r);
+    return;
+  }
+  if (action === 'ticket') {
+    // 售后接待常见路径：客户拿货来修，用手机号查到人直接开工单
+    if (typeof openAddTicket === 'function') openAddTicket(id, '', '', r);
+    return;
+  }
+};
+
+window.pickPhoneCust = function (id) {
+  const r = _phoneCustRow || {};
+  if (!id || String(r.id) !== String(id)) return;   // 结果卡已过期，别再往里回填
+  const text = `${r.name || '未命名'} (${r.phone || ''})`;
+  const mode = _phoneCustMode;
+  closePhoneCustModal();
+
+  // 0) 售后：回填到售后表单
+  //    列表过滤条用不带后缀的 id，建档弹窗用 *M 后缀（同 id 会串，必须分开）
+  if (mode === 'aftersale') {
+    const wrapM = document.getElementById('asDirectCustWrap');
+    const suffix = (wrapM && wrapM.offsetParent !== null) ? 'M' : '';
+    const idEl = document.getElementById(`asCustId${suffix}`);
+    if (!idEl) { if (typeof toast === 'function') toast('售后表单未就绪，请重新打开', 'error'); return; }
+    idEl.value = String(id);
+    const setVal = (key, val) => {
+      const el = document.getElementById(`asCust${key}${suffix}`);
+      if (el) el.value = val;
+    };
+    setVal('Name', r.name || '');
+    setVal('Phone', r.phone || '');
+    setVal('Search', `${r.name || ''} ${r.phone || ''}`.trim());
+    // 过滤条选完客户直接刷新列表；建档弹窗里只回填不刷新
+    if (!suffix && typeof loadAftersalesList === 'function') loadAftersalesList(1);
+    return;
+  }
+
+  // 1) 推荐人：写入 cReferredBy（下拉只含前 800 位，必要时补 option）
+  if (mode === 'referrer') {
+    const sel = document.getElementById('cReferredBy');
+    if (!sel) { if (typeof toast === 'function') toast('推荐人字段未就绪，请重新打开表单', 'error'); return; }
+    if (!Array.from(sel.options).some(o => o.value === String(id))) {
+      const opt = document.createElement('option');
+      opt.value = String(id);
+      opt.textContent = text;
+      sel.appendChild(opt);
+    }
+    sel.value = String(id);
+    return;
+  }
+
+  // 2) 开单抽屉内：同时回填客户，避免"查到了却没选中"
+  const custSel = _isOrderDrawerOpen() ? document.getElementById('oCustId') : null;
+  if (custSel) {
+    // 正常单只能开给本人/管理员名下客户，归属别人的必须走临时接待
+    if (String(r.owner_id || '') !== String(me && me.id) && !(typeof isAdmin === 'function' && isAdmin())) {
+      if (typeof toast === 'function') toast('该客户归属他人，请用「临时接待开单」', 'error');
+      return;
+    }
+    if (!Array.from(custSel.options).some(o => o.value === String(id))) {
+      const opt = document.createElement('option');
+      opt.value = String(id);
+      opt.textContent = text;
+      custSel.appendChild(opt);
+    }
+    custSel.value = String(id);
+    const inp = document.getElementById('oCustSearch');
+    // 和 selectCustItem 保持一致：标记为"程序回填中"，避免搜索框的监听把值冲掉
+    window.isFillingCustomer = true;
+    if (inp) { inp.value = text; inp.style.color = '#333'; }
+
+    const hint = document.getElementById('oCustPointsHint');
+    const availEl = document.getElementById('oAvailablePoints');
+    if (hint) {
+      if (r.current_points != null) {
+        hint.textContent = `该客户当前可用积分：${r.current_points}`;
+        hint.style.display = 'block';
+      } else {
+        hint.style.display = 'none';
+      }
+    }
+    if (availEl && r.current_points != null) availEl.textContent = r.current_points;
+
+    if (typeof onOrderCustChange === 'function') onOrderCustChange();
+    // 开单抽屉里"选中此客户"只负责选中，画像走卡片上单独的按钮，别打断开单
+    return;
+  }
+
+  // 3) 客户列表页：同步按手机号定位，避免"查完人列表还停在原来那一页"
+  // 不要往 window._customers 里写：它和 _custRows 是同一个数组引用，
+  // 塞进去会把客户混入当前页数据，分页条数也对不上
+  const ce = document.getElementById('custSearch');
+  if (ce) {
+    ce.value = r.phone || r.member_card_no || '';
+    if (typeof clearDrillFilter === 'function') clearDrillFilter();
+    if (typeof loadCustomers === 'function') {
+      // 不重置页码会沿用原来的第 N 页，跨页取不到这个客户就渲染成"暂无数据"
+      _custPage = 1;
+      if (_custLoading) setTimeout(loadCustomers, 150);
+      else loadCustomers();
+    }
+  }
+
+  // 4) 弹 360° 画像（客户对象直接传进去，跨归属客户不必回表查）
+  _raiseProfileLayer();
+  if (typeof openProfile === 'function') openProfile(id, false, r);
+};
+
+// ------------------------------
+// 【通用分页条】客户列表 / 订单 / 公海共用
+// ------------------------------
+/**
+ * 画一条分页：共 N 条 + 首页/上一页/页码/下一页/末页 + 每页条数
+ * onclick 里直接赋值顶层 let 变量（_custPage 这类），和原来各写一套时的写法保持一致——
+ * 顶层 let 不挂在 window 上，但内联事件在全局词法作用域里能访问到。
+ * @param {HTMLElement} el 容器
+ * @param {{total:number, page:number, size:number,
+ *          setVar:string, sizeVar:string, onPage:string,
+ *          sizes?:number[], unit?:string}} o
+ */
+function renderPager(el, o) {
+  if (!el) return;
+  const total = Number(o.total) || 0;
+  const size = Number(o.size) || 20;
+  const page = Math.max(1, Number(o.page) || 1);
+  const pages = Math.max(1, Math.ceil(total / size));
+  const sizes = o.sizes || [10, 20, 50, 100];
+
+  const go = n => `${o.setVar}=${n};${o.onPage}`;
+  const btn = (txt, n, off, title) =>
+    `<button title="${title}" ${off ? 'disabled' : ''} onclick="${go(n)}" style="padding:3px 9px;border-radius:4px;border:1px solid var(--line-2);background:var(--white);cursor:${off ? 'not-allowed' : 'pointer'};color:${off ? '#ccc' : 'var(--text-8)'};">${txt}</button>`;
+
+  el.innerHTML = `
+    <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">
+      <span style="font-size:13px;color:var(--text-7);">共 ${total} ${o.unit || '条'}</span>
+      ${btn('|&lt;', 1, page <= 1, '首页')}
+      ${btn('&lt;', page - 1, page <= 1, '上一页')}
+      <span style="font-size:13px;color:var(--text-8);">第 ${page} / ${pages} 页</span>
+      ${btn('&gt;', page + 1, page >= pages, '下一页')}
+      ${btn('&gt;|', pages, page >= pages, '末页')}
+      <select onchange="${o.sizeVar}=Number(this.value);${o.setVar}=1;${o.onPage}" style="padding:3px 6px;border-radius:4px;border:1px solid var(--line-2);outline:none;">
+        ${sizes.map(n => `<option value="${n}" ${size === n ? 'selected' : ''}>每页 ${n} 条</option>`).join('')}
+      </select>
+    </div>`;
+}
+window.renderPager = renderPager;
+
+// ------------------------------
+// 【缓存加载】员工、客户标签缓存
+// ------------------------------
+/**
+ * 加载员工缓存（优先云函数，失败兜底直查表）
+ */
+async function loadStaffCache() {
+  try {
+    if (typeof isFinance === 'function' && isFinance()) {
+      const { data } = await db.from('staff_roles').select('*').order('id');
+      _staffRows = data || [];
+      return;
+    }
+    const result = await callStaffFn('list');
+    _staffRows = Array.isArray(result.data) ? result.data : [];
+  } catch (e) {
+    try {
+      const { data } = await db.from('staff_roles').select('*').order('id');
+      _staffRows = data || [];
+    } catch (e2) {
+      _staffRows = [];
+    }
+  }
+}
+
+/**
+ * 加载客户标签映射表 _custTagMap
+ */
+async function loadCustTagMap() {
+  try {
+    const { data } = await db.from('customer_tags').select('customer_id, tag_id, tags(name,category)');
+    const map = {};
+    (data || []).forEach(r => {
+      const name = r.tags && r.tags.name;
+      if (!name) return;
+      if (!map[r.customer_id]) map[r.customer_id] = [];
+      map[r.customer_id].push({ id: r.tag_id, name, category: r.tags.category });
+    });
+    _custTagMap = map;
+  } catch (e) {
+    _custTagMap = {};
+  }
+}
+
+// ------------------------------
+// 【短信模板常量】客户关怀文案
+// ------------------------------
+const BIRTHDAY_PRE_SCRIPT = '您好，提前祝您生日快乐！我们为您预留了生日专属到店礼遇，期待您近期来店品鉴。';
+const BIRTHDAY_DAY_SCRIPT  = '生日快乐！愿您新的一岁平安喜乐、所愿皆成，店里已为您备好生日专属礼遇，有空来坐坐呀~';
+const ANNIV_PRE_SCRIPT     = '您好，您的纪念日临近，我们为您提前准备了专属关怀礼遇，欢迎近期到店领取。';
+const ANNIV_DAY_SCRIPT     = '纪念日快乐！感谢一路相伴，店里为您准备了专属关怀礼，欢迎到店领取。';
+const SLEEP_WAKE_SCRIPT    = '好久不见，最近店里上了不少新款，为您留了一份专属礼遇，有空来看看呀~';
+
+/**
+ * 客户在微信里能被搜到的关键词：优先微信号/昵称，没有则退回手机号
+ * @param {object} c 客户对象
+ * @returns {string}
+ */
+function wechatSearchKey(c) {
+  if (!c) return '';
+  const wx = String(c.wechat_id || '').trim();
+  return wx || String(c.phone || '').trim();
+}
+
+/**
+ * 生成唤起对应 App 的链接
+ *
+ * Android 必须用 intent:// 写法：Chromium 内核的浏览器（华为/小米/OPPO/vivo 自带、
+ * Chrome）对网页里直接跳 weixin:// 会静默丢弃，表现就是"点了只弹提示、App 不打开"。
+ * intent:// 交给系统解析，能按包名找到已安装的 App。
+ *
+ * 判定刻意做成"排除法"而不是"找 Android 字样"：浏览器「添加到桌面」生成的快捷方式
+ * 往往跑在独立容器里，UA 被改写、可能不含 Android，按关键字判会误退到 weixin://，
+ * 于是快捷方式里点了没反应。所以只有确定是 iOS 或桌面才用裸 scheme，其余全走 intent。
+ * @param {'wechat'|'wxwork'} kind
+ * @returns {string} 可直接放进 <a href> 的地址
+ */
+function wechatHref(kind) {
+  const ua = navigator.userAgent || '';
+  const isWork = kind === 'wxwork';
+  const scheme = isWork ? 'wxwork' : 'weixin';
+
+  const isIOS = /iPhone|iPad|iPod/i.test(ua);
+  const isDesktop = !/Android/i.test(ua) && /Windows|Macintosh|CrOS|X11|Linux x86|Linux i686/i.test(ua);
+  if (isIOS || isDesktop) return scheme + '://';
+
+  const pkg = isWork ? 'com.tencent.wework' : 'com.tencent.mm';
+  return `intent://#Intent;scheme=${scheme};package=${pkg};end`;
+}
+
+/**
+ * 当前页面跑在哪个内置浏览器里
+ *
+ * 微信/企业微信的内置浏览器不允许唤起"自己"：在微信里点 weixin:// ，
+ * 系统会直接丢掉这个请求，表现就是点了只弹提示、什么都不发生。
+ * 这种情况必须提前判断并改话术，不能硬跳。
+ * @returns {'wechat'|'wxwork'|''}
+ */
+function currentWebView() {
+  const ua = navigator.userAgent || '';
+  // 企业微信的 UA 同时含 wxwork 和 MicroMessenger，必须先判 wxwork
+  if (/wxwork/i.test(ua)) return 'wxwork';
+  if (/MicroMessenger/i.test(ua)) return 'wechat';
+  return '';
+}
+
+/**
+ * 原生链接版跳转（配合 <a href> 使用，地址由 wechatHref 生成）
+ *
+ * 为什么不用 JS 抛跳转：移动浏览器只认"元素被真实点击后跟随 href"这条路，
+ * JS 里 location.href 赋值、动态 <a>.click() 在不少手机浏览器和 WebView 里
+ * 会被静默拦截。所以按钮必须是真 <a href>，onclick 只负责复制，
+ * 返回 true 让浏览器自己完成跳转，返回 false 阻止跳转。
+ * @param {'wechat'|'wxwork'} kind
+ * @param {string|object} cust
+ * @param {string} [overrideKey]
+ * @returns {boolean} true = 允许浏览器按 href 跳转
+ */
+function jumpWechatLink(kind, cust, overrideKey) {
+  const isWork = kind === 'wxwork';
+  const appName = isWork ? '企业微信' : '微信';
+
+  let c = (cust && typeof cust === 'object') ? cust : null;
+  if (!c && cust != null) {
+    const sid = String(cust);
+    c = (window._customers || []).find(x => String(x.id) === sid) || null;
+    if (!c) { try { if (_profileCust && String(_profileCust.id) === sid) c = _profileCust; } catch (e) {} }
+  }
+  const key = String(overrideKey || '').trim() || wechatSearchKey(c);
+  if (!key) {
+    // 本地对象缺字段（精简 preset / 旧缓存）时查库补救。
+    // 这一跳是异步的，赶不上本次点击的手势，所以只复制并提示用户再点一次。
+    if (cust != null && /^\d+$/.test(String(cust))) {
+      db.from('customers').select('phone,wechat_id').eq('id', Number(cust)).maybeSingle()
+        .then(({ data }) => {
+          const k2 = wechatSearchKey(data);
+          if (k2) {
+            copyTextSync(k2);
+            toast(`已复制「${k2}」，再点一次按钮就能跳转`, 'success');
+          } else {
+            toast(`该客户没填微信号和手机号，无法在${appName}搜索`, 'warning');
+          }
+        })
+        .catch(() => toast(`该客户没填微信号和手机号，无法在${appName}搜索`, 'warning'));
+    } else {
+      toast(`该客户没填微信号和手机号，无法在${appName}搜索`, 'warning');
+    }
+    return false;
+  }
+
+  // 已经在该 App 的内置浏览器里，跳转必然失败，直接告诉用户怎么用
+  if (currentWebView() === kind) {
+    toast(`你现在就在${appName}里，直接粘贴「${key}」到搜索框即可`, 'warning');
+    return false;
+  }
+
+  const copied = copyTextSync(key);
+  const pasteHint = isMobileDevice()
+    ? '长按粘贴'
+    : (/Mac|iPhone|iPad/.test(navigator.platform || '') ? '⌘V 粘贴' : 'Ctrl+V 粘贴');
+  toast(copied
+    ? `已复制「${key}」，在${appName}搜索框${pasteHint}`
+    : `在${appName}搜索「${key}」`, copied ? 'success' : 'warning');
+  warnIfStillHere(appName, key);
+  return true;
+}
+
+/**
+ * 纯唤起 App（不复制任何内容），配合 <a href> 使用
+ * @param {'wechat'|'wxwork'} kind
+ * @returns {boolean} true = 允许浏览器按 href 跳转
+ */
+function openAppLink(kind) {
+  const appName = kind === 'wxwork' ? '企业微信' : '微信';
+  if (currentWebView() === kind) {
+    toast(`你现在就在${appName}里，无需再次打开`, 'warning');
+    return false;
+  }
+  return true;
+}
+
+/**
+ * 唤起失败后的手动指引卡片
+ *
+ * 独立窗口（桌面图标）里浏览器会把 scheme 整层拦掉，页面无法突破。
+ * 所以这里不再给"再试一次"这类按钮，只把该怎么做说清楚，让用户
+ * 手动打开 App 粘贴。卡片 3 秒后自动消失，不需要用户专门去关。
+ * @param {string} appName
+ * @param {string} [key] 已复制到剪贴板的内容
+ */
+function showJumpFallback(appName, key) {
+  const old = document.getElementById('jumpFallbackBox');
+  if (old) old.remove();
+  const box = document.createElement('div');
+  box.id = 'jumpFallbackBox';
+  box.style.cssText = 'position:fixed;left:12px;right:12px;bottom:16px;z-index:99999;background:#fff;border-radius:14px;box-shadow:0 8px 28px rgba(0,0,0,.22);padding:14px;';
+  box.innerHTML = `
+    <div style="font-size:14px;color:var(--text);font-weight:600;line-height:1.6;margin-bottom:4px;">${key ? `已复制「${esc(key)}」` : '内容已复制'}</div>
+    <div style="font-size:13px;color:var(--text-2);line-height:1.7;margin-bottom:12px;">请手动打开${appName}，在搜索框长按粘贴，即可找到该客户</div>
+    <button onclick="document.getElementById('jumpFallbackBox').remove()" style="width:100%;padding:12px;border:none;border-radius:10px;background:var(--bg-2);color:#37474f;font-size:15px;font-weight:600;cursor:pointer;">关闭</button>
+  `;
+  document.body.appendChild(box);
+  // 3 秒后自动收掉，用户不用专门去关
+  setTimeout(() => {
+    const el = document.getElementById('jumpFallbackBox');
+    if (el) el.remove();
+  }, 3000);
+}
+
+/* ================== 跳转结果判定 ================= */
+
+// 待弹出的兜底卡片计时器；App 真被拉起来时会被取消
+let _jumpFallbackTimer = null;
+// 本次点击后页面是否真的离开过——离开过就等于跳转成功
+let _jumpLeftPage = false;
+
+/**
+ * 页面可见性变化：这是判断"App 到底有没有被拉起来"最可靠的信号
+ *
+ * 切到微信时页面必然进入后台，比用计时器猜准确。所以：
+ * 一旦离开过，就取消待弹的卡片；从 App 返回时，把还挂着的卡片收掉。
+ */
+document.addEventListener('visibilitychange', () => {
+  if (document.hidden) {
+    _jumpLeftPage = true;
+    if (_jumpFallbackTimer) {
+      clearTimeout(_jumpFallbackTimer);
+      _jumpFallbackTimer = null;
+    }
+  } else if (_jumpLeftPage) {
+    const box = document.getElementById('jumpFallbackBox');
+    if (box) box.remove();
+  }
+});
+
+/**
+ * 唤起没成功时，1.5 秒后弹手动指引卡片
+ * @param {string} appName
+ * @param {string} [key] 已复制到剪贴板的内容
+ */
+function warnIfStillHere(appName, key) {
+  if (!isMobileDevice()) return;
+  // 每次点击重置状态并清掉上一轮待弹的计时器
+  _jumpLeftPage = false;
+  if (_jumpFallbackTimer) clearTimeout(_jumpFallbackTimer);
+  _jumpFallbackTimer = setTimeout(() => {
+    _jumpFallbackTimer = null;
+    // 离开过页面 = App 已经起来了，卡片没有存在意义
+    if (document.hidden || _jumpLeftPage) return;
+    showJumpFallback(appName, key);
+  }, 1500);
+}
+
+/**
+ * 是否移动端设备（手机 / 平板）
+ * UA 优先；iPadOS 13+ 的 UA 伪装成 Mac，靠 maxTouchPoints + coarse pointer 兜住
+ * @returns {boolean}
+ */
+function isMobileDevice() {
+  try {
+    if (/Android|iPhone|iPod|iPad|HarmonyOS|Mobile/i.test(navigator.userAgent || '')) return true;
+    if ((navigator.maxTouchPoints || 0) > 1 &&
+        window.matchMedia('(pointer: coarse)').matches &&
+        window.innerWidth <= 1024) return true;
+  } catch (e) {}
+  return false;
+}
+
+/**
+ * 点手机号的统一行为：手机端直接拨号，电脑端复制到剪贴板
+ * @param {string} phone
+ */
+function phoneTap(phone) {
+  const p = String(phone || '').trim();
+  if (!p) { toast('该客户没填手机号', 'warning'); return; }
+  if (isMobileDevice()) {
+    window.location.href = 'tel:' + p.replace(/[^\d+]/g, '');
+    return;
+  }
+  copyText(p).then(function (ok) {
+    toast(ok ? '手机号已复制：' + p : '复制失败，请手动记下：' + p, ok ? 'success' : 'warning');
+  });
+}
+
+// ------------------------------
+// 【基础工具】转义、日期、金额、抹零
+// ------------------------------
+// esc / jsAttr 统一由 app-core.js 提供，此文件不再重复定义
+// （同名 function 会被后加载的文件覆盖，曾导致 onclick 里的引号转义失效）
+
+/**
+ * 计算距离给定日期多少天
+ * @param {string} dateStr
+ * @returns {number|null}
+ */
+function daysSince(dateStr) {
+  if (!dateStr) return null;
+  const d = new Date(dateStr);
+  if (isNaN(d.getTime())) return null;
+  const now = new Date();
+  const diffMs = now - d;
+  return Math.floor(diffMs / (1000 * 60 * 60 * 24));
+}
+
+/**
+ * 格式化时间：yyyy-MM-dd HH:mm
+ * @param {string|number} ts
+ * @returns {string}
+ */
+function formatTime(ts) {
+  if (!ts) return '-';
+  const d = new Date(ts);
+  if (isNaN(d.getTime())) return esc(ts);
+  const pad = n => String(n).padStart(2, '0');
+  return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())} ${pad(d.getHours())}:${pad(d.getMinutes())}`;
+}
+
+/**
+ * 金额格式化，千分位 + 固定小数
+ * @param {number|string} val
+ * @param {number} decimals 小数位数，默认2
+ * @returns {string}
+ */
+function formatMoney(val, decimals = 2) {
+  const n = Number(val);
+  if (!Number.isFinite(n)) return '0.00';
+  return n.toLocaleString('zh-CN', {
+    minimumFractionDigits: decimals,
+    maximumFractionDigits: decimals
+  });
+}
+
+/**
+ * 订单抹零计算
+ * 抹零方式：down=向下取整(手动抹), up=向上取整(手动进), round=四舍五入(自动), none=保留小数
+ * @param {number} baseAmount
+ * @param {'down'|'up'|'round'|'none'} mode
+ * @param {number} manual 手动抹零金额
+ * @returns {number}
+ */
+function computeRoundedAmount(baseAmount, mode, manual, allowNegative) {
+  let base = Number(baseAmount) || 0;
+  if (!allowNegative) base = Math.max(0, base);
+  // 负单（旧料价值超过货款，公司应退客户）不做抹零/进位，否则会把该退的钱抹掉
+  if (base < 0) return Math.round(base * 100) / 100;
+  let amt = Number(manual) || 0;
+  amt = Math.max(0, amt);
+
+  const limit = Number(_maxRoundAmount) || 50;
+  if ((mode === 'down' || mode === 'up') && amt > limit) {
+    amt = limit;
+  }
+
+  let v;
+  switch (mode) {
+    case 'down':
+      v = base - amt;
+      break;
+    case 'up':
+      v = base + amt;
+      break;
+    case 'round':
+      v = Math.round(base);
+      break;
+    case 'none':
+    default:
+      v = base;
+      break;
+  }
+  v = Math.max(0, v);
+  // 固定保留两位小数，解决浮点误差
+  return Math.round(v * 100) / 100;
+}
+
+/**
+ * 金额输入框清洗
+ * @param {HTMLInputElement} el
+ * @param {number} maxDecimals 最大小数位数，默认2
+ */
+function formatMoneyInput(el, maxDecimals = 2) {
+  const pos = el.selectionStart;
+  let val = el.value;
+  val = val.replace(/[^0-9.]/g, '');
+  const dotIdx = val.indexOf('.');
+  if (dotIdx !== -1) {
+    val = val.slice(0, dotIdx + 1) + val.slice(dotIdx + 1).replace(/\./g, '');
+    val = val.slice(0, dotIdx + 1 + maxDecimals);
+  }
+  if (val.startsWith('.')) val = '0' + val;
+  if (val !== '') {
+    const [intPart, decPart] = val.split('.');
+    const cleanInt = intPart.replace(/^0+/, '') || '0';
+    val = decPart !== undefined ? `${cleanInt}.${decPart}` : cleanInt;
+  }
+  el.value = val;
+  el.selectionStart = el.selectionEnd = pos;
+}
+
+
+// 最近商品缓存（localStorage）
+const RECENT_GOODS_KEY = 'crm_recent_goods';
+const RECENT_MAX = 6;
+/**
+ * 加入最近商品，去重，保持最多 RECENT_MAX 条
+ * @param {object} item 必须带 id
+ */
+function addRecentGoods(item) {
+  let list = JSON.parse(localStorage.getItem(RECENT_GOODS_KEY) || '[]');
+  list = list.filter(x => x.id !== item.id);
+  list.unshift(item);
+  if (list.length > RECENT_MAX) list = list.slice(0, RECENT_MAX);
+  localStorage.setItem(RECENT_GOODS_KEY, JSON.stringify(list));
+}
+function getRecentGoods() {
+  return JSON.parse(localStorage.getItem(RECENT_GOODS_KEY) || '[]');
+}
+function clearRecentGoods() {
+  localStorage.removeItem(RECENT_GOODS_KEY);
+  toast('已清空最近常用商品');
+}
+function genOrderNo(){
+  const d = new Date();
+  const y = d.getFullYear();
+  const m = String(d.getMonth()+1).padStart(2,'0');
+  const day = String(d.getDate()).padStart(2,'0');
+  const ms = String(d.getMilliseconds()).padStart(3,'0');
+  const rnd = String(Math.floor(Math.random() * 100)).padStart(2,'0');
+  return `ORD${y}${m}${day}${ms}${rnd}`;
+}
+
+/* ================== 全局自定义右键菜单 ================== */
+let _ctxMenuEl = null;
+function showCustomContextMenu(e, items) {
+  e.preventDefault();
+  e.stopPropagation();
+  
+  if (!_ctxMenuEl) {
+    _ctxMenuEl = document.createElement('div');
+    _ctxMenuEl.id = 'customContextMenu';
+    _ctxMenuEl.style.cssText = 'position:fixed;z-index:99999;background:#fff;border-radius:6px;box-shadow:0 4px 16px rgba(0,0,0,0.15);padding:6px 0;min-width:150px;border:1px solid #eee;display:none;';
+    document.body.appendChild(_ctxMenuEl);
+  }
+
+  _ctxMenuEl.innerHTML = items.map(item => {
+    if (item.divider) return `<div style="height:1px;background:var(--line-3);margin:4px 0;"></div>`;
+    return `<div class="ctx-item" style="padding:8px 16px;font-size:13px;color:var(--text-8);cursor:pointer;display:flex;align-items:center;gap:8px;transition:background 0.2s;" 
+      onmouseover="this.style.background='#f5f5f5'" onmouseout="this.style.background='transparent'"
+      onclick="hideContextMenu(); ${item.onClick}">${item.icon || ''} ${item.label}</div>`;
+  }).join('');
+
+  _ctxMenuEl.style.display = 'block';
+  
+  const winW = window.innerWidth, winH = window.innerHeight;
+  const menuW = _ctxMenuEl.offsetWidth, menuH = _ctxMenuEl.offsetHeight;
+  const x = e.clientX + menuW > winW ? e.clientX - menuW : e.clientX;
+  const y = e.clientY + menuH > winH ? e.clientY - menuH : e.clientY;
+  
+  _ctxMenuEl.style.left = x + 'px';
+  _ctxMenuEl.style.top = y + 'px';
+}
+function hideContextMenu() { if (_ctxMenuEl) _ctxMenuEl.style.display = 'none'; }
+document.addEventListener('click', hideContextMenu);
+
+// 行右键统一处理函数
+function handleRowContextMenu(e, row, type) {
+  const id = row.dataset.id;
+  const name = row.dataset.name || '';
+  const phone = row.dataset.phone || '';
+  const orderNo = row.dataset.orderNo || '';
+  const status = row.dataset.status || '';
+  const ownerId = row.dataset.ownerId || '';
+  
+  // 当前用户角色判断（依赖全局的 me 和 isAdmin 等方法）
+  const myId = String(me?.id || '');
+  const isSuper = typeof isSuperAdmin === 'function' && isSuperAdmin();
+  const isAdminUser = typeof isAdmin === 'function' && isAdmin();
+  const isSalesUser = typeof isSales === 'function' && isSales();
+
+  if (type === 'customer') {
+    const items = [
+      { label: '360° 画像', icon: '👤', onClick: `openProfile('${id}')` },
+      { label: '查看订单', icon: '📋', onClick: `viewOrdersForCust('${id}')` },
+      { label: '新建订单', icon: '🧾', onClick: `routeOrderByOwnership('${id}')` },
+      { label: '接待跟进', icon: '📝', onClick: `openProfileFromCloud('${id}');_scrollToRecordFormWhenReady()` },
+      { divider: true },
+      { label: '新建售后工单', icon: '🛠️', onClick: `openAddTicket('${id}')` },
+      { label: '新建退换货单', icon: '🔁', onClick: `openCreateAftersaleModal(null, null, '${id}', '${name}', '${phone}')` },
+      { label: '加提醒', icon: '📌', onClick: `openReminderDialog('${id}')` }
+    ];
+
+    // ⭐ 客户编辑/转移/删除权限判断
+    if (isAdminUser || (isSalesUser && String(ownerId) === myId)) {
+      items.push({ divider: true });
+      items.push({ label: '编辑客户', icon: '✏️', onClick: `openEditCustomer('${id}')` });
+    }
+    if (isSuper || isAdminUser) {
+      items.push({ label: '转移归属', icon: '🔄', onClick: `openTransferCustOwner('${id}')` });
+    }
+    if (isSuper) {
+      items.push({ label: '删除客户', icon: '🗑️', onClick: `deleteCustomer('${id}')` });
+    }
+
+    showCustomContextMenu(e, items);
+  } 
+  
+  else if (type === 'order') {
+    const items = [
+      { label: '查看订单详情', icon: '📄', onClick: `openOrderDetail('${id}')` }
+    ];
+
+    // ⭐ 根据订单状态和角色动态调整
+    if (status === '草稿' || status === '已驳回') {
+      items.push({ label: '修改订单', icon: '✏️', onClick: `openAddOrder(null, '${id}')` });
+      items.push({ label: '提交审核', icon: '📤', onClick: `submitDraftOrder('${id}')` });
+      items.push({ label: '删除订单', icon: '🗑️', onClick: `deleteOrder('${id}')` });
+    } 
+    else if (status === '待审核') {
+      if (isAdminUser) {
+        items.push({ label: '审核通过', icon: '✅', onClick: `updateOrderStatus('${id}','已完成')` });
+        items.push({ label: '退回修改', icon: '↩️', onClick: `openRejectOrder('${id}')` });
+      }
+      if (isSalesUser) {
+        items.push({ label: '撤回审核', icon: '↩️', onClick: `recallOrderToDraft('${id}')` });
+      }
+      items.push({ divider: true });
+      items.push({ label: '取消订单', icon: '🚫', onClick: `updateOrderStatus('${id}','已取消')` });
+    } 
+    else if (status === '已完成') {
+      items.push({ divider: true });
+      items.push({ label: '新建退换货单', icon: '🔁', onClick: `openCreateAftersaleModal('${id}', '${orderNo}', '${row.dataset.custId||''}', '${name}', '${phone}')` });
+      items.push({ label: '为订单建工单', icon: '🛠️', onClick: `openAddTicket('${row.dataset.custId||''}', '${id}', '${orderNo}')` });
+      if (isAdminUser) {
+        items.push({ divider: true });
+        items.push({ label: '转移接待顾问', icon: '🔄', onClick: `openTransferOrderStaff('${id}')` });
+        items.push({ label: '取消订单', icon: '🚫', onClick: `updateOrderStatus('${id}','已取消')` });
+      }
+    } 
+    else if (status === '已取消') {
+      if (isSuper || isAdminUser) {
+        items.push({ label: '删除订单', icon: '🗑️', onClick: `deleteOrder('${id}')` });
+      }
+    }
+
+    items.push({ divider: true });
+    items.push({ label: '刷新列表', icon: '🔄', onClick: `loadOrders()` });
+
+    showCustomContextMenu(e, items);
+  }
+}
