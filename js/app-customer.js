@@ -1214,8 +1214,19 @@ async function saveVisitRecord(cid) {
 }
 
 
-function showCustomerQRCode(custId, custName) {
-  const domain = window.location.origin + window.location.pathname.replace('index.html', ''); const h5Url = `${domain}h5.html?cid=${custId}`;
+async function showCustomerQRCode(custId, custName) {
+  const domain = window.location.origin + window.location.pathname.replace('index.html', '');
+  // 护照链接现在带签名令牌，只能由有权限的员工现取，30 天后自动失效
+  let h5Url = '';
+  try {
+    const { data: tk, error: tkErr } = await db.rpc('issue_passport_token', { p_id: Number(custId), p_days: 30 });
+    if (tkErr) throw tkErr;
+    if (!tk) throw new Error('未取到令牌');
+    h5Url = `${domain}h5.html?cid=${encodeURIComponent(custId)}&t=${encodeURIComponent(tk)}`;
+  } catch (e) {
+    toast('生成护照链接失败：' + (e.message || e), 'error');
+    return;
+  }
   const fallbackApiUrl = `https://api.qrserver.com/v1/create-qr-code/?size=200x200&data=${encodeURIComponent(h5Url)}`;
   openSearchModal('📱 客户专属护照', `<div style="text-align:center; padding:20px;">
     <div style="font-size:18px; font-weight:bold; color:var(--text); margin-bottom:8px;">${esc(custName)} 的专属微网页</div>

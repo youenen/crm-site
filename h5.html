@@ -3,6 +3,7 @@
 <head>
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
+  <meta name="referrer" content="no-referrer">
   <title>我的珠宝专属护照</title>
   <!-- 引入 Supabase -->
   <script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2"></script>
@@ -41,32 +42,35 @@ const db = window.supabase.createClient(_sbClient_URL, _sbClient_KEY, {
 // 独立 esc 函数（本页面无 app-core.js 依赖）
 function esc(v) {
   if (v === null || v === undefined) return '';
-  return String(v).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
+  return String(v).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;').replace(/'/g, '&#39;');
 }
 
-// 从网址参数获取客户 ID（如：h5.html?cid=123）
+// 从网址参数获取客户 ID 与访问令牌（如：h5.html?cid=123&t=1750000000.abc...）
+// 令牌由员工端「客户专属护照」按钮现取，长这样：<过期时间戳>.<HMAC>
 const urlParams = new URLSearchParams(window.location.search);
 const cid = urlParams.get('cid');
+const token = urlParams.get('t');
 
-if (!cid) {
-  document.getElementById('app').innerHTML = '<div class="empty" style="margin-top:100px;">无效的链接，请联系您的专属顾问。</div>';
+if (!cid || !token) {
+  document.getElementById('app').innerHTML = '<div class="empty" style="margin-top:100px;">链接不完整，请联系您的专属顾问重新获取。</div>';
 } else {
-  loadPassport(cid);
+  loadPassport(cid, token);
 }
 
-async function loadPassport(id) {
+async function loadPassport(id, token) {
   try {
     const safeId = Number(id);
     if (isNaN(safeId)) {
-      document.getElementById('app').innerHTML = '<div class="empty" style="margin-top:100px;">无效的链接，请联系您的专属顾问。</div>';
+      document.getElementById('app').innerHTML = '<div class="empty" style="margin-top:100px;">链接无效，请联系您的专属顾问重新获取。</div>';
       return;
     }
-    const { data, error } = await db.rpc('get_customer_passport', { p_id: safeId });
+    const { data, error } = await db.rpc('get_customer_passport', { p_id: safeId, p_token: token });
     if (error) {
       console.error("查询失败:", error);
       document.getElementById('app').innerHTML = `
         <div class="empty" style="margin-top:50px; padding: 20px; text-align: left; word-break: break-all;">
-          <div style="color:var(--danger); font-weight:bold; margin-bottom:10px;">❌ 数据库查询失败：</div>
+          <div style="color:var(--danger); font-weight:bold; margin-bottom:10px;">❌ 无法打开护照</div>
           <div style="font-size:12px; background:var(--white); padding:10px; border-radius:8px;">${esc(error.message)}</div>
         </div>
       `;
@@ -74,27 +78,29 @@ async function loadPassport(id) {
     }
 
     const c = (data && data.length > 0) ? data[0] : null;
-    
+
     if (!c) {
       document.getElementById('app').innerHTML = `
         <div class="empty" style="margin-top:50px;">
           <div>未找到您的专属档案，请联系店员。</div>
-          <div style="font-size:12px; color:var(--text-5); margin-top:10px;">(数据库返回为空，ID: ${id})</div>
         </div>
       `;
       return;
     }
 
     const honorific = c.gender === '男' ? '先生' : (c.gender === '女' ? '女士' : '贵宾');
-    const itemList = c.recent_items ? c.recent_items.split('、').map(i => `<div class="item">💎 ${esc(i)}</div>`).join('') : '<div class="empty">暂无购买记录</div>';
+    const points = Number(c.current_points) || 0;
+    const itemList = c.recent_items
+      ? String(c.recent_items).split('、').filter(Boolean).map(i => `<div class="item">💎 ${esc(i)}</div>`).join('')
+      : '<div class="empty">暂无购买记录</div>';
 
     document.getElementById('app').innerHTML = `
       <div class="card">
         <div class="vip">${esc(c.vip_level)}</div>
-        <div class="name">${esc(c.name)} ${honorific}</div>
+        <div class="name">${esc(c.name)} ${esc(honorific)}</div>
         <div style="font-size:12px; opacity:0.8; margin-bottom:4px;">目前可用积分</div>
         <div class="points-box">
-          <div class="points">${c.current_points || 0}</div>
+          <div class="points">${points}</div>
           <div style="font-size:14px; color:#aaa;">分</div>
         </div>
       </div>
@@ -118,7 +124,6 @@ async function loadPassport(id) {
     document.getElementById('app').innerHTML = `
       <div class="empty" style="margin-top:50px;">
         <div>网络请求失败，请稍后重试</div>
-        <div style="font-size:12px; color:var(--text-5); margin-top:10px;">TypeError fetch failed</div>
       </div>
     `;
   }
