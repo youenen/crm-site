@@ -1358,26 +1358,55 @@ function drawBICharts(rows, deals, newOld, staffCompare, biz){
       },
       onHover: (e,el) => { e.native.target.style.cursor = el.length ? 'pointer' : 'default'; } } });
 
-  const s0 = rows.length;
-  const s1 = rows.filter(r => bz.followCustIds.has(String(r.id))).length;
-  const s2 = rows.filter(r => (Number(r.order_count)||0) >= 1).length;
-  const s3 = rows.filter(r => (Number(r.order_count)||0) >= 2).length;
-  const s4 = rows.filter(r => ['重要价值客户', '重要发展客户'].includes(r[S.cRFM])).length;
-  const funnelVals = [s0,s1,s2,s3,s4];
-  const funnelLabels = ['全量客户','已跟进','成交客户','复购客户','高价值群体'];
-  const funnelPrev = [null,s0,s1,s2,s3];
-  const funnelIds = [null,
-    rows.filter(r => bz.followCustIds.has(String(r.id))).map(r => r.id),
-    rows.filter(r => (Number(r.order_count)||0) >= 1).map(r => r.id),
-    rows.filter(r => (Number(r.order_count)||0) >= 2).map(r => r.id),
-    rows.filter(r => ['重要价值客户', '重要发展客户'].includes(r[S.cRFM])).map(r => r.id)];
+  // ---------- 客户人群：存量结构 + 严格漏斗 ----------
+  // 结构图：五个标签各自独立统计（互有重叠），回答"每类人有多少、占全店多少"
+  // 漏斗图：逐级取交集（一定单调递减），回答"卡在哪一步"
+  const IS_HIGH = r => ['重要价值客户', '重要发展客户'].includes(r[S.cRFM]);
+  const idsAll    = rows.map(r => r.id);
+  const idsFollow = rows.filter(r => bz.followCustIds.has(String(r.id))).map(r => r.id);
+  const idsDeal   = rows.filter(r => (Number(r.order_count) || 0) >= 1).map(r => r.id);
+  const idsRepeat = rows.filter(r => (Number(r.order_count) || 0) >= 2).map(r => r.id);
+  const idsHigh   = rows.filter(IS_HIGH).map(r => r.id);
+
+  const structLabels = ['全量客户', '已跟进', '成交客户(≥1单)', '复购客户(≥2单)', '高价值(RFM)'];
+  const structSets   = [idsAll, idsFollow, idsDeal, idsRepeat, idsHigh];
+  const structVals   = structSets.map(a => a.length);
+  const structTotal  = structVals[0] || 0;
+  const structColors = ['#80868b', '#1a73e8', '#34a853', '#f9ab00', '#e37400'];
+
+  // 严格漏斗：每段 = 上一段 ∩ 本段条件，保证天然单调
+  const funnelLabels = ['全量客户', '已跟进', '跟进后成交', '跟进后复购', '复购且高价值'];
+  const funnelChain  = [idsAll];
+  for (const nextIds of [idsFollow, idsDeal, idsRepeat, idsHigh]) {
+    const prevSet = new Set(funnelChain[funnelChain.length - 1].map(String));
+    funnelChain.push(nextIds.filter(id => prevSet.has(String(id))));
+  }
+  const funnelVals = funnelChain.map(a => a.length);
+
+  if (document.getElementById('cStruct')) {
+    _charts.struct = new Chart(document.getElementById('cStruct'), { type:'bar',
+      data: { labels: structLabels, datasets: [{ label:'人数', data: structVals, backgroundColor: structColors, borderRadius: 6, barThickness: 34 }] },
+      options: { indexAxis:'y', plugins: { title: { display: true, text: '客户存量结构（各自独立统计，可重叠）' }, legend: { display: false },
+        tooltip: { callbacks: { label: ctx => {
+          const v = structVals[ctx.dataIndex];
+          const pct = structTotal ? (v / structTotal * 100).toFixed(1) + '%' : '—';
+          return `${v} 人 · 占全量 ${pct}`;
+        } } } },
+        scales: { x: { beginAtZero: true } }, maintainAspectRatio: false,
+        onClick: (e,el) => { if(!el.length) return; const i = el[0].index; drillToCustomers({ ids: structSets[i], label: '结构 · '+structLabels[i] }); },
+        onHover: (e,el) => { e.native.target.style.cursor = el.length ? 'pointer' : 'default'; } } });
+  }
 
   _charts.funnel = new Chart(document.getElementById('cFunnel'), { type:'bar',
-    data: { labels: funnelLabels, datasets: [{ label:'人数', data: funnelVals, backgroundColor: ['#1a73e8','#4285f4','#34a853','#f9ab00','#e37400'], borderRadius: 6, barThickness: 34 }] },
-    options: { indexAxis:'y', plugins: { title: { display: true, text: '客户转化漏斗（点击下钻）' }, legend: { display: false },
-      tooltip: { callbacks: { label: ctx => { const v = funnelVals[ctx.dataIndex]; const prev = funnelPrev[ctx.dataIndex]; const rate = prev ? Math.round(v/prev*100)+'%' : '—'; return `${v} 人 · 阶段转化 ${rate}`; } } } },
+    data: { labels: funnelLabels, datasets: [{ label:'人数', data: funnelVals, backgroundColor: structColors, borderRadius: 6, barThickness: 34 }] },
+    options: { indexAxis:'y', plugins: { title: { display: true, text: '客户转化漏斗（逐级收窄，点击下钻）' }, legend: { display: false },
+      tooltip: { callbacks: { label: ctx => {
+        const i = ctx.dataIndex, v = funnelVals[i], prev = i > 0 ? funnelVals[i-1] : null;
+        const rate = prev ? Math.round(v / prev * 100) + '%' : '—';
+        return `${v} 人 · 阶段转化 ${rate}`;
+      } } } },
       scales: { x: { beginAtZero: true } }, maintainAspectRatio: false,
-      onClick: (e,el) => { if(!el.length) return; const i = el[0].index; drillToCustomers({ ids: funnelIds[i], label: '漏斗 · '+funnelLabels[i] }); },
+      onClick: (e,el) => { if(!el.length) return; const i = el[0].index; drillToCustomers({ ids: funnelChain[i], label: '漏斗 · '+funnelLabels[i] }); },
       onHover: (e,el) => { e.native.target.style.cursor = el.length ? 'pointer' : 'default'; } } });
 
   const lifeMap = { '潜客期':0, '新客期':0, '成长期':0, '成熟期':0, '衰退期':0, '流失期':0, '未标注':0 };
