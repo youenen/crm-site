@@ -1140,12 +1140,25 @@ function showCustomContextMenu(e, items) {
     document.body.appendChild(_ctxMenuEl);
   }
 
-  _ctxMenuEl.innerHTML = items.map(item => {
+  // 菜单项不再拼进 onclick 属性，改为渲染后用 addEventListener 绑定。
+  // 以前客户名/手机号/订单号是拼进内联 JS 的，名字里带个引号就能执行任意脚本。
+  _ctxMenuEl.innerHTML = items.map((item, i) => {
     if (item.divider) return `<div style="height:1px;background:var(--line-3);margin:4px 0;"></div>`;
-    return `<div class="ctx-item" style="padding:8px 16px;font-size:13px;color:var(--text-8);cursor:pointer;display:flex;align-items:center;gap:8px;transition:background 0.2s;" 
-      onmouseover="this.style.background='#f5f5f5'" onmouseout="this.style.background='transparent'"
-      onclick="hideContextMenu(); ${item.onClick}">${item.icon || ''} ${item.label}</div>`;
+    return `<div class="ctx-item" data-ctx-i="${i}" style="padding:8px 16px;font-size:13px;color:var(--text-8);cursor:pointer;display:flex;align-items:center;gap:8px;transition:background 0.2s;"
+      onmouseover="this.style.background='#f5f5f5'" onmouseout="this.style.background='transparent'">${esc(item.icon || '')} ${esc(item.label)}</div>`;
   }).join('');
+
+  _ctxMenuEl.querySelectorAll('[data-ctx-i]').forEach(el => {
+    el.addEventListener('click', () => {
+      hideContextMenu();
+      const item = items[Number(el.dataset.ctxI)];
+      if (!item) return;
+      try {
+        if (typeof item.onClick === 'function') item.onClick();
+        else if (typeof item.onClick === 'string') new Function(item.onClick)();
+      } catch (err) { console.error('[右键菜单]', err); }
+    });
+  });
 
   _ctxMenuEl.style.display = 'block';
   
@@ -1176,72 +1189,75 @@ function handleRowContextMenu(e, row, type) {
   const isSalesUser = typeof isSales === 'function' && isSales();
 
   if (type === 'customer') {
+    const custId = row.dataset.custId || id;
     const items = [
-      { label: '360° 画像', icon: '👤', onClick: `openProfile('${id}')` },
-      { label: '查看订单', icon: '📋', onClick: `viewOrdersForCust('${id}')` },
-      { label: '新建订单', icon: '🧾', onClick: `routeOrderByOwnership('${id}')` },
-      { label: '接待跟进', icon: '📝', onClick: `openProfileFromCloud('${id}');_scrollToRecordFormWhenReady()` },
+      { label: '360° 画像', icon: '👤', onClick: () => openProfile(custId) },
+      { label: '查看订单', icon: '📋', onClick: () => viewOrdersForCust(custId) },
+      { label: '新建订单', icon: '🧾', onClick: () => routeOrderByOwnership(custId) },
+      { label: '接待跟进', icon: '📝', onClick: () => { openProfileFromCloud(custId); _scrollToRecordFormWhenReady(); } },
       { divider: true },
-      { label: '新建售后工单', icon: '🛠️', onClick: `openAddTicket('${id}')` },
-      { label: '新建退换货单', icon: '🔁', onClick: `openCreateAftersaleModal(null, null, '${id}', '${name}', '${phone}')` },
-      { label: '加提醒', icon: '📌', onClick: `openReminderDialog('${id}')` }
+      { label: '新建售后工单', icon: '🛠️', onClick: () => openAddTicket(custId) },
+      { label: '新建退换货单', icon: '🔁', onClick: () => openCreateAftersaleModal(null, null, custId, name, phone) },
+      { label: '加提醒', icon: '📌', onClick: () => openReminderDialog(custId) }
     ];
 
-    // ⭐ 客户编辑/转移/删除权限判断
+    // 客户编辑/转移/删除权限判断
     if (isAdminUser || (isSalesUser && String(ownerId) === myId)) {
       items.push({ divider: true });
-      items.push({ label: '编辑客户', icon: '✏️', onClick: `openEditCustomer('${id}')` });
+      items.push({ label: '编辑客户', icon: '✏️', onClick: () => openEditCustomer(custId) });
     }
     if (isSuper || isAdminUser) {
-      items.push({ label: '转移归属', icon: '🔄', onClick: `openTransferCustOwner('${id}')` });
+      items.push({ label: '转移归属', icon: '🔄', onClick: () => openTransferCustOwner(custId) });
     }
     if (isSuper) {
-      items.push({ label: '删除客户', icon: '🗑️', onClick: `deleteCustomer('${id}')` });
+      items.push({ label: '删除客户', icon: '🗑️', onClick: () => deleteCustomer(custId) });
     }
 
     showCustomContextMenu(e, items);
   } 
   
   else if (type === 'order') {
+    const orderId = row.dataset.id;
+    const custId = row.dataset.custId || '';
     const items = [
-      { label: '查看订单详情', icon: '📄', onClick: `openOrderDetail('${id}')` }
+      { label: '查看订单详情', icon: '📄', onClick: () => openOrderDetail(orderId) }
     ];
 
-    // ⭐ 根据订单状态和角色动态调整
+    // 根据订单状态和角色动态调整
     if (status === '草稿' || status === '已驳回') {
-      items.push({ label: '修改订单', icon: '✏️', onClick: `openAddOrder(null, '${id}')` });
-      items.push({ label: '提交审核', icon: '📤', onClick: `submitDraftOrder('${id}')` });
-      items.push({ label: '删除订单', icon: '🗑️', onClick: `deleteOrder('${id}')` });
+      items.push({ label: '修改订单', icon: '✏️', onClick: () => openAddOrder(null, orderId) });
+      items.push({ label: '提交审核', icon: '📤', onClick: () => submitDraftOrder(orderId) });
+      items.push({ label: '删除订单', icon: '🗑️', onClick: () => deleteOrder(orderId) });
     } 
     else if (status === '待审核') {
       if (isAdminUser) {
-        items.push({ label: '审核通过', icon: '✅', onClick: `updateOrderStatus('${id}','已完成')` });
-        items.push({ label: '退回修改', icon: '↩️', onClick: `openRejectOrder('${id}')` });
+        items.push({ label: '审核通过', icon: '✅', onClick: () => updateOrderStatus(orderId, '已完成') });
+        items.push({ label: '退回修改', icon: '↩️', onClick: () => openRejectOrder(orderId) });
       }
       if (isSalesUser) {
-        items.push({ label: '撤回审核', icon: '↩️', onClick: `recallOrderToDraft('${id}')` });
+        items.push({ label: '撤回审核', icon: '↩️', onClick: () => recallOrderToDraft(orderId) });
       }
       items.push({ divider: true });
-      items.push({ label: '取消订单', icon: '🚫', onClick: `updateOrderStatus('${id}','已取消')` });
+      items.push({ label: '取消订单', icon: '🚫', onClick: () => updateOrderStatus(orderId, '已取消') });
     } 
     else if (status === '已完成') {
       items.push({ divider: true });
-      items.push({ label: '新建退换货单', icon: '🔁', onClick: `openCreateAftersaleModal('${id}', '${orderNo}', '${row.dataset.custId||''}', '${name}', '${phone}')` });
-      items.push({ label: '为订单建工单', icon: '🛠️', onClick: `openAddTicket('${row.dataset.custId||''}', '${id}', '${orderNo}')` });
+      items.push({ label: '新建退换货单', icon: '🔁', onClick: () => openCreateAftersaleModal(orderId, orderNo, custId, name, phone) });
+      items.push({ label: '为订单建工单', icon: '🛠️', onClick: () => openAddTicket(custId, orderId, orderNo) });
       if (isAdminUser) {
         items.push({ divider: true });
-        items.push({ label: '转移接待顾问', icon: '🔄', onClick: `openTransferOrderStaff('${id}')` });
-        items.push({ label: '取消订单', icon: '🚫', onClick: `updateOrderStatus('${id}','已取消')` });
+        items.push({ label: '转移接待顾问', icon: '🔄', onClick: () => openTransferOrderStaff(orderId) });
+        items.push({ label: '取消订单', icon: '🚫', onClick: () => updateOrderStatus(orderId, '已取消') });
       }
     } 
     else if (status === '已取消') {
       if (isSuper || isAdminUser) {
-        items.push({ label: '删除订单', icon: '🗑️', onClick: `deleteOrder('${id}')` });
+        items.push({ label: '删除订单', icon: '🗑️', onClick: () => deleteOrder(orderId) });
       }
     }
 
     items.push({ divider: true });
-    items.push({ label: '刷新列表', icon: '🔄', onClick: `loadOrders()` });
+    items.push({ label: '刷新列表', icon: '🔄', onClick: () => loadOrders() });
 
     showCustomContextMenu(e, items);
   }

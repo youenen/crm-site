@@ -168,6 +168,16 @@ async function bootApp(){
       if (loginErrEl) loginErrEl.textContent = error ? '员工档案校验异常：'+error.message : '未找到员工档案，请联系管理员';
       return;
     }
+
+    // 账号被停用：直接踢回登录页并退出会话，不要放进系统里
+    if (staff.is_active === false) {
+      _booting = false;
+      try { await db.auth.signOut(); } catch(e) { console.warn('[停用拦截] signOut 失败', e); }
+      switchDisplayMode('login');
+      const loginErrEl2 = document.getElementById('loginErr');
+      if (loginErrEl2) loginErrEl2.textContent = '账号已停用，请联系管理员';
+      return;
+    }
     me = {
       id: staff.user_id, name: staff[S.sName], role: staff[S.sRole],
       email: staff[S.sEmail], phone: staff[S.sPhone] || '',

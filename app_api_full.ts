@@ -351,7 +351,8 @@ serve(async (req) => {
         if (role !== undefined && role !== target.role) {
           if (userRole !== '超级管理员') return forbidden('只有超级管理员可以调整角色');
           if (!ROLE_RANK[role]) return bad('角色不合法');
-          if (rankOf(role) >= rankOf(userRole)) return forbidden('不能授予不低于自己的角色');
+          // 超管可以把人提成超管（同级），其他角色一律只能授予更低权限
+          if (rankOf(role) > rankOf(userRole)) return forbidden('不能授予高于自己的角色');
           updateData.role = role;
         }
 
@@ -1839,7 +1840,7 @@ serve(async (req) => {
         if (guard.noOrder && requestedRefund > 0) {
           return json(400, { success: false, message: '未关联原销售订单的售后不能退款，请先关联订单' });
         }
-        if (requestedRefund > guard.cap + 0.01) {
+        if (requestedRefund > guard.cap + 0.05) {
           return json(400, {
             success: false,
             message: `退款金额超出上限：原单实付 ¥${guard.paid.toFixed(2)}，已退 ¥${guard.already.toFixed(2)}，本次最多可退 ¥${guard.cap.toFixed(2)}`,
@@ -1908,7 +1909,7 @@ serve(async (req) => {
         if (guard.noOrder && requestedRefund > 0) {
           return json(400, { success: false, message: '未关联原销售订单的售后不能退款' });
         }
-        if (requestedRefund > guard.cap + 0.01) {
+        if (requestedRefund > guard.cap + 0.05) {
           return json(400, {
             success: false,
             message: `退款金额超出上限：原单实付 ¥${guard.paid.toFixed(2)}，已退（含本单）¥${guard.already.toFixed(2)}，本单最多可退 ¥${guard.cap.toFixed(2)}`,

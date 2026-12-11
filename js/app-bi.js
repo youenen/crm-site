@@ -1547,6 +1547,12 @@ function aggregateCommission(rows){
   const selUid = document.getElementById('biStaff')?.value;
   const isManagement = isAdmin() || isFinance();
   if(isManagement && selUid){ return out.filter(x=> String(x.staff_user_id) === String(selUid)); }
+  // 非管理岗只看自己：后端已按身份过滤过，这里再兜一道，
+  // 免得哪天接口放开或角色名变动，销售就看到全店提成明细
+  if(!isManagement){
+    const myId = String(me?.id || '');
+    return out.filter(x => String(x.staff_user_id) === myId);
+  }
   return out;
 }
 

@@ -125,8 +125,8 @@ serve(async (req) => {
       if (password.length < 6) throw new Error('密码至少6位');
       if (!RANK[role]) throw new Error('角色不合法');
 
-      // 只能建比自己低的角色：店长建不出店长，更建不出超管
-      if (rankOf(role) >= operatorRank) throw new Error(`无权创建「${role}」账号`);
+      // 只能建不高于自己的角色：店长建不出店长，更建不出超管；超管可以再建超管
+      if (rankOf(role) > operatorRank) throw new Error(`无权创建「${role}」账号`);
 
       const { data: authData, error: authError } = await supabase.auth.admin.createUser({
         email, password, email_confirm: true, user_metadata: { full_name: name }
@@ -159,7 +159,7 @@ serve(async (req) => {
       if (role && role !== target.role) {
         if (operatorRole !== '超级管理员') throw new Error('只有超级管理员可以调整员工角色');
         if (!RANK[role]) throw new Error('角色不合法');
-        if (rankOf(role) >= operatorRank) throw new Error('不能授予不低于自己的角色');
+        if (rankOf(role) > operatorRank) throw new Error('不能授予高于自己的角色');
         updateData.role = role;
       }
 

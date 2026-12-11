@@ -121,6 +121,20 @@ const isFinance = () => me && me.role === '财务';
 const isManager = isStoreOwner;
 const isAdminRole = isAdmin;
 
+// 前端权限表：只管按钮显隐和提前拦截，真正的门在服务端 Edge Function
+// （以前 checkPermission 根本没定义，几处 typeof 判断永远跳过，等于没校验）
+const FE_PERMISSIONS = {
+  bi_export_customer_bi: ['超级管理员', '店长', '财务'],
+  report_export_commission_report: ['超级管理员', '店长', '财务'],
+  customers_export: ['超级管理员', '财务'],
+  orders_export: ['超级管理员', '财务'],
+};
+function checkPermission(key) {
+  const allow = FE_PERMISSIONS[key];
+  if (!allow) return true;
+  return !!me && allow.includes(me.role);
+}
+
 // 5. 统一请求拦截器
 async function safeCall(queryBuilder, defaultErrMsg = '数据加载失败') {
   try {
@@ -562,8 +576,8 @@ function renderSuperAdminBtn(containerId, label, onclick) {
           ${options.length > 12 ? '<div class="ms-search"><input type="text" placeholder="搜索选项..." id="ms-search-input"></div>' : ''}
           <div class="ms-list" id="ms-list">
             ${options.map(o => `
-              <div class="ms-option ${o.value === sel.value ? 'active' : ''} ${o.disabled ? 'disabled' : ''}" data-val="${o.value}">
-                ${o.text}
+              <div class="ms-option ${o.value === sel.value ? 'active' : ''} ${o.disabled ? 'disabled' : ''}" data-val="${esc(o.value)}">
+                ${esc(o.text)}
               </div>
             `).join('')}
           </div>

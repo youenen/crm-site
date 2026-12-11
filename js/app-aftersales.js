@@ -468,6 +468,8 @@ function onAsTicketTypeChange(sel) {
     document.getElementById('diffRow').style.display = 'block';
     document.getElementById('asNewGoodsWrap').style.display = 'flex';
     document.getElementById('asNewGoodsWrap').style.flexDirection = 'column';
+    // 换货不退款：把退款额清零，否则切类型后隐藏的输入框还会把旧值提交上去
+    const rf = document.getElementById('asRefundAmount'); if (rf) rf.value = '0';
     if (document.getElementById('asExchangeItemsContainer').children.length === 0) addAsExchangeItemRow();
   } else {
     document.getElementById('refundRow').style.display = 'block';
@@ -515,9 +517,7 @@ function calcExchangeDiff() {
   document.querySelectorAll('#asExchangeItemsContainer > div[id^="asItem_"]').forEach(row => { newGoodsTotal += _rowSubtotal(row); });
   let returnGoodsTotal = 0;
   document.querySelectorAll('input[name="asGoodsItem"]:checked, .as-goods-chk:checked').forEach(el => {
-    const idx = Number(el.value); const g = _asCurrentGoodsList[idx];
-    if(g) { const price = el.dataset.amount || g.item_amount || g.amount || g.unit_price || 0; const qty = g.quantity || g.qty || 1;
-      returnGoodsTotal += el.dataset.amount ? Number(el.dataset.amount) : Number(price) * Number(qty); }
+    returnGoodsTotal += Number(el.dataset.amount) || 0;
   });
   const diffAmount = newGoodsTotal - returnGoodsTotal;
   const diffInput = document.getElementById('asDiffAmount'); if (diffInput) diffInput.value = diffAmount.toFixed(2);
@@ -534,17 +534,19 @@ async function searchOrderForAftersale() {
     if (list.length === 1) { selectOrderForAftersale(list[0]); return; }
     infoWrap.innerText = `找到了 ${list.length} 个订单，请点击选择：`;
     let html = '';
-    for (const o of list) {
+    list.forEach((o, i) => {
       const c = o.customers || {}; const dateStr = new Date(o.created_at).toLocaleDateString();
-      const orderStr = encodeURIComponent(JSON.stringify(o));
-      html += `<div style="padding:10px 12px;cursor:pointer;border-bottom:1px solid var(--line-3);" onmouseover="this.style.background='#f5f5f5'" onmouseout="this.style.background=''" onclick="handleSelectOrderClick('${orderStr}')">
-        <div style="font-weight:600;font-size:13px;">单号：${o.order_no}<span style="font-weight:normal;color:var(--text-6);margin-left:10px;">${dateStr}</span></div>
-        <div style="font-size:12px;color:var(--text-7);margin-top:4px;">客户：${esc(c.name) || '-'} (${esc(c.phone) || '-'})｜金额：¥${Number(o.total_amount).toFixed(2)}${o.staff_name ? `｜销售：${esc(o.staff_name)}` : ''}</div></div>`;
-    }
+      html += `<div class="as-order-pick" data-order-idx="${i}" style="padding:10px 12px;cursor:pointer;border-bottom:1px solid var(--line-3);" onmouseover="this.style.background='#f5f5f5'" onmouseout="this.style.background=''">
+        <div style="font-weight:600;font-size:13px;">单号：${esc(o.order_no)}<span style="font-weight:normal;color:var(--text-6);margin-left:10px;">${esc(dateStr)}</span></div>
+        <div style="font-size:12px;color:var(--text-7);margin-top:4px;">客户：${esc(c.name) || '-'} (${esc(c.phone) || '-'})｜金额：¥${Number(o.total_amount || 0).toFixed(2)}${o.staff_name ? `｜销售：${esc(o.staff_name)}` : ''}</div></div>`;
+    });
     drop.innerHTML = html; drop.style.display = 'block';
+    // 订单对象放进事件闭包，不再序列化塞进 onclick 属性
+    drop.querySelectorAll('[data-order-idx]').forEach(el => {
+      el.addEventListener('click', () => selectOrderForAftersale(list[Number(el.dataset.orderIdx)]));
+    });
   } catch (e) { console.error(e); infoWrap.innerText = e.message || '搜索失败'; toast('搜索失败：' + e.message, 'error'); }
 }
-window.handleSelectOrderClick = function(encodedOrder) { selectOrderForAftersale(JSON.parse(decodeURIComponent(encodedOrder))); };
 function selectOrderForAftersale(order) {
   const infoWrap = document.getElementById('asOrderInfo'); const goodsWrap = document.getElementById('asGoodsSelectWrap');
   const drop = document.getElementById('asOrderDrop');
@@ -575,10 +577,11 @@ function clearBoundOrder() {
   document.getElementById('asGoodsSelectWrap').innerHTML = '请先在上方搜索并关联订单'; _asCurrentGoodsList = [];
 }
 function calcSelectedGoodsAmount() {
+  // 统一口径：展示、自动填入、提交都以勾选行的 data-amount（已按订单实付校准的整行金额）为准，
+  // 不再用 item_amount × qty 另算一遍，三个地方该是同一个数
   let total = 0;
   document.querySelectorAll('.as-goods-chk:checked').forEach(el => {
-    const g = _asCurrentGoodsList[Number(el.value)];
-    if(g) { const price = g.item_amount || g.amount || g.unit_price || 0; const qty = g.quantity || g.qty || 1; total += Number(price) * Number(qty); }
+    total += Number(el.dataset.amount) || 0;
   });
   const refundInput = document.getElementById('asRefundAmount'); if (refundInput) refundInput.value = total.toFixed(2);
   if(document.getElementById('asTicketTypeModal').value === 'exchange') calcExchangeDiff();
@@ -587,13 +590,24 @@ async function submitCreateAftersale() {
   const isNoOrder = document.getElementById('chkNoOrder').checked;
   const orderId = document.getElementById('bindOrderId')?.value || ''; const custId = document.getElementById('asCustIdM')?.value || '';
   const ticketType = document.getElementById('asTicketTypeModal')?.value;
-  const refundAmount = Number(document.getElementById('asRefundAmount')?.value) || 0;
+  // 换货不退款：退款额只从「退货」场景取，否则切换类型后隐藏的输入框还会把旧值带上去
+  const refundAmount = ticketType === 'return' ? (Number(document.getElementById('asRefundAmount')?.value) || 0) : 0;
   const diffAmount = Number(document.getElementById('asDiffAmount')?.value) || 0;
   const reason = document.getElementById('asReason')?.value?.trim();
   const goodsInputs = document.querySelectorAll('.as-goods-chk:checked');
   const returnGoods = [];
-  goodsInputs.forEach(el => { const idx = Number(el.value); const g = _asCurrentGoodsList[idx];
-    if(g) returnGoods.push({ product_name: g.product_name || g.goods_name || g.name || '未命名商品', quantity: g.quantity || g.qty || 1, item_amount: g.item_amount || g.amount || g.unit_price || 0 }); });
+  goodsInputs.forEach(el => {
+    const g = _asCurrentGoodsList[Number(el.value)];
+    if (!g) return;
+    const qty = Number(g.quantity || g.qty || 1);
+    // 与展示、退款自动填入同一口径：取该行校准后的整行金额，再折算回单价存进明细
+    const lineTotal = Number(el.dataset.amount) || 0;
+    returnGoods.push({
+      product_name: g.product_name || g.goods_name || g.name || '未命名商品',
+      quantity: qty,
+      item_amount: qty > 0 ? Math.round((lineTotal / qty) * 100) / 100 : lineTotal,
+    });
+  });
   const exchangeGoods = [];
   if (ticketType === 'exchange') {
     const exchangeResult = collectOrderItemsFromDOM('#asExchangeItemsContainer > div[id^="asItem_"]');

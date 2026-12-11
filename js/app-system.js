@@ -54,9 +54,17 @@ async function loadStaff(){
   }catch(e){ toast('加载员工失败：'+e.message, 'error'); }
 }
 
+// 当前登录人能分配的角色：只能授予不高于自己的角色，防止店长把别人提成超管
+function assignableRoles() {
+  const RANK = { '超级管理员': 100, '店长': 80, '财务': 50, '销售顾问': 50 };
+  const myRank = RANK[me?.role] ?? 0;
+  return ['销售顾问', '财务', '店长', '超级管理员'].filter(r => RANK[r] <= myRank);
+}
+
 // 1. 新增员工弹窗
 function openAddStaff(){
-  openModal('新增员工', `<div class="fg-row"><div class="fg"><label>姓名 *</label><input id="stName"></div><div class="fg"><label>角色 *</label><select id="stRole"><option>销售顾问</option><option>店长</option><option>财务</option><option>超级管理员</option></select></div></div><div class="fg"><label>工作邮箱 *</label><input id="stEmail" type="email" placeholder="用于登录"></div><div class="fg"><label>初始密码 *</label><input id="stPwd" type="password" placeholder="至少6位"></div><div class="fg"><label>确认密码 *</label><input id="stPwdConfirm" type="password"></div><div class="fg"><label>手机号</label><input id="stPhone"></div><div style="background:var(--brand-bg);color:var(--brand);padding:10px 14px;border-radius:8px;font-size:12px;margin-bottom:14px;line-height:1.6">💡 保存后系统自动创建登录账号。个人业绩目标请前往【系统设置-业绩目标设置】中统一配置。</div><button class="btn-primary" style="width:100%;padding:12px;font-size:14px" id="btnSaveStaff" onclick="saveNewStaff()">保存并创建账号</button>`);
+  const roleOptions = assignableRoles().map(r => `<option>${r}</option>`).join('');
+  openModal('新增员工', `<div class="fg-row"><div class="fg"><label>姓名 *</label><input id="stName"></div><div class="fg"><label>角色 *</label><select id="stRole">${roleOptions}</select></div></div><div class="fg"><label>工作邮箱 *</label><input id="stEmail" type="email" placeholder="用于登录"></div><div class="fg"><label>初始密码 *</label><input id="stPwd" type="password" placeholder="至少6位"></div><div class="fg"><label>确认密码 *</label><input id="stPwdConfirm" type="password"></div><div class="fg"><label>手机号</label><input id="stPhone"></div><div style="background:var(--brand-bg);color:var(--brand);padding:10px 14px;border-radius:8px;font-size:12px;margin-bottom:14px;line-height:1.6">💡 保存后系统自动创建登录账号。个人业绩目标请前往【系统设置-业绩目标设置】中统一配置。</div><button class="btn-primary" style="width:100%;padding:12px;font-size:14px" id="btnSaveStaff" onclick="saveNewStaff()">保存并创建账号</button>`);
 }
 
 // 2. 保存新增员工
@@ -86,7 +94,7 @@ function openEditStaff(id){
   const isActive = Boolean(s.is_active ?? true);
   
   openModal('编辑员工', `
-<div class="fg-row"><div class="fg"><label>姓名</label><input id="stName" value="${esc(s[S.sName])}"></div><div class="fg"><label>角色</label><select id="stRole">${['销售顾问','店长','财务','超级管理员'].map(r => `<option ${s[S.sRole]===r?'selected':''}>${r}</option>`).join('')}</select></div></div>
+<div class="fg-row"><div class="fg"><label>姓名</label><input id="stName" value="${esc(s[S.sName])}"></div><div class="fg"><label>角色</label><select id="stRole">${assignableRoles().map(r => `<option ${s[S.sRole]===r?'selected':''}>${r}</option>`).join('')}</select></div></div>
 
 <div class="fg">
   <label>工作邮箱</label>
