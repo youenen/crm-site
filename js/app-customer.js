@@ -567,9 +567,18 @@ async function exportCustomers() {
   } catch (e) { console.error("exportCustomers err:", e); toast("导出请求异常", "error"); } finally { exportingCustomer = false; }
 }
 function renderExportCustBtn(){ renderSuperAdminBtn('exportCustBtn', '导出客户', 'exportCustomers()'); }
+// 导入会直接写积分/累计贡献/归属，只对店长和超管显示
+function renderImportCustBtn(){
+  const c = document.getElementById('importCustBtn');
+  if(!c) return;
+  c.style.display = isAdmin() ? 'inline-flex' : 'none';
+}
 
 function importCustomers(file){
-  if(!file) return; const reader = new FileReader();
+  if(!file) return;
+  // 导入会直接写 total_spend / current_points / owner_id，必须限管理角色
+  if(!isAdmin()){ toast('权限不足：仅店长及超级管理员可导入客户', 'error'); return; }
+  const reader = new FileReader();
   reader.onload = async (ev) => {
     const buffer = ev.target?.result; if(!buffer) return;
     let text = '';
@@ -580,17 +589,61 @@ function importCustomers(file){
     Object.keys(_ALIAS).forEach(k => { _ALIAS[k].forEach(a => { const p = _h.indexOf(a); if(p >= 0 && _idx[k] === undefined) _idx[k] = p; }); });
     if(_idx.name === undefined || _idx.phone === undefined){ _idx.name = 0; _idx.phone = 1; _idx.gender = 2; _idx.card_no = 3; _idx.wechat = 4; _idx.address = 5; _idx.lc = 6; _idx.rfm = 7; _idx.source = 8; _idx.anniversary = 9; _idx.birthday = 10; _idx.budget = 11; _idx.total = 12; _idx.points = 13; _idx.last = 14; _idx.referrer = 16; _idx.owner = 17; }
     const cell = (cols, k, d) => { const i = _idx[k]; return (i === undefined || cols[i] === undefined || String(cols[i]).trim() === '') ? (d === undefined ? null : d) : String(cols[i]).trim(); };
+
+    // 数值列一律过范围校验：导入文件是人工填的，脏值不能直接写进金额和积分
+    const numIn = (raw, min, max, def) => {
+      if (raw === null || raw === undefined || String(raw).trim() === '') return def;
+      const v = Number(String(raw).replace(/[,，\s¥$]/g, ''));
+      return (Number.isFinite(v) && v >= min && v <= max) ? v : def;
+    };
+    // 日期列只接受 2020-1-5 / 2020/01/05 这类，其它一律置空，避免整批 insert 被一条脏数据打回
+    const dateOnly = (raw) => {
+      if (!raw) return null;
+      const m = String(raw).trim().match(/^(\d{4})[-/.](\d{1,2})[-/.](\d{1,2})/);
+      if (!m) return null;
+      const y = +m[1], mo = +m[2], d = +m[3];
+      if (mo < 1 || mo > 12 || d < 1 || d > 31) return null;
+      return `${y}-${String(mo).padStart(2,'0')}-${String(d).padStart(2,'0')}`;
+    };
+
+    if (!_staffRows || !_staffRows.length) await loadStaffCache();
+    const staffIds = new Set((_staffRows || []).map(s => String(s[S.sUserId])));
+
     const items = []; const seenPhone = new Set();
-    
+    let skipped = 0, badOwner = 0, badNum = 0;
+
     for(let i = 1; i < lines.length; i++){
       const cols = parseCsvLine(lines[i]); if(!cols || cols.length < 2) continue;
       const name = cell(cols,'name',''); const phone = cell(cols,'phone','').replace(/[(),.!*%]/g, '');
-      if(!name || !/^1\d{10}$/.test(phone)) continue; if(seenPhone.has(phone)) continue; seenPhone.add(phone);
-      items.push({ [S.cName]: name, [S.cPhone]: phone, gender: cell(cols,'gender'), member_card_no: cell(cols,'card_no'), wechat_id: cell(cols,'wechat'), native_place: cell(cols,'native'), address: cell(cols,'address'), [S.cLC]: cell(cols,'lc','潜客期'), [S.cRFM]: cell(cols,'rfm','未标注'), source: cell(cols,'source','自然进店'), anniversary: cell(cols,'anniversary') || null, birthday: cell(cols,'birthday') || null, budget: Number(cell(cols,'budget')) || null, [S.cTotal]: Number(cell(cols,'total')) || 0, current_points: Number(cell(cols,'points')) || 0, [S.cLast]: cell(cols,'last') || null, [S.cReferrer]: cell(cols,'referrer') ? Number(cell(cols,'referrer')) : null, [S.cOwner]: cell(cols,'owner') || me.id });
+      if(!name || !/^1\d{10}$/.test(phone)) { skipped++; continue; }
+      if(seenPhone.has(phone)) continue; seenPhone.add(phone);
+
+      // 归属顾问：只有管理角色能指定，且必须是真实在职员工；销售导入一律挂自己名下
+      let ownerId = me.id;
+      const ownerRaw = cell(cols,'owner');
+      if(isAdmin() && ownerRaw){
+        if(staffIds.has(String(ownerRaw))) ownerId = ownerRaw;
+        else badOwner++;
+      }
+
+      const ptsRaw = cell(cols,'points'); const totalRaw = cell(cols,'total');
+      const pts = numIn(ptsRaw, 0, 1000000, 0);
+      const total = numIn(totalRaw, 0, 100000000, 0);
+      if((ptsRaw !== null && pts === 0 && Number(String(ptsRaw).replace(/[,，\s¥$]/g,'')) !== 0) ||
+         (totalRaw !== null && total === 0 && Number(String(totalRaw).replace(/[,，\s¥$]/g,'')) !== 0)) badNum++;
+
+      items.push({ [S.cName]: name, [S.cPhone]: phone, gender: cell(cols,'gender'), member_card_no: cell(cols,'card_no'), wechat_id: cell(cols,'wechat'), native_place: cell(cols,'native'), address: cell(cols,'address'), [S.cLC]: cell(cols,'lc','潜客期'), [S.cRFM]: cell(cols,'rfm','未标注'), source: cell(cols,'source','自然进店'), anniversary: dateOnly(cell(cols,'anniversary')), birthday: dateOnly(cell(cols,'birthday')), budget: numIn(cell(cols,'budget'), 0, 100000000, null), [S.cTotal]: total, current_points: pts, [S.cLast]: dateOnly(cell(cols,'last')), [S.cReferrer]: cell(cols,'referrer') ? Number(cell(cols,'referrer')) || null : null, [S.cOwner]: ownerId });
     }
     
     if(!items.length){ toast('未解析到有效数据，请检查文件内容或表头', 'error'); return; } 
     if(items.length > 2000){ toast('单次导入上限 2000 条，请拆分文件后重试', 'error'); return; }
+    
+    // 把丢弃掉的行说清楚，别让人以为全导进去了
+    const warns = [];
+    if(skipped) warns.push(`跳过 ${skipped} 行（姓名或手机号不合规）`);
+    if(badOwner) warns.push(`${badOwner} 行归属顾问 ID 无效，已改挂到您名下`);
+    if(badNum) warns.push('部分积分/累计贡献超出范围或不是数字，已按 0 处理');
+    if(warns.length) toast('数据校验：' + warns.join('；'), 'warning');
     
     toast('正在校验数据，请稍候...', 'warning'); const phones = [...seenPhone]; const existSet = new Set();
     for(let i = 0; i < phones.length; i += 200){
@@ -1328,29 +1381,22 @@ function renderPoolPager(){
 }
 
 async function claimPoolCustomer(custId, custName) {
-  const { data: cfg } = await db.from('system_settings').select('value').eq('key', 'pool_max_claim').maybeSingle();
-  const maxClaim = Number(cfg?.value) || 10;
-  const todayStart = new Date(); todayStart.setHours(0, 0, 0, 0);
-
-    // 【修复 1】统计上限时，改为查询 claimed_at（认领时间），而不是 last_visit
-  const { count, error: cntErr } = await db.from('customers').select('id', { count: 'exact', head: true }).eq('owner_id', me.id).gte('claimed_at', todayStart.toISOString());
-  if (cntErr) { toast('校验今日认领数量失败', 'error'); return; }
-  
-  const todayClaimed = count ?? 0;
-  if (todayClaimed >= maxClaim) { toast(`您今天已经领取了 ${todayClaimed} 个客户，达到上限 ${maxClaim} 个，请明天再来！`, 'warning'); return; }
-
   const ok = await appConfirm(`确定要认领客户「${custName}」吗？认领后将归入您的名下。`, { title: '认领客户', okText: '确认认领' });
   if (!ok) return;
 
-  // 抢单只改归属和认领时间，不写 last_visit / last_visit_staff_id。
-  // 抢单不等于到店：写进去的话客户会立刻从「待开发」变「活跃」，污染活跃度统计。
-  // claimed_at 同时作为掉落计时基准，抢了不跟进 30 天后会重新回公海。
-  const { error } = await db.from('customers').update({ 
-    owner_id: me.id, 
-    claimed_at: new Date().toISOString()
-  }).eq('id', custId).is('owner_id', null);
+  // 认领和「每日上限」交给数据库函数一次做完。
+  // 原来的写法是先 count 再 update，两个销售同时点会双双通过，直接突破上限；
+  // 而且上限判断和写入不在同一个事务里，中间被人插队也拦不住。
+  const { data, error } = await db.rpc('claim_pool_customer', { p_id: Number(custId) });
   if (error) { toast('领取失败：' + error.message, 'error'); return; }
-  
+
+  const r = (typeof data === 'string') ? JSON.parse(data) : (data || {});
+  if (!r.ok) {
+    toast(r.msg || '领取失败', r.code === 'LIMIT' ? 'warning' : 'error');
+    if (r.code === 'TAKEN') loadPool();
+    return;
+  }
+
   toast('🎉 抢单成功！客户已进入您的名下', 'success'); loadPool(); loadCustomers();
 }
 

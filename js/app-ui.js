@@ -147,5 +147,6 @@ function updateBottomNavByRole(){
 
   // 渲染导出按钮
   renderExportCustBtn(); renderExportScriptsBtn(); 
+  if (typeof renderImportCustBtn === 'function') {renderImportCustBtn();}
   if (typeof renderExportBIBtn === 'function') {renderExportBIBtn();}
 }

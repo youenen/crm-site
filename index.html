@@ -201,7 +201,7 @@
 <button class="btn-search" onclick="clearDrillFilter();loadCustomers()">搜索</button>
 <button class="btn-add" onclick="openAddCustomer()">+ 新增客户</button>
 <button class="btn-secondary" onclick="openSearchCustomerModal('search')">📞 手机号查客户</button>
-<button class="btn-secondary" onclick="document.getElementById('custImportFile').click()">导入客户</button>
+<span id="importCustBtn" style="display:none;"><button class="btn-secondary" onclick="document.getElementById('custImportFile').click()">导入客户</button></span>
 <span id="exportCustBtn" style="display: inline-flex;"></span>
 </div>
 <div id="drillBar" style="display:none;align-items:center;gap:10px;background:#fef7e0;border:1px solid var(--warn-light);border-radius:8px;padding:8px 14px;margin-bottom:14px;font-size:13px;color:#5f4b00;">
