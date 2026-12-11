@@ -193,7 +193,14 @@ function openResetStaffPassword(userId, email){
     },
     body: `
       <div style="background:var(--danger-bg);color:var(--danger);padding:12px;border-radius:8px;margin-bottom:16px;font-size:13px;">⚠️ 为员工 <b>${esc(email)}</b> 强制设置新密码。</div>
-      <div class="fg"><label>新密码 *</label><input id="resetStaffPwd" type="text" placeholder="输入至少 6 位的新密码"></div>
+      <div class="fg"><label>新密码 *</label>
+        <div style="display:flex;gap:8px;align-items:center;">
+          <input id="resetStaffPwd" type="password" autocomplete="new-password" placeholder="输入至少 6 位的新密码" style="flex:1;">
+          <label style="font-size:12px;color:var(--text-6);white-space:nowrap;cursor:pointer;display:flex;align-items:center;gap:4px;">
+            <input type="checkbox" onchange="const i=document.getElementById('resetStaffPwd');if(i)i.type=this.checked?'text':'password';"> 显示
+          </label>
+        </div>
+      </div>
     `
   });
 }
@@ -692,7 +699,8 @@ async function manualRunSopScan(){
 
 async function openAuditSettings() {
   closeModal();
-  const { data } = await db.from('system_settings').select('key, value').in('key', ['audit_discount_piece', 'audit_discount_weight']);
+  const { data } = await db.from('system_settings').select('key, value')
+    .in('key', ['audit_discount_piece', 'audit_discount_weight', 'order_max_round_amount']);
   const cfg = {}; (data||[]).forEach(r => cfg[r.key] = r.value);
 
   openFormDrawer({
@@ -700,13 +708,20 @@ async function openAuditSettings() {
     onConfirm: async () => {
       const vPiece = document.getElementById('auditPiece').value;
       const vWeight = document.getElementById('auditWeight').value;
+      const vRound = document.getElementById('auditRoundMax').value;
       if (isNaN(vPiece) || isNaN(vWeight)) { toast('请输入有效数字', 'error'); return; }
+      const roundMax = Number(vRound === '' ? 50 : vRound);
+      if (!Number.isFinite(roundMax) || roundMax < 0 || roundMax > 100000) {
+        toast('抹零/进位上限需为 0 ~ 100000 的数字（0 代表不限制）', 'error'); return;
+      }
       
       const { error } = await db.from('system_settings').upsert([
         { key:'audit_discount_piece', value: vPiece, description:'计件低于几折需审批' },
-        { key:'audit_discount_weight', value: vWeight, description:'计价克减达到多少元需审批' }
+        { key:'audit_discount_weight', value: vWeight, description:'计价克减达到多少元需审批' },
+        { key:'order_max_round_amount', value: String(roundMax), description:'订单抹零/进位最大金额，0 代表不限制' }
       ]);
       if(error) { toast('保存失败：' + error.message, 'error'); return; }
+      if (typeof _maxRoundAmount !== 'undefined') _maxRoundAmount = roundMax; // 立即生效，不用刷新
       closeFormDrawer(); toast('规则已保存', 'success');
     },
     body: `
@@ -721,7 +736,7 @@ async function openAuditSettings() {
       </div>
 <div class="fg">
   <label>订单抹零/进位最大金额(元)</label>
-  <input type="number" step="0.01" min="0" data-key="order_max_round_amount" placeholder="默认50">
+  <input id="auditRoundMax" type="number" step="0.01" min="0" value="${cfg.order_max_round_amount ?? 50}" placeholder="默认50">
   <div class="tip-text">手动抹零、向上进位不能超过该金额，0代表不限制</div>
 </div>
 

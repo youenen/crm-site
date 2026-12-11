@@ -31,9 +31,28 @@
 })();
 
 // 1. 初始化 Supabase (代理模式)
-// 生产：走当前站点同源 /api/proxy；本地预览：回退到线上 worker，避免本地没有 worker 时 404
+// 生产：走当前站点同源 /api/proxy
+// 本地预览：没有 worker，只能借线上 worker 转发 —— 但这意味着本地调试直接读写生产库。
+//   想连自己的代理/本地库，跑之前先设 window.__LOCAL_PROXY_ORIGIN__ = 'http://127.0.0.1:8787' 之类。
+const _PROD_ORIGIN = 'https://my-crm-cy6.pages.dev';
 const _sbIsLocal = /^(localhost|127\.0\.0\.1|0\.0\.0\.0)$/.test(location.hostname) || location.protocol === 'file:';
-const _sbOrigin = _sbIsLocal ? 'https://my-crm-cy6.pages.dev' : location.origin;
+const _sbOrigin = _sbIsLocal ? (window.__LOCAL_PROXY_ORIGIN__ || _PROD_ORIGIN) : location.origin;
+const _sbLocalAgainstProd = _sbIsLocal && _sbOrigin === _PROD_ORIGIN;
+
+// 本地连生产库时挂个角标，别让人以为是本地数据在改
+if (_sbLocalAgainstProd) {
+  console.warn('[CRM] 当前是本地页面，但所有读写都落在生产库 ' + _PROD_ORIGIN + ' 上，改动的都是真实数据');
+  const paintBadge = () => {
+    if (document.getElementById('localProdBadge') || !document.body) return;
+    const b = document.createElement('div');
+    b.id = 'localProdBadge';
+    b.textContent = '本地模式 · 连生产库';
+    b.style.cssText = 'position:fixed;left:8px;bottom:8px;z-index:99998;background:#d93025;color:#fff;font-size:11px;line-height:1.4;padding:3px 8px;border-radius:6px;opacity:.85;pointer-events:none;';
+    document.body.appendChild(b);
+  };
+  if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', paintBadge);
+  else setTimeout(paintBadge, 0);
+}
 const _sbClient_URL = window.__SUPABASE_URL__ || (_sbOrigin + '/api/proxy');
 const _sbClient_KEY = window.__SUPABASE_KEY__ || 'sb_publishable_WNbosTyyDr641rpBiXlrRA_PqRtWgNp';
 if (!window.supabase) {
@@ -45,7 +64,8 @@ const db = window.supabase.createClient(_sbClient_URL, _sbClient_KEY, {
 window.__app = {
   supabase: db,
   SUPABASE_URL: _sbClient_URL,
-  SUPABASE_ANON_KEY: _sbClient_KEY
+  SUPABASE_ANON_KEY: _sbClient_KEY,
+  IS_LOCAL_AGAINST_PROD: _sbLocalAgainstProd
 };
 const STAFF_FN_URL = `${_sbClient_URL}/functions/v1/staff_manager`;
 

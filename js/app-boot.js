@@ -54,6 +54,13 @@ async function doLogin() {
     }
 
         // 登录成功
+    // 记住账号：勾了就存邮箱，没勾就清掉（只存邮箱，密码永远不落地）
+    try {
+      const box = document.getElementById('rememberMe');
+      if (box && box.checked) localStorage.setItem(REMEMBER_ACCOUNT_KEY, email);
+      else localStorage.removeItem(REMEMBER_ACCOUNT_KEY);
+    } catch (e) { console.warn('[登录页] 记住账号写入失败', e); }
+
     toast('登录成功，正在进入系统...', 'success');
     
     document.getElementById('loginPage').style.display = 'none';

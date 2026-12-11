@@ -722,7 +722,10 @@ async function openAddOrder(preselectCustId = null, orderId = null, isPreFilled 
       if (r.key === 'points_deduct_max_percent_gold') _pointsDeductMaxPercentGold = pct(r.value, 10);
       if (r.key === 'audit_discount_piece') { const v = Number(r.value); if (Number.isFinite(v) && v > 0 && v < 10) _auditDiscountPiece = v; }
       if (r.key === 'audit_discount_weight') { const v = Number(r.value); if (Number.isFinite(v) && v > 0) _auditDiscountWeight = v; }
-      if (r.key === 'order_max_round_amount') _maxRoundAmount = parseFloat(r.value ?? '50') || 50;
+      if (r.key === 'order_max_round_amount') {
+        const v = parseFloat(r.value);
+        _maxRoundAmount = Number.isFinite(v) && v >= 0 ? v : 50; // 0 = 不限制
+      }
     });
   } catch (e) { console.warn('拉取积分配置失败', e); }
 
@@ -1192,9 +1195,10 @@ function calcOrderTotal() {
   const isNegativeOrder = baseAmount < -0.005;
   const roundMode = document.getElementById('oRoundMode')?.value || 'none';
   const roundManual = parseFloat(document.getElementById('oRoundAmount')?.value) || 0;
-  const limit = Number(_maxRoundAmount) || 50;
+  const limit = Number(_maxRoundAmount);
+  const hasLimit = Number.isFinite(limit) && limit > 0; // 0 = 不限制
   
-  if ((roundMode === 'down' || roundMode === 'up') && roundManual >= limit) {
+  if ((roundMode === 'down' || roundMode === 'up') && hasLimit && roundManual > limit) {
     toast(`⚠️ 抹零/进位最大允许 ${limit} 元，已自动截断上限`, 'warning');
   }
   

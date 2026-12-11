@@ -633,7 +633,7 @@ async function submitCreateAftersale() {
 /* ==================================================================
    模块二：售后工单（接待/维修）—— 列表 / 建单 / 状态流转 / 看板
    ================================================================== */
-let _tkPage = 1; const _tkPageSize = 15;
+let _tkPage = 1; let _tkPageSize = 15;
 
 async function loadTicketList(page = 1) {
   _tkPage = page;
@@ -651,7 +651,12 @@ async function loadTicketList(page = 1) {
     const list = Array.isArray(data) ? data : (data.list || []);
     const total = Array.isArray(data) ? list.length : (data.total ?? list.length);
     renderTicketTable(list);
-    const info = document.getElementById('tkPageInfo'); if (info) info.textContent = `共 ${total} 条工单`;
+    renderPager(document.getElementById('tkPageInfo'), {
+      total, page: _tkPage, size: _tkPageSize, unit: '条工单',
+      sizes: [15, 30, 50, 100],
+      setVar: '_tkPage', sizeVar: '_tkPageSize',
+      onPage: 'loadTicketList(_tkPage)'
+    });
   } catch (e) { console.error(e); tbody.innerHTML = `<tr><td colspan="9" class="empty-tip">${esc(e.message)}</td></tr>`; }
 }
 

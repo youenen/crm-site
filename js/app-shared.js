@@ -1045,9 +1045,10 @@ function computeRoundedAmount(baseAmount, mode, manual, allowNegative) {
   let amt = Number(manual) || 0;
   amt = Math.max(0, amt);
 
-  const limit = Number(_maxRoundAmount) || 50;
-  if ((mode === 'down' || mode === 'up') && amt > limit) {
-    amt = limit;
+  const limit = Number(_maxRoundAmount);
+  const cap = Number.isFinite(limit) && limit > 0 ? limit : Infinity; // 配置为 0 表示不限制
+  if ((mode === 'down' || mode === 'up') && amt > cap) {
+    amt = cap;
   }
 
   let v;

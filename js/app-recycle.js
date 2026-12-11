@@ -11,9 +11,11 @@ let _recycleSearchTimer = null;
 function genRecycleNo() {
   const d = new Date();
   const p = n => String(n).padStart(2, '0');
-  const ymd = `${d.getFullYear()}${p(d.getMonth() + 1)}${p(d.getDate())}`;
-  const rnd = String(Math.floor(Math.random() * 9000) + 1000);
-  return `HS${ymd}${rnd}`;
+  // 到秒的时分秒再加 2 位随机。
+  // 原来是 4 位随机（1/9000），一天几十单时冲突概率已经不可忽略，
+  // 现在只有「同一秒内 + 随机数也撞」才会重复（1/100），保存时还会自动换号重试。
+  const tail = `${p(d.getHours())}${p(d.getMinutes())}${p(d.getSeconds())}${p(Math.floor(Math.random() * 100))}`;
+  return `HS${d.getFullYear()}${p(d.getMonth() + 1)}${p(d.getDate())}${tail}`;
 }
 
 function _rcStaffName(uid) {
@@ -259,7 +261,6 @@ async function saveRecycleOrder() {
   const goldW = Math.round(details.filter(t => t.purity === '足金')
     .reduce((s, t) => s + (Number(t.weight) || 0), 0) * 1000) / 1000;
   const otherW = Math.round((weight - goldW) * 1000) / 1000;
-  const orderNo = genRecycleNo();
 
   let custId = null;
   if (phone) {
@@ -269,8 +270,8 @@ async function saveRecycleOrder() {
     } catch (e) { /* 查不到就按散客存 */ }
   }
 
-  const { data, error } = await db.from('gold_recycle_orders').insert([{
-    order_no: orderNo,
+  const row = {
+    order_no: genRecycleNo(),
     customer_id: custId,
     customer_name: name || null,
     customer_phone: phone || null,
@@ -285,11 +286,21 @@ async function saveRecycleOrder() {
     commission_amount: commission,
     remark: remark || null,
     created_by: me.id
-  }]).select();
+  };
+
+  // 单号万一撞了（唯一索引报 duplicate key），换一个号再试，不让用户手动重提
+  let data = null, error = null;
+  for (let attempt = 0; attempt < 3; attempt++) {
+    const r = await db.from('gold_recycle_orders').insert([row]).select();
+    data = r.data; error = r.error;
+    if (!error) break;
+    if (!/duplicate key/i.test(error.message || '')) break; // 不是单号冲突，别重试
+    row.order_no = genRecycleNo();
+  }
 
   if (error) {
     const dup = /duplicate key/i.test(error.message || '');
-    toast(dup ? '单号重复，请重试' : '保存失败：' + error.message, 'error');
+    toast(dup ? '单号连续重复，请稍后重试' : '保存失败：' + error.message, 'error');
     return;
   }
 
