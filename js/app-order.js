@@ -246,9 +246,8 @@ async function loadOrders() {
     
     const rawStatus = (document.getElementById('orderStatusFilter')?.value || '').trim();
     const isSalesRole = window._currentUser?.role === '销售顾问';
-    const limitCount = safe ? 500 : _orderPageSize;
-    const from = safe ? 0 : (_orderPage - 1) * _orderPageSize;
-    const to = from + limitCount - 1;
+    const from = (_orderPage - 1) * _orderPageSize;
+    const to = from + _orderPageSize - 1;
     const tb = document.getElementById('orderTbody');
     
     if (tb && safe) {
@@ -271,31 +270,29 @@ async function loadOrders() {
     const dateTo = document.getElementById('orderDateTo')?.value || '';
     if (dateFrom) q = q.gte('order_date', dateFrom);
     if (dateTo) q = q.lte('order_date', dateTo);
+
+    // 关键词下推到数据库。
+    // 原来是把最近 500 单拉到前端再 filter，单量一多就搜不到老单，还会误报"无结果"。
+    // 订单表本身没有姓名/手机号，所以先在 customers 里按关键词找候选 id，再和订单号一起 OR。
+    if (safe) {
+      const { data: cHit } = await db.from(S.cust)
+        .select('id')
+        .or(`${S.cName}.ilike.%${safe}%,${S.cPhone}.ilike.%${safe}%`)
+        .limit(200);
+      const kwCustIds = (cHit || []).map(r => r.id).filter(v => v != null);
+      const parts = [`order_no.ilike.%${safe}%`];
+      if (kwCustIds.length) parts.push(`customer_id.in.(${kwCustIds.join(',')})`);
+      q = q.or(parts.join(','));
+    }
     
-    // 2. 去掉解构里的 count
-    const { data, error } = await q.order('created_at', { ascending: false }).range(from, to);
+    // 2. 一条查询同时取数据和总数，列表与分页口径不可能再对不上
+    const { data, error, count } = await q.order('created_at', { ascending: false }).range(from, to);
     
     if (_seq !== _orderLoadSeq) return;
     if (error) throw error;
     
     let rows = data || [];
-    let totalCount = 0;
-
-    // 3. 只有在非极速搜索（正常分页）时，才调用 RPC 获取真实总数
-    if (!safe) {
-      const { data: cntData, error: cntErr } = await db.rpc('get_orders_count', {
-        p_is_sales: isSalesRole,
-        p_search: kw || null,
-        p_status: statusArr,
-        p_start_date: dateFrom || null,
-        p_end_date: dateTo || null
-      });
-      if (!cntErr && cntData !== null) {
-        totalCount = cntData;
-      } else {
-        totalCount = rows.length; // 兜底
-      }
-    }
+    const totalCount = (count != null) ? count : rows.length;
 
     const custIds = [...new Set(rows.map(r => r.customer_id).filter(id => !!id))];
     let custMap = {};
@@ -304,20 +301,6 @@ async function loadOrders() {
       (custList || []).forEach(c => { custMap[String(c.id)] = c; });
     }
     rows = rows.map(r => ({ ...r, customers: custMap[String(r.customer_id)] || {} }));
-
-    // 4. 极速搜索模式下，前端过滤并覆盖 totalCount
-    if (safe) {
-      const filteredRows = rows.filter(r => {
-        const cust = r.customers || {};
-        const orderNo = String(r.order_no || '');
-        const cName = String(cust.name || '');
-        const cPhone = String(cust.phone || '');
-        return orderNo.includes(safe) || cName.includes(safe) || cPhone.includes(safe);
-      });
-      totalCount = filteredRows.length;
-      const pageFrom = (_orderPage - 1) * _orderPageSize;
-      rows = filteredRows.slice(pageFrom, pageFrom + _orderPageSize);
-    }
     
     _orderRows = rows.map(r => ({ ...r, status: normStatus(r.status) }));
     _orderTotalCount = totalCount;

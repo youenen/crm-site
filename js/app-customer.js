@@ -72,6 +72,14 @@ async function loadCustomers(){
       cq = buildFilters(cq);
       const { count, error: cErr } = await cq;
       _custTotalCount = (!cErr && count != null) ? count : _custRows.length;
+    } else if (isSales() && /^1\d{10}$/.test(kw)) {
+      // 销售用完整手机号搜索时，数据查询特意跳过了归属过滤（临时接待要能搜到别人的客户），
+      // 但计数 RPC 仍按归属算 —— 会出现"搜到 1 条、总数显示 0"，翻页直接错乱。
+      // 这里改用与数据查询完全相同的过滤条件做 head count，保证两边口径一致。
+      let cq = db.from(S.cust).select('id', { count: 'exact', head: true });
+      cq = buildFilters(cq);
+      const { count, error: cErr } = await cq;
+      _custTotalCount = (!cErr && count != null) ? count : _custRows.length;
     } else {
       // 2. 调用 RPC 函数获取真实总数（完美绕过 Bug）
       const { data: countData, error: cntErr } = await db.rpc('get_customers_count', {
