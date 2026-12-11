@@ -1136,7 +1136,8 @@ async function loadBI(){
   const rows = await _fetchAllCust(); _biCustRows = rows;
 
   // 拉取本地订单数据作为图表和明细的兜底
-  _biOrders = await fetchValidOrders(staffSel || null);
+  // 同比要往前 365 天，所以窗口至少得覆盖「本区间 + 365」，否则同比区间是空的
+  _biOrders = await fetchValidOrders(staffSel || null, range > 0 ? range + 367 : 0);
 
   const now = new Date();
   const since = range ? new Date(Date.now() - range*86400000) : null;

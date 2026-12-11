@@ -375,6 +375,10 @@ function openSystemSettings(){
   <button class="btn-primary" style="background:#00897b;flex-shrink:0;" onclick="manualRunSopScan()">立即触发盘客</button></div>
 
   ${isSuper ? `
+  <div style="border:1px solid #1a73e8;border-radius:10px;padding:16px;display:flex;justify-content:space-between;align-items:center;background:#e8f0fe;flex-wrap:wrap;gap:10px;">
+  <div style="flex:1;min-width:200px;"><div style="font-weight:600;margin-bottom:4px;color:#1a73e8;">📈 BI 数据窗口</div><div style="font-size:12px;color:var(--text-6);">报表统计的时间范围（默认 400 天），影响同环比与沉睡分析</div></div>
+  <button class="btn-primary" style="background:#1a73e8;flex-shrink:0;" onclick="openBiWindowSettings()">去设置</button></div>
+
   <div style="border:1px solid var(--warn-light);border-radius:10px;padding:16px;display:flex;justify-content:space-between;align-items:center;background:var(--warn-bg);flex-wrap:wrap;gap:10px;">
   <div style="flex:1;min-width:200px;"><div style="font-weight:600;margin-bottom:4px;color:var(--warn);">🪙 积分规则配置</div><div style="font-size:12px;color:var(--text-6);">消费积分换算、抵扣比例、转介绍奖励</div></div>
   <button class="btn-primary" style="background:var(--warn);flex-shrink:0;" onclick="openPointsSettings()">打开设置</button></div>
@@ -745,6 +749,39 @@ async function openAuditSettings() {
 }
 
 /* ================== 4. 数据运维与回收站 ================== */
+async function openBiWindowSettings() {
+  if(!isSuperAdmin()){ toast('仅超级管理员可调整', 'error'); return; }
+  closeModal();
+  const cur = typeof getBiLookbackDays === 'function' ? await getBiLookbackDays() : 400;
+  openFormDrawer({
+    title: '📈 BI 数据窗口', submitText: '保存设置', accent: '#1a73e8',
+    onConfirm: async () => {
+      const n = Number(document.getElementById('biWindowDays').value);
+      if (!Number.isFinite(n) || n < BI_LOOKBACK_MIN || n > BI_LOOKBACK_MAX) {
+        toast(`窗口需为 ${BI_LOOKBACK_MIN} ~ ${BI_LOOKBACK_MAX} 天`, 'error'); return;
+      }
+      const days = Math.round(n);
+      const { error } = await db.from('system_settings').upsert([
+        { key: 'bi_lookback_days', value: String(days), description: 'BI 取数窗口（天），影响图表、同环比与沉睡分析' }
+      ]);
+      if (error) { toast('保存失败：' + error.message, 'error'); return; }
+      if (typeof setBiLookbackDaysCached === 'function') setBiLookbackDaysCached(days);
+      closeFormDrawer(); toast('已保存，重新进入 BI 页面生效', 'success');
+    },
+    body: `
+      <div style="font-size:13px;color:var(--text-2);line-height:1.7;margin-bottom:14px;">
+        BI 的图表、同环比、沉睡/流失分析，都只统计<b>窗口内</b>的订单。<br>
+        - 调小：加载更快，但历史同比会缺数据；<br>
+        - 调大：能看更长历史，查询变慢。<br>
+        「近 N 天」视图会自动往下扩窗口以覆盖同比区间（例如近 90 天实际取 457 天）。
+      </div>
+      <div class="fg"><label>取数窗口（天）</label>
+        <input id="biWindowDays" type="number" step="1" min="${BI_LOOKBACK_MIN}" max="${BI_LOOKBACK_MAX}" value="${cur}" placeholder="默认 400">
+        <div class="tip-text">范围 ${BI_LOOKBACK_MIN} ~ ${BI_LOOKBACK_MAX} 天，默认 400</div>
+      </div>`
+  });
+}
+
 async function openAuditLogs() {
   const { data, error } = await db.from('audit_logs').select('*').order('created_at', { ascending: false }).limit(100);
   if (error) { toast('获取日志失败', 'error'); return; }

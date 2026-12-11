@@ -400,19 +400,51 @@ function orderTime(o) {
   return isNaN(d.getTime()) ? null : d;
 }
 
-async function fetchValidOrders(staffId) {
+// BI 取数窗口（天）：可在「系统设置 → 数据与报表 → BI 数据窗口」里调整。
+// 窗口决定图表、同环比、沉睡/流失分析的订单基数，太小会让同比失真，太大则会变慢。
+const BI_LOOKBACK_DEFAULT = 400;
+const BI_LOOKBACK_MIN = 30, BI_LOOKBACK_MAX = 3650;
+let _biLookbackCfg = null;
+
+async function getBiLookbackDays() {
+  if (_biLookbackCfg !== null) return _biLookbackCfg;
+  let v = BI_LOOKBACK_DEFAULT;
+  try {
+    const { data } = await db.from('system_settings').select('value').eq('key', 'bi_lookback_days').maybeSingle();
+    const n = data ? Number(data.value) : NaN;
+    if (Number.isFinite(n) && n >= BI_LOOKBACK_MIN && n <= BI_LOOKBACK_MAX) v = Math.round(n);
+  } catch (e) { console.warn('[BI] 读取取数窗口配置失败，按默认 ' + BI_LOOKBACK_DEFAULT + ' 天', e); }
+  _biLookbackCfg = v;
+  return v;
+}
+
+function setBiLookbackDaysCached(days) { // 设置页保存后立即生效，不用刷新
+  const n = Number(days);
+  _biLookbackCfg = Number.isFinite(n) && n >= BI_LOOKBACK_MIN && n <= BI_LOOKBACK_MAX ? Math.round(n) : BI_LOOKBACK_DEFAULT;
+  invalidateOrderCache();
+  return _biLookbackCfg;
+}
+
+/**
+ * @param {string} staffId 为空表示全店
+ * @param {number} minDays 本次分析至少要覆盖多少天（同环比要用到上一周期，BI 会传 range+367）
+ */
+async function fetchValidOrders(staffId, minDays) {
   // me 可能还未初始化（比如启动流程中），此时退回普通查询
   if (!me) me = window._currentUser || null;
   const isSalesNow = me && isSales();
-  const key = isSalesNow ? ('sales:' + me.id) : ('staff:' + (staffId || 'all'));
+  const cfgDays = await getBiLookbackDays();
+  const days = Math.max(cfgDays, Number(minDays) > 0 ? Math.ceil(Number(minDays)) : 0);
+  const key = (isSalesNow ? ('sales:' + me.id) : ('staff:' + (staffId || 'all'))) + ':d' + days;
   if (_orderCacheKey === key && _orderCacheList.length) return _orderCacheList;
 
   let q = db.from('orders').select('id,order_date,created_at,total_amount,status,staff_user_id,customer_id');
   q = q.eq('is_deleted', false);
 
-  // 👈 核心：只拉取近 400 天的订单用于 BI 算账，防卡顿
-  const limitDate = new Date(Date.now() - 400 * 86400000).toISOString();
-  q = q.gte('order_date', limitDate);
+  // 只拉取窗口内的订单用于 BI 算账，防卡顿。
+  // 原来写死 400 天：选「近90天」时同比要往前 365+90=455 天，被截断后同比全靠猜，所以改成
+  // 配置值与本区间所需天数的较大者。
+  if (days > 0) q = q.gte('order_date', new Date(Date.now() - days * 86400000).toISOString());
 
   if (isSalesNow) q = q.eq('staff_user_id', me.id);
   else if (staffId) q = q.eq('staff_user_id', staffId);
@@ -446,7 +478,9 @@ function orderInRange(o, start, end) {
 }
 
 function deltaHtml(cur, prev) {
-  if (prev == null || prev === 0) return cur > 0 ? '<span class="delta-up">↑ 100%</span>' : '<span class="delta-flat">-</span>';
+  // 上期没有同口径数据时不编造百分比（以前上期为 0 会直接显示「↑100%」，
+  // 等于把"从零起步"和"翻倍"混成一件事），一律给破折号。
+  if (prev == null || prev === 0) return '<span class="delta-flat" title="上期无数据，无法计算">—</span>';
   const p = (cur - prev) / prev * 100;
   if (p > 0) return `<span class="delta-up">↑ ${p.toFixed(1)}%</span>`;
   if (p < 0) return `<span class="delta-down">↓ ${Math.abs(p).toFixed(1)}%</span>`;
