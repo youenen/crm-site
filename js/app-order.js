@@ -491,11 +491,15 @@ async function openRejectOrder(orderId) {
       const reason = document.getElementById('rejectReason').value.trim();
       if (!reason) { toast('请填写退回原因', 'error'); return; }
       
-      const { data: cur } = await db.from('orders').select('remark').eq('id', orderId).maybeSingle();
-      const newRemark = cur?.remark ? `${cur.remark} | [店长退回：${reason}]` : `[店长退回：${reason}]`;
+      const { data: curRow } = await db.from('orders').select('remark, status').eq('id', orderId).maybeSingle();
+      const newRemark = curRow?.remark ? `${curRow.remark} | [店长退回：${reason}]` : `[店长退回：${reason}]`;
       
-      const { error } = await db.from('orders').update({ status: '已驳回', remark: newRemark }).eq('id', orderId);
+      // 并发保护：只更新状态仍等于我读到的那个的单，防止覆盖别人刚做的变更
+      let q = db.from('orders').update({ status: '已驳回', remark: newRemark }).eq('id', orderId).eq('is_deleted', false);
+      if (curRow?.status) q = q.eq('status', curRow.status);
+      const { data: hit, error } = await q.select('id');
       if (error) { toast('退回失败：' + error.message, 'error'); return; }
+      if (!hit || hit.length === 0) { toast('订单状态已被他人修改，请刷新后重试', 'error'); loadOrders(); return; }
       
       closeFormDrawer();
       toast('订单已退回销售修改', 'success');
@@ -520,8 +524,12 @@ async function submitDraftOrder(orderId) {
   const ok = await appConfirm('确认提交给店长审核吗？提交后将无法直接修改。', { title: '提交审核', okText: '提交' });
   if (!ok) return;
   
-  const { error } = await db.from('orders').update({ status: '待审核' }).eq('id', orderId);
+  // 并发保护：状态必须仍是我读到的那个，否则说明已被人改过
+  let q = db.from('orders').update({ status: '待审核' }).eq('id', orderId).eq('is_deleted', false);
+  if (cur.status) q = q.eq('status', cur.status);
+  const { data: hit, error } = await q.select('id');
   if (error) { toast('提交失败：' + error.message, 'error'); return; }
+  if (!hit || hit.length === 0) { toast('订单状态已变化，请刷新列表后重试', 'error'); loadOrders(); return; }
   toast('已提交审核', 'success');
   loadOrders();
 }
@@ -535,11 +543,15 @@ async function recallOrderToDraft(orderId) {
   if (!ok) return;
   
   const appendNote = '【销售撤回审核，返回草稿重新编辑】';
-  const { data: currData } = await db.from('orders').select('remark').eq('id', oid).maybeSingle();
+  const { data: currData } = await db.from('orders').select('remark, status').eq('id', oid).maybeSingle();
   const newRemark = currData?.remark ? `${currData.remark}\n${appendNote}` : appendNote;
   
-  const { error } = await db.from('orders').update({ status: 'draft', remark: newRemark }).eq('id', oid);
+  // 并发保护：只有状态仍是「待审核」时才撤回
+  let q = db.from('orders').update({ status: 'draft', remark: newRemark }).eq('id', oid).eq('is_deleted', false);
+  if (currData?.status) q = q.eq('status', currData.status);
+  const { data: hit, error } = await q.select('id');
   if (error) { toast('撤回失败：' + error.message, 'error'); return; }
+  if (!hit || hit.length === 0) { toast('订单状态已变化（可能已被审核），请刷新后重试', 'error'); loadOrders(); return; }
   
   toast('已撤回，订单回到草稿状态', 'success');
   invalidateOrderCache();
@@ -630,8 +642,19 @@ async function _doUpdateOrderStatus(orderId, newStatus, cancelReason = '') {
  */
 async function _commitOrderStatus(orderId, cur, newStatus, extraPatch = {}) {
   const fromStatus = normStatus(cur.status);
+  const fromRaw = cur.status;   // 库里读到的原始状态，用来做并发锁
   let patch = { status: newStatus, ...extraPatch };
-  let res = await db.from('orders').update(patch).eq('id', orderId).select('customer_id, order_no');
+
+  // 乐观锁：只更新「状态仍是我读到的那个」且「没被软删」的行。
+  // 不加这个条件，两个人同时操作时后一个会覆盖前一个 ——
+  // 已取消的单能被改成已完成，业绩和提成都会按错的状态算。
+  const doUpdate = (p) => {
+    let q = db.from('orders').update(p).eq('id', orderId).eq('is_deleted', false);
+    if (fromRaw) q = q.eq('status', fromRaw);
+    return q.select('customer_id, order_no');
+  };
+
+  let res = await doUpdate(patch);
   let error = res.error;
 
   // 旧库兼容：新字段尚未创建（或 PostgREST 缓存未刷新）时，退回把意见写进 remark 的老做法，避免审核彻底失败
@@ -641,12 +664,17 @@ async function _commitOrderStatus(orderId, cur, newStatus, extraPatch = {}) {
       console.warn('特价审批字段不可用，已回退写入 remark；请执行 db/orders_special_audit_20261209.sql');
       const legacy = ` |【店长特价审批意见：${extraPatch.special_approve_remark}】`;
       patch = { status: newStatus, remark: cur.remark ? cur.remark + legacy : legacy };
-      res = await db.from('orders').update(patch).eq('id', orderId).select('customer_id, order_no');
+      res = await doUpdate(patch);
       error = res.error;
     }
   }
 
   if (error) { toast('更新失败: ' + error.message, 'error'); return false; }
+  if (!res.data || res.data.length === 0) {
+    toast('订单状态已被他人修改或订单已删除，请刷新后重试', 'error');
+    await loadOrders();
+    return false;
+  }
 
   const orderNo = (res.data && res.data[0] && res.data[0].order_no) || cur.order_no || '';
   cur.status = newStatus;
@@ -696,10 +724,19 @@ async function openAddOrder(preselectCustId = null, orderId = null, isPreFilled 
       'points_deduct_max_percent_gold', 'audit_discount_piece', 'audit_discount_weight', 'order_max_round_amount'
     ]);
     (sysCfgs || []).forEach(r => {
-      if (r.key === 'points_deduct_rate') _pointsDeductRate = Number(r.value) || _pointsDeductRate;
-      if (r.key === 'points_deduct_max_percent_piece') _pointsDeductMaxPercentPiece = Number(r.value);
-      if (r.key === 'points_deduct_max_percent_weight') _pointsDeductMaxPercentWeight = Number(r.value);
-      if (r.key === 'points_deduct_max_percent_gold') _pointsDeductMaxPercentGold = Number(r.value);
+      // 数值配置一律过范围校验：空串/脏值会让 Number() 得到 0 或 NaN，
+      // NaN 参与任何比较都是 false，会让积分抵扣上限整体失效（可以无限抵扣）。
+      const pct = (raw, def) => {
+        const v = Number(raw);
+        return (Number.isFinite(v) && v >= 0 && v <= 100) ? v : def;
+      };
+      if (r.key === 'points_deduct_rate') {
+        const v = Number(r.value);
+        if (Number.isFinite(v) && v > 0) _pointsDeductRate = v;
+      }
+      if (r.key === 'points_deduct_max_percent_piece') _pointsDeductMaxPercentPiece = pct(r.value, 50);
+      if (r.key === 'points_deduct_max_percent_weight') _pointsDeductMaxPercentWeight = pct(r.value, 30);
+      if (r.key === 'points_deduct_max_percent_gold') _pointsDeductMaxPercentGold = pct(r.value, 10);
       if (r.key === 'audit_discount_piece') { const v = Number(r.value); if (Number.isFinite(v) && v > 0 && v < 10) _auditDiscountPiece = v; }
       if (r.key === 'audit_discount_weight') { const v = Number(r.value); if (Number.isFinite(v) && v > 0) _auditDiscountWeight = v; }
       if (r.key === 'order_max_round_amount') _maxRoundAmount = parseFloat(r.value ?? '50') || 50;
@@ -1123,12 +1160,17 @@ function calcOrderTotal() {
     originalAmount += rowTotal;
     const mode = r.querySelector('.oi-mode')?.value || 'piece';
     const name = (r.querySelector('.oi-name')?.value || '').trim();
-    let rate = _pointsDeductMaxPercentPiece;
+    let rate = Number(_pointsDeductMaxPercentPiece);
     if (mode === 'weight') {
-      rate = (name.includes('金条') || name.includes('金豆')) ? _pointsDeductMaxPercentGold : _pointsDeductMaxPercentWeight;
+      rate = Number((name.includes('金条') || name.includes('金豆')) ? _pointsDeductMaxPercentGold : _pointsDeductMaxPercentWeight);
     }
+    // 任何脏值都按 0 处理：宁可这一行不许抵扣，也不能让上限失效
+    if (!Number.isFinite(rate) || rate < 0) rate = 0;
+    if (rate > 100) rate = 100;
     maxAllowedDiscount += rowTotal * (rate / 100);
   });
+
+  if (!Number.isFinite(maxAllowedDiscount) || maxAllowedDiscount < 0) maxAllowedDiscount = 0;
 
   const tradeAmount = getTradeInTotal();
   const _tSplit = window._currentTradeInSplit || {};

@@ -600,36 +600,58 @@ async function openPointsSettings(){
 
 async function savePointsSettings(){
   if(!isSuperAdmin()){ toast('无权限操作', 'error'); return; }
-  const vPiece = document.getElementById('ratePiece').value;
-  const vWeight = document.getElementById('rateWeight').value;
-  const vDeduct = document.getElementById('pointsDeductRate').value;
-  const vMaxPiece = document.getElementById('maxPercentPiece').value;
-  const vMaxWeight = document.getElementById('maxPercentWeight').value;
-  const vMaxGold = document.getElementById('maxPercentGold').value;
-  const vRef = document.getElementById('referralBonus').value;
-  const vExpire = document.getElementById('expireDays').value;
-  const vNotice = document.getElementById('noticeDays').value;
-  
+
+  // 九个数值全部过范围校验再落库。
+  // 以前直接 upsert 原始字符串，填个空或填个字母就会存成 "" / "abc"，
+  // 前端 Number() 得到 0 或 NaN，积分抵扣上限随之失效（可以无限抵扣）。
+  const readNum = (id, label, min, max) => {
+    const el = document.getElementById(id);
+    const raw = (el ? el.value : '').trim();
+    const v = Number(raw);
+    if (raw === '' || !Number.isFinite(v)) return { err: `${label}必须填写数字` };
+    if (v < min || v > max) return { err: `${label}必须在 ${min} ~ ${max} 之间` };
+    return { v };
+  };
+
+  const fields = [
+    ['ratePiece',          '计件积分比例',           0,     1000],
+    ['rateWeight',         '计价积分比例',           0,     1000],
+    ['pointsDeductRate',   '积分抵扣比例',           1,    100000],
+    ['maxPercentPiece',    '计件类最高抵扣比例',     0,      100],
+    ['maxPercentWeight',   '计价类最高抵扣比例',     0,      100],
+    ['maxPercentGold',     '金条最高抵扣比例',       0,      100],
+    ['referralBonus',      '转介绍奖励积分',         0,  1000000],
+    ['expireDays',         '积分有效天数',           1,     3650],
+    ['noticeDays',         '过期前提醒天数',         0,      365]
+  ];
+
+  const val = {};
+  for (const [id, label, min, max] of fields) {
+    const r = readNum(id, label, min, max);
+    if (r.err) { toast(r.err, 'error'); return; }
+    val[id] = r.v;
+  }
+
   const { error } = await db.from('system_settings').upsert([
-    { key:'points_rate_piece', value:vPiece, description:'计件积分比例' }, 
-    { key:'points_rate_weight', value:vWeight, description:'计价积分比例' },
-    { key:'points_deduct_rate', value:vDeduct, description:'积分抵扣比例' },
+    { key:'points_rate_piece', value:String(val.ratePiece), description:'计件积分比例' },
+    { key:'points_rate_weight', value:String(val.rateWeight), description:'计价积分比例' },
+    { key:'points_deduct_rate', value:String(val.pointsDeductRate), description:'积分抵扣比例' },
     // 👇 替换为这三个独立配置
-    { key:'points_deduct_max_percent_piece', value:vMaxPiece, description:'计件类最多抵扣百分比' },
-    { key:'points_deduct_max_percent_weight', value:vMaxWeight, description:'计价类最多抵扣百分比' },
-    { key:'points_deduct_max_percent_gold', value:vMaxGold, description:'金条最多抵扣百分比' },
-    { key:'referral_bonus_points', value:vRef, description:'转介绍奖励' },
-    { key:'points_expire_days', value:vExpire, description:'积分有效天数' },
-    { key:'points_expire_notice_days', value:vNotice, description:'过期前提醒天数' }
+    { key:'points_deduct_max_percent_piece', value:String(val.maxPercentPiece), description:'计件类最多抵扣百分比' },
+    { key:'points_deduct_max_percent_weight', value:String(val.maxPercentWeight), description:'计价类最多抵扣百分比' },
+    { key:'points_deduct_max_percent_gold', value:String(val.maxPercentGold), description:'金条最多抵扣百分比' },
+    { key:'referral_bonus_points', value:String(val.referralBonus), description:'转介绍奖励' },
+    { key:'points_expire_days', value:String(val.expireDays), description:'积分有效天数' },
+    { key:'points_expire_notice_days', value:String(val.noticeDays), description:'过期前提醒天数' }
   ]);
   
   if(error){ toast('保存失败：'+error.message, 'error'); }
   else { 
-    // 更新内存
-    _pointsDeductRate = Number(vDeduct); 
-    _pointsDeductMaxPercentPiece = Number(vMaxPiece);
-    _pointsDeductMaxPercentWeight = Number(vMaxWeight);
-    _pointsDeductMaxPercentGold = Number(vMaxGold);
+    // 更新内存（此时一定是合法数值）
+    _pointsDeductRate = val.pointsDeductRate;
+    _pointsDeductMaxPercentPiece = val.maxPercentPiece;
+    _pointsDeductMaxPercentWeight = val.maxPercentWeight;
+    _pointsDeductMaxPercentGold = val.maxPercentGold;
     toast('积分规则已保存', 'success'); openSystemSettings(); 
   }
 }
@@ -640,12 +662,13 @@ async function openPoolSettings(){
   openFormDrawer({
     title:'🌊 公海池规则设置', submitText:'保存规则', accent:'#0082ef',
     onConfirm: async () => {
-      const days = document.getElementById('poolDays').value;
-      const maxClaim = document.getElementById('poolMax').value;
-      if(days <= 0) { toast('掉落天数必须大于0', 'error'); return; }
+      const days = parseInt(document.getElementById('poolDays').value, 10);
+      const maxClaim = parseInt(document.getElementById('poolMax').value, 10);
+      if(!Number.isFinite(days) || days <= 0 || days > 3650) { toast('掉落天数必须是 1 ~ 3650 之间的整数', 'error'); return; }
+      if(!Number.isFinite(maxClaim) || maxClaim <= 0 || maxClaim > 999) { toast('每日最多领取数量必须是 1 ~ 999 之间的整数', 'error'); return; }
       const { error } = await db.from('system_settings').upsert([
-        { key:'pool_drop_days', value: days, description:'多少天未跟进掉落公海' },
-        { key:'pool_max_claim', value: maxClaim, description:'每人每天最多领取数量' }
+        { key:'pool_drop_days', value: String(days), description:'多少天未跟进掉落公海' },
+        { key:'pool_max_claim', value: String(maxClaim), description:'每人每天最多领取数量' }
       ]);
       if(error) { toast('保存失败：' + error.message, 'error'); return; }
       closeFormDrawer(); toast('规则已保存', 'success'); loadPool();
