@@ -468,10 +468,10 @@ function renderOrderActions(r) {
 
 // ================== 状态流转操作 ==================
 
-async function openRejectOrder(orderId) {
+async function openRejectOrder(orderId, thenEdit) {
   if (!isAdmin()) return;
   openFormDrawer({
-    title: '↩️ 退回修改', submitText: '确认退回', accent: '#d93025',
+    title: thenEdit ? '✏️ 退回后修改' : '↩️ 退回修改', submitText: '确认退回', accent: '#d93025',
     onConfirm: async () => {
       const reason = document.getElementById('rejectReason').value.trim();
       if (!reason) { toast('请填写退回原因', 'error'); return; }
@@ -489,9 +489,22 @@ async function openRejectOrder(orderId) {
       closeFormDrawer();
       toast('订单已退回销售修改', 'success');
       loadOrders();
+      // 店长/超管在详情页点「修改」时，退回完直接把编辑抽屉拉起来，省得再去列表找一遍
+      if (thenEdit) setTimeout(() => openAddOrder(null, orderId), 300);
     },
-    body: `<div style="background:var(--danger-bg);color:var(--danger);padding:12px;border-radius:8px;margin-bottom:16px;font-size:13px;line-height:1.5;">⚠️ 退回后，销售将在列表看到“修改”和“提交审核”按钮。</div><div class="fg"><label>退回原因 *</label><textarea id="rejectReason" rows="3" placeholder="例如：折扣算错、旧料没加..."></textarea></div>`
+    body: `<div style="background:var(--danger-bg);color:var(--danger);padding:12px;border-radius:8px;margin-bottom:16px;font-size:13px;line-height:1.5;">⚠️ 退回后，销售将在列表看到“修改”和“提交审核”按钮。${thenEdit ? '<br>填写原因并确认后，会直接打开订单编辑页。' : ''}</div><div class="fg"><label>退回原因 *</label><textarea id="rejectReason" rows="3" placeholder="例如：折扣算错、旧料没加..."></textarea></div>`
   });
+}
+
+/**
+ * 店长/超管在订单详情页点「修改」：待审核的订单不能直接改（提交后金额就被锁定了），
+ * 必须先退回成「已驳回」才能编辑，所以这里串成一步：确认 → 填退回原因 → 自动打开编辑。
+ */
+async function editPendingOrder(orderId) {
+  if (!isAdmin()) { toast('无权限操作', 'error'); return; }
+  const ok = await appConfirm('待审核的订单不能直接修改，需要先退回。\n确认退回并立即进入编辑吗？', { title: '退回后修改', okText: '退回并编辑' });
+  if (!ok) return;
+  await openRejectOrder(orderId, true);
 }
 
 async function submitDraftOrder(orderId) {
@@ -1633,6 +1646,20 @@ async function openOrderDetail(orderId) {
     </div>
   ` : '';
 
+  // 店长/超管：待审核订单在详情页直接给一套审核动作，不用退回列表右键再找
+  const _canAuditHere = cur === '待审核' && (typeof isAdmin === 'function' && isAdmin());
+  const auditBarHtml = _canAuditHere ? `
+    <div style="margin-top:20px;padding:12px 14px;background:#f8fafc;border:1px solid #e2e8f0;border-radius:8px;">
+      <div style="font-size:12px;color:var(--text-7);margin-bottom:10px;">⏳ 该订单尚未审核 · 店长 / 超管可直接处理</div>
+      <div style="display:flex;gap:8px;flex-wrap:wrap;">
+        <button class="btn-primary" style="background:var(--success);padding:8px 14px;border-radius:6px;" onclick="closeModal();updateOrderStatus('${order.id}','已完成')">✅ 审核通过</button>
+        <button class="btn-secondary" style="padding:8px 14px;border-color:var(--warn);color:var(--warn);" onclick="closeModal();openRejectOrder('${order.id}')">↩️ 退回</button>
+        <button class="btn-secondary" style="padding:8px 14px;" onclick="closeModal();editPendingOrder('${order.id}')">✏️ 修改</button>
+        <button class="btn-secondary" style="padding:8px 14px;" onclick="closeModal();openTransferOrderStaff('${order.id}')">🔄 转移</button>
+        <button class="btn-secondary" style="padding:8px 14px;border-color:var(--danger);color:var(--danger);" onclick="closeModal();updateOrderStatus('${order.id}','已取消')">🚫 取消订单</button>
+      </div>
+    </div>` : '';
+
   openModal('订单明细 · ' + (order.order_no || ''), `
     <div style="margin-bottom:16px;">
       ${specialWarningHtml}
@@ -1657,6 +1684,7 @@ async function openOrderDetail(orderId) {
     </div>
     
     <!-- 新增操作区 -->
+    ${auditBarHtml}
     <div style="margin-top:20px; display:flex; justify-content:flex-end; gap:10px;">
       ${cur === '已完成' ? `
         <button class="btn-primary" style="background:var(--danger); padding:8px 16px; border-radius:6px;" 
