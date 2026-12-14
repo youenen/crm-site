@@ -1093,6 +1093,15 @@ function renderProductPicker(btn) {
       </div>
     </div>`;
   panel.style.display = 'block';
+  // 往下展开会超出可视区域时改为向上弹，避免在详情抽屉底部被裁掉
+  const _pr = panel.getBoundingClientRect();
+  if (_pr.bottom > window.innerHeight - 8) {
+    panel.style.top = 'auto'; panel.style.bottom = '100%';
+    panel.style.marginTop = '0'; panel.style.marginBottom = '4px';
+  } else {
+    panel.style.top = '100%'; panel.style.bottom = 'auto';
+    panel.style.marginTop = '4px'; panel.style.marginBottom = '0';
+  }
 }
 
 window.showSubCat = function(catEl, catName) {
@@ -2027,7 +2036,14 @@ async function openEditOrderItems(orderId) {
   const html = items.map((it, index) => `
     <div style="background:#fafafa; padding:12px; border-radius:8px; margin-bottom:12px; border:1px solid var(--line-3);">
       <div style="font-weight:600; font-size:13px; margin-bottom:8px; color:var(--brand);">商品 ${index + 1}</div>
-      <div class="fg" style="margin-bottom:8px;"><label>商品名称</label><input type="text" class="edit-oi-name" data-id="${it.id}" value="${esc(it.product_name)}" style="padding:8px; border:1px solid var(--line-2); border-radius:6px; width:100%;"></div>
+      <div class="fg oi-name-wrap" style="margin-bottom:8px; position:relative;">
+        <label>商品名称</label>
+        <div style="display:flex;">
+          <input type="text" class="edit-oi-name oi-name" data-id="${it.id}" value="${esc(it.product_name)}" placeholder="可直接输入，或点右侧▼从商品字典选" style="padding:8px; border:1px solid var(--line-2); border-radius:6px 0 0 6px; border-right:none; width:100%;" ondblclick="renderProductPicker(this)">
+          <button type="button" onclick="renderProductPicker(this)" style="padding:0 12px; background:var(--bg-2); border:1px solid var(--line-2); border-radius:0 6px 6px 0; cursor:pointer; color:var(--text-2); font-size:12px; white-space:nowrap;">▼ 选</button>
+        </div>
+        <div class="product-picker-panel" style="display:none; position:absolute; z-index:9999; top:100%; left:0; background:var(--white); border:1px solid var(--line-2); border-radius:8px; box-shadow:0 4px 12px rgba(0,0,0,0.15); width:max(240px,100%); padding:10px; margin-top:4px;"></div>
+      </div>
       <div class="fg" style="margin-bottom:8px;"><label>商品牌仔/模号</label><input type="text" class="edit-oi-model" data-id="${it.id}" value="${esc(it.product_moldno || '')}" style="padding:8px; border:1px solid var(--line-2); border-radius:6px; width:100%;"></div>
       <div style="font-size:12px; color:var(--text-6); display:flex; gap:12px; background:var(--white); padding:6px 10px; border-radius:4px; border:1px dashed var(--line-3);">
         <span>数量: <b>${it.quantity}</b></span><span>单价: <b>¥${it.unit_price}</b></span><span>小计: <b style="color:var(--danger);">¥${it.subtotal}</b></span>${it.pricing_mode === 'weight' ? `<span>克重: <b>${it.weight_gram}g</b></span>` : ''}
@@ -2056,7 +2072,7 @@ async function openEditOrderItems(orderId) {
       else toast('商品信息修改成功', 'success');
       loadOrders();
     },
-    body: `<div style="background:var(--warn-bg); color:var(--warn); padding:10px 12px; border-radius:8px; margin-bottom:16px; font-size:12px; line-height:1.5;">💡 为保证财务准确，此处<b>仅允许修改商品名称和模号</b>。如需修改金额、数量或抵扣，请先取消该订单后重新开单。</div><div style="max-height:50vh; overflow-y:auto;">${html}</div>`
+    body: `<div style="background:var(--warn-bg); color:var(--warn); padding:10px 12px; border-radius:8px; margin-bottom:16px; font-size:12px; line-height:1.5;">💡 为保证财务准确，此处<b>仅允许修改商品名称和模号</b>。如需修改金额、数量或抵扣，请先取消该订单后重新开单。</div><div>${html}</div>`
   });
 }
 
