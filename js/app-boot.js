@@ -137,9 +137,13 @@ function renderRecentAccounts(){
     return;
   }
   box.style.display = 'flex';
-  box.innerHTML = list.map(a => {
+  // 登录框上方最多只摆 2 个账号按钮，多了挤成一排反而不好看（本机记录本身仍保留）
+  const shown = list.slice(0, 2);
+  // 正好 2 个时各占一半宽度，左右对齐比居中挤一小撮更整齐
+  const chipStyle = shown.length === 2 ? ' style="flex:1 1 0;min-width:0;"' : '';
+  box.innerHTML = shown.map(a => {
     const nm = a.name || String(a.email).split('@')[0];
-    return `<div class="acc-chip" onclick="pickRecentAccount('${jsAttr(a.email)}')" title="${esc(a.email)}">
+    return `<div class="acc-chip"${chipStyle} onclick="pickRecentAccount('${jsAttr(a.email)}')" title="${esc(a.email)}">
       <div class="acc-avatar">${esc(String(nm).slice(0, 1))}</div>
       <div class="acc-meta"><div class="acc-name">${esc(nm)}</div><div class="acc-mail">${esc(_maskEmail(a.email))}</div></div>
     </div>`;
