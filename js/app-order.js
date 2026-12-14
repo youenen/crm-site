@@ -372,11 +372,52 @@ async function loadOrders() {
 
 /* ================== 批量审核（店长 / 超管） ==================
  * 口径：
- *  - 只处理「待审核」，且沿用当前列表的关键词 / 日期 / 客户筛选，不受分页限制
- *  - 特价单（is_special_audit）必须逐单填审批意见，批量里直接跳过并提示
+ *  - 先弹出勾选窗：默认全选普通单，特价单（is_special_audit）置灰、必须逐单填审批意见
+ *  - 只列「待审核」，沿用当前列表的关键词 / 日期 / 客户筛选，不受分页限制，一次最多 200 单
  *  - 每单都带乐观锁（状态仍是待审核才更新），逐单写审计日志，失败不影响其他单
  */
-async function batchApproveOrders() {
+
+// 拉当前筛选下的待审核单（补客户名），最多 200 单
+async function _fetchPendingOrders() {
+  const kw = (document.getElementById('orderSearch')?.value || '').trim();
+  const safe = kw.replace(/[^\u4e00-\u9fa5a-zA-Z0-9]/g, '');
+  const dateFrom = document.getElementById('orderDateFrom')?.value || '';
+  const dateTo = document.getElementById('orderDateTo')?.value || '';
+
+  let q = db.from('orders')
+    .select('id, order_no, customer_id, is_special_audit, total_amount, order_date, created_at')
+    .eq('is_deleted', false)
+    .in('status', _CN2EN['待审核']);
+  if (_orderFilterCustId) q = q.eq('customer_id', _orderFilterCustId);
+  if (dateFrom) q = q.gte('order_date', dateFrom);
+  if (dateTo) q = q.lte('order_date', dateTo);
+
+  if (safe) {
+    const { data: cHit } = await db.from(S.cust)
+      .select('id')
+      .or(`${S.cName}.ilike.%${safe}%,${S.cPhone}.ilike.%${safe}%`)
+      .limit(200);
+    const kwCustIds = (cHit || []).map(r => r.id).filter(v => v != null);
+    const parts = [`order_no.ilike.%${safe}%`];
+    if (kwCustIds.length) parts.push(`customer_id.in.(${kwCustIds.join(',')})`);
+    q = q.or(parts.join(','));
+  }
+
+  const { data, error } = await q.order('created_at', { ascending: true }).limit(200);
+  if (error) throw error;
+  const rows = data || [];
+
+  const custIds = [...new Set(rows.map(r => r.customer_id).filter(id => !!id))];
+  if (custIds.length) {
+    const { data: cs } = await db.from(S.cust).select('id,name').in('id', custIds);
+    const nameMap = new Map((cs || []).map(c => [String(c.id), c.name || '']));
+    rows.forEach(r => { r.customer_name = nameMap.get(String(r.customer_id)) || ''; });
+  }
+  return rows;
+}
+
+// 勾选窗：给店长/超管自由选择要批量通过哪些单
+async function openBatchApprovePick() {
   if (typeof isAdmin !== 'function' || !isAdmin()) { toast('仅店长/超管可批量审核', 'error'); return; }
   const btn = document.getElementById('btnBatchApprove');
   if (btn && btn.dataset.busy === '1') return;
@@ -387,62 +428,121 @@ async function batchApproveOrders() {
     return;
   }
 
-  const kw = (document.getElementById('orderSearch')?.value || '').trim();
-  const safe = kw.replace(/[^\u4e00-\u9fa5a-zA-Z0-9]/g, '');
-  const dateFrom = document.getElementById('orderDateFrom')?.value || '';
-  const dateTo = document.getElementById('orderDateTo')?.value || '';
+  const oldText = btn ? btn.textContent : '';
+  if (btn) { btn.disabled = true; btn.textContent = '⏳ 读取待审核单…'; }
+
+  let rows = [];
+  try {
+    rows = await _fetchPendingOrders();
+  } catch (e) {
+    toast('读取待审核单失败：' + (e?.message || e), 'error');
+    return;
+  } finally {
+    if (btn) { btn.disabled = false; btn.textContent = oldText || '✅ 批量审核'; }
+  }
+
+  if (!rows.length) { toast('当前筛选下没有待审核订单', 'warning'); return; }
+
+  window._batchPickRows = rows;
+  const normal = rows.filter(r => r.is_special_audit !== true);
+  const special = rows.filter(r => r.is_special_audit === true);
+
+  const trs = rows.map(r => {
+    const isSpecial = r.is_special_audit === true;
+    return `<tr style="border-top:1px solid var(--line-2);">
+      <td style="padding:7px 4px;text-align:center;">
+        <input type="checkbox" class="bp-pick" value="${r.id}" ${isSpecial ? 'disabled title="特价单需逐单填审批意见"' : 'checked'}>
+      </td>
+      <td style="padding:7px 6px;font-family:monospace;font-size:12px;">${esc(r.order_no || '-')}</td>
+      <td style="padding:7px 6px;">${esc(r.customer_name || '-')}</td>
+      <td style="padding:7px 6px;text-align:right;">¥${fmt(r.total_amount)}</td>
+      <td style="padding:7px 6px;">${isSpecial
+        ? '<span style="font-size:11px;color:#fff;background:#ff4d4f;padding:1px 5px;border-radius:4px;">特价待批</span>'
+        : '<span style="font-size:11px;color:var(--text-6);">普通单</span>'}</td>
+      <td style="padding:7px 6px;font-size:12px;color:var(--text-6);">${r.order_date ? dateStr(r.order_date) : dateStr(r.created_at)}</td>
+    </tr>`;
+  }).join('');
+
+  const html = `
+    <div style="font-size:13px;color:var(--text-7);line-height:1.8;margin-bottom:10px;">
+      当前筛选下共 <b>${rows.length}</b> 单待审核：普通单 <b style="color:var(--success);">${normal.length}</b> 单，特价单 <b style="color:#ff4d4f;">${special.length}</b> 单（特价单必须逐单填审批意见，这里不可勾选）。
+      ${rows.length >= 200 ? '<br><b>已达 200 单上限，其余请分批处理。</b>' : ''}
+    </div>
+    <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;margin-bottom:8px;">
+      <button class="btn-secondary" style="padding:4px 10px;font-size:12px;" onclick="_bpToggleAll(true)">全选</button>
+      <button class="btn-secondary" style="padding:4px 10px;font-size:12px;" onclick="_bpToggleAll(false)">全不选</button>
+      <span style="font-size:13px;color:var(--text-8);">已选 <b id="bpCount">${normal.length}</b> 单</span>
+    </div>
+    <div style="max-height:46vh;overflow:auto;border:1px solid var(--line-2);border-radius:6px;">
+      <table style="width:100%;border-collapse:collapse;font-size:13px;">
+        <thead>
+          <tr style="background:#f7f8fa;position:sticky;top:0;">
+            <th style="width:36px;padding:8px 4px;"></th>
+            <th style="text-align:left;padding:8px 6px;">单号</th>
+            <th style="text-align:left;padding:8px 6px;">客户</th>
+            <th style="text-align:right;padding:8px 6px;">金额</th>
+            <th style="text-align:left;padding:8px 6px;">类型</th>
+            <th style="text-align:left;padding:8px 6px;">日期</th>
+          </tr>
+        </thead>
+        <tbody>${trs}</tbody>
+      </table>
+    </div>
+    <div style="display:flex;justify-content:flex-end;gap:8px;margin-top:14px;">
+      <button class="btn-secondary" onclick="closeModal()">取消</button>
+      <button class="btn-primary" onclick="_bpConfirm()">通过已选</button>
+    </div>`;
+
+  openModal('批量审核 · 选择订单', html);
+  document.querySelectorAll('#modalBody .bp-pick').forEach(cb => cb.addEventListener('change', _bpSyncCount));
+  _bpSyncCount();
+}
+
+// 全选 / 全不选（只动可勾的普通单）
+function _bpToggleAll(on) {
+  document.querySelectorAll('#modalBody .bp-pick:not(:disabled)').forEach(cb => { cb.checked = !!on; });
+  _bpSyncCount();
+}
+
+// 同步「已选 N 单」
+function _bpSyncCount() {
+  const ids = [...document.querySelectorAll('#modalBody .bp-pick:checked')].map(cb => cb.value);
+  const el = document.getElementById('bpCount');
+  if (el) el.textContent = ids.length;
+  return ids;
+}
+
+async function _bpConfirm() {
+  const ids = _bpSyncCount();
+  if (!ids.length) { toast('先勾选要通过的订单', 'warning'); return; }
+  const idSet = new Set(ids.map(String));
+  const rows = (window._batchPickRows || []).filter(r => idSet.has(String(r.id)));
+  const sum = rows.reduce((s, r) => s + (Number(r.total_amount) || 0), 0);
+  const ok = await appConfirm(
+    `确认把这 ${rows.length} 单一起审核通过吗？\n合计金额 ¥${fmt(sum)}`,
+    { title: '批量审核', okText: `通过 ${rows.length} 单` }
+  );
+  if (!ok) return;
+  closeModal();
+  await _approveOrdersByIds(rows);
+}
+
+// 逐单乐观锁更新 + 审计日志 + 关提醒
+async function _approveOrdersByIds(rows) {
+  if (!rows.length) return;
+  const btn = document.getElementById('btnBatchApprove');
+  if (btn && btn.dataset.busy === '1') return;
+  const oldText = btn ? btn.textContent : '';
+  if (btn) { btn.dataset.busy = '1'; btn.disabled = true; }
+
+  const fromStatusArr = _CN2EN['待审核'];
+  const fails = [];
+  const custIds = new Set();
+  let done = 0;
 
   try {
-    let q = db.from('orders')
-      .select('id, order_no, customer_id, is_special_audit, total_amount')
-      .eq('is_deleted', false)
-      .in('status', _CN2EN['待审核']);
-    if (_orderFilterCustId) q = q.eq('customer_id', _orderFilterCustId);
-    if (dateFrom) q = q.gte('order_date', dateFrom);
-    if (dateTo) q = q.lte('order_date', dateTo);
-
-    if (safe) {
-      const { data: cHit } = await db.from(S.cust)
-        .select('id')
-        .or(`${S.cName}.ilike.%${safe}%,${S.cPhone}.ilike.%${safe}%`)
-        .limit(200);
-      const kwCustIds = (cHit || []).map(r => r.id).filter(v => v != null);
-      const parts = [`order_no.ilike.%${safe}%`];
-      if (kwCustIds.length) parts.push(`customer_id.in.(${kwCustIds.join(',')})`);
-      q = q.or(parts.join(','));
-    }
-
-    const { data, error } = await q.order('created_at', { ascending: true }).limit(200);
-    if (error) throw error;
-
-    const rows = data || [];
-    if (!rows.length) { toast('当前筛选下没有待审核订单', 'warning'); return; }
-
-    const special = rows.filter(r => r.is_special_audit);
-    const normal = rows.filter(r => !r.is_special_audit);
-    if (!normal.length) {
-      toast(`这 ${rows.length} 单全是特价单，必须逐单填写审批意见`, 'warning');
-      return;
-    }
-
-    const truncated = rows.length >= 200 ? '\n（一次最多 200 单，多于 200 请分批）' : '';
-    const ok = await appConfirm(
-      `当前筛选下共 ${rows.length} 单待审核：\n· 普通单 ${normal.length} 单 → 批量审核通过\n· 特价单 ${special.length} 单 → 跳过，需逐单填审批意见\n\n确认把这 ${normal.length} 单一起通过吗？${truncated}`,
-      { title: '批量审核', okText: `通过 ${normal.length} 单` }
-    );
-    if (!ok) return;
-
-    btn.dataset.busy = '1';
-    const oldText = btn.textContent;
-    btn.disabled = true;
-
-    const fromStatusArr = _CN2EN['待审核'];
-    const fails = [];
-    const custIds = new Set();
-    let done = 0;
-
-    for (const r of normal) {
-      btn.textContent = `审核中 ${done + 1}/${normal.length}`;
+    for (const r of rows) {
+      if (btn) btn.textContent = `审核中 ${done + 1}/${rows.length}`;
       const { data: upd, error: upErr } = await db.from('orders')
         .update({ status: '已完成' })
         .eq('id', r.id)
@@ -458,25 +558,25 @@ async function batchApproveOrders() {
         .then(() => logAudit('ORDER_STATUS', r.id, r.order_no || '', { from: '待审核', to: '已完成', batch: true }))
         .catch(e => console.warn('批量审核写审计日志失败', r.order_no, e));
     }
-
-    btn.disabled = false;
-    btn.textContent = oldText;
-    btn.dataset.busy = '0';
-
-    invalidateOrderCache();
-    // 与单条审核口径一致：这些客户若有超时未跟进提醒，一并关掉
-    for (const cid of custIds) {
-      try { await autoCloseWarnings(cid); } catch (e) { console.warn('批量审核后关闭提醒失败', cid, e); }
-    }
-    await loadOrders();
-
-    if (fails.length) toast(`批量审核完成：成功 ${done} 单，失败 ${fails.length} 单 —— ${fails[0]}`, 'warning');
-    else toast(`✅ 已批量审核通过 ${done} 单${special.length ? `；另有 ${special.length} 单特价单待单独审批` : ''}`, 'success');
   } catch (e) {
-    if (btn) { btn.disabled = false; btn.textContent = '✅ 批量审核'; btn.dataset.busy = '0'; }
-    toast('批量审核失败：' + (e?.message || e), 'error');
+    toast('批量审核中断：' + (e?.message || e), 'error');
+  } finally {
+    if (btn) { btn.disabled = false; btn.textContent = oldText || '✅ 批量审核'; btn.dataset.busy = '0'; }
   }
+
+  invalidateOrderCache();
+  // 与单条审核口径一致：这些客户若有超时未跟进提醒，一并关掉
+  for (const cid of custIds) {
+    try { await autoCloseWarnings(cid); } catch (e) { console.warn('批量审核后关闭提醒失败', cid, e); }
+  }
+  await loadOrders();
+
+  if (fails.length) toast(`批量审核完成：成功 ${done} 单，失败 ${fails.length} 单 —— ${fails[0]}`, 'warning');
+  else toast(`✅ 已批量审核通过 ${done} 单`, 'success');
 }
+
+// 兼容旧缓存页面里的 batchApproveOrders 调用
+async function batchApproveOrders() { return openBatchApprovePick(); }
 
 function renderOrders() {
   const tb = document.getElementById('orderTbody');
