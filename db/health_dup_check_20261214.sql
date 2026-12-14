@@ -188,11 +188,9 @@ order by 条数 desc
 limit 100;
 
 
--- ⑲ 两张客户标签表各有多少行（代码里前端写 customer_tags、app_api 读 customer_tags_rel，
---    如果 rel 是空的或行数差很多，说明有一张是历史残留，接口里返回的标签会一直是空）
-select 'customer_tags' as 表, count(*) as 行数 from public.customer_tags
-union all
-select 'customer_tags_rel', count(*) from public.customer_tags_rel;
+-- ⑲ 客户标签关系表有多少行（已确认 customer_tags_rel 这张表在库里不存在，
+--    app_api 里读它的导出逻辑因此一直返回空标签列，已在 app_api_full.ts 修正为 customer_tags）
+select count(*) as customer_tags_行数 from public.customer_tags;
 
 
 -- ⑳ customer_tags 内部重复的「客户-标签」对

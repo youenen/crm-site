@@ -1211,13 +1211,17 @@ serve(async (req) => {
         const custIds = custList.map(c => c.id);
         const tagMap: Record<string, string[]> = {};
         if (custIds.length > 0) {
-          const { data: custTagRel } = await supabaseAdmin
-            .from('customer_tags_rel').select('customer_id,tag_id').in('customer_id', custIds);
-          const tagIds = [...new Set((custTagRel || []).map(r => r.tag_id).filter(Boolean))];
+          // 原来读的是 customer_tags_rel —— 这张表在库里根本不存在（42P01），
+          // 报错没被检查，于是导出的标签列一直是空的。真正的关系表是 customer_tags。
+          const { data: custTagRel, error: tagRelErr } = await supabaseAdmin
+            .from('customer_tags').select('customer_id,tag_id').in('customer_id', custIds);
+          if (tagRelErr) console.warn('[BI客户导出] 读取客户标签失败', tagRelErr.code, tagRelErr.message);
+          const tagIds = [...new Set((custTagRel || []).map((r: any) => r.tag_id).filter(Boolean))];
           const tagNameMap: Record<string, string> = {};
           if (tagIds.length > 0) {
-            const { data: tagRows } = await supabaseAdmin.from('tags').select('id,name').in('id', tagIds);
-            tagRows?.forEach(t => { tagNameMap[t.id] = t.name; });
+            const { data: tagRows, error: tagErr } = await supabaseAdmin.from('tags').select('id,name').in('id', tagIds);
+            if (tagErr) console.warn('[BI客户导出] 读取标签名失败', tagErr.code, tagErr.message);
+            tagRows?.forEach((t: any) => { tagNameMap[t.id] = t.name; });
           }
           custTagRel?.forEach((rt: any) => {
             const cid = String(rt.customer_id);
