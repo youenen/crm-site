@@ -336,13 +336,124 @@ async function loadOrders() {
   }
 }
 
+/* ================== 批量审核（店长 / 超管） ==================
+ * 口径：
+ *  - 只处理「待审核」，且沿用当前列表的关键词 / 日期 / 客户筛选，不受分页限制
+ *  - 特价单（is_special_audit）必须逐单填审批意见，批量里直接跳过并提示
+ *  - 每单都带乐观锁（状态仍是待审核才更新），逐单写审计日志，失败不影响其他单
+ */
+async function batchApproveOrders() {
+  if (typeof isAdmin !== 'function' || !isAdmin()) { toast('仅店长/超管可批量审核', 'error'); return; }
+  const btn = document.getElementById('btnBatchApprove');
+  if (btn && btn.dataset.busy === '1') return;
+
+  const rawStatus = (document.getElementById('orderStatusFilter')?.value || '').trim();
+  if (rawStatus && normStatus(rawStatus) !== '待审核') {
+    toast('当前筛选不是「待审核」，先把状态下拉切到待审核再批量通过', 'warning');
+    return;
+  }
+
+  const kw = (document.getElementById('orderSearch')?.value || '').trim();
+  const safe = kw.replace(/[^\u4e00-\u9fa5a-zA-Z0-9]/g, '');
+  const dateFrom = document.getElementById('orderDateFrom')?.value || '';
+  const dateTo = document.getElementById('orderDateTo')?.value || '';
+
+  try {
+    let q = db.from('orders')
+      .select('id, order_no, customer_id, is_special_audit, total_amount')
+      .eq('is_deleted', false)
+      .in('status', _CN2EN['待审核']);
+    if (_orderFilterCustId) q = q.eq('customer_id', _orderFilterCustId);
+    if (dateFrom) q = q.gte('order_date', dateFrom);
+    if (dateTo) q = q.lte('order_date', dateTo);
+
+    if (safe) {
+      const { data: cHit } = await db.from(S.cust)
+        .select('id')
+        .or(`${S.cName}.ilike.%${safe}%,${S.cPhone}.ilike.%${safe}%`)
+        .limit(200);
+      const kwCustIds = (cHit || []).map(r => r.id).filter(v => v != null);
+      const parts = [`order_no.ilike.%${safe}%`];
+      if (kwCustIds.length) parts.push(`customer_id.in.(${kwCustIds.join(',')})`);
+      q = q.or(parts.join(','));
+    }
+
+    const { data, error } = await q.order('created_at', { ascending: true }).limit(200);
+    if (error) throw error;
+
+    const rows = data || [];
+    if (!rows.length) { toast('当前筛选下没有待审核订单', 'warning'); return; }
+
+    const special = rows.filter(r => r.is_special_audit);
+    const normal = rows.filter(r => !r.is_special_audit);
+    if (!normal.length) {
+      toast(`这 ${rows.length} 单全是特价单，必须逐单填写审批意见`, 'warning');
+      return;
+    }
+
+    const truncated = rows.length >= 200 ? '\n（一次最多 200 单，多于 200 请分批）' : '';
+    const ok = await appConfirm(
+      `当前筛选下共 ${rows.length} 单待审核：\n· 普通单 ${normal.length} 单 → 批量审核通过\n· 特价单 ${special.length} 单 → 跳过，需逐单填审批意见\n\n确认把这 ${normal.length} 单一起通过吗？${truncated}`,
+      { title: '批量审核', okText: `通过 ${normal.length} 单` }
+    );
+    if (!ok) return;
+
+    btn.dataset.busy = '1';
+    const oldText = btn.textContent;
+    btn.disabled = true;
+
+    const fromStatusArr = _CN2EN['待审核'];
+    const fails = [];
+    const custIds = new Set();
+    let done = 0;
+
+    for (const r of normal) {
+      btn.textContent = `审核中 ${done + 1}/${normal.length}`;
+      const { data: upd, error: upErr } = await db.from('orders')
+        .update({ status: '已完成' })
+        .eq('id', r.id)
+        .eq('is_deleted', false)
+        .in('status', fromStatusArr)
+        .select('id, customer_id');
+      if (upErr) { fails.push(`${r.order_no}：${upErr.message}`); continue; }
+      if (!upd || !upd.length) { fails.push(`${r.order_no}：状态已被他人改动`); continue; }
+      done++;
+      if (r.customer_id) custIds.add(r.customer_id);
+      // 审计日志失败不阻断主流程（批量时日志量大，异步发）
+      Promise.resolve()
+        .then(() => logAudit('ORDER_STATUS', r.id, r.order_no || '', { from: '待审核', to: '已完成', batch: true }))
+        .catch(e => console.warn('批量审核写审计日志失败', r.order_no, e));
+    }
+
+    btn.disabled = false;
+    btn.textContent = oldText;
+    btn.dataset.busy = '0';
+
+    invalidateOrderCache();
+    // 与单条审核口径一致：这些客户若有超时未跟进提醒，一并关掉
+    for (const cid of custIds) {
+      try { await autoCloseWarnings(cid); } catch (e) { console.warn('批量审核后关闭提醒失败', cid, e); }
+    }
+    await loadOrders();
+
+    if (fails.length) toast(`批量审核完成：成功 ${done} 单，失败 ${fails.length} 单 —— ${fails[0]}`, 'warning');
+    else toast(`✅ 已批量审核通过 ${done} 单${special.length ? `；另有 ${special.length} 单特价单待单独审批` : ''}`, 'success');
+  } catch (e) {
+    if (btn) { btn.disabled = false; btn.textContent = '✅ 批量审核'; btn.dataset.busy = '0'; }
+    toast('批量审核失败：' + (e?.message || e), 'error');
+  }
+}
+
 function renderOrders() {
   const tb = document.getElementById('orderTbody');
   if (!tb) return;
-  
+
   const isSalesRole = (window._currentUser?.role || '') === '销售顾问';
   const thC = document.getElementById('th_consultant');
   if (thC) thC.style.display = isSalesRole ? 'none' : 'table-cell';
+  // 批量审核只给店长/超管，销售看不到这个按钮
+  const bb = document.getElementById('btnBatchApprove');
+  if (bb) bb.style.display = (typeof isAdmin === 'function' && isAdmin()) ? 'inline-block' : 'none';
   
   let pager = document.getElementById('orderPager');
   if (!pager) {
