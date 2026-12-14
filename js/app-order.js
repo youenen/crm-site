@@ -6,7 +6,7 @@
 let _auditDiscountPiece = 6, _auditDiscountWeight = 50;
 let _currentEditingOrderId = null,_currentEditingOrderNo = null;
 let _orderItemIdx = 0;
-let _orderLoadSeq = 0, _orderPage = 1, _orderPageSize = (window.CONFIG?.RULES?.PAGE_SIZE) || 10, _orderTotalCount = 0, _orderFilterSig = '';
+let _orderLoadSeq = 0, _orderPage = 1, _orderPageSize = (window.CONFIG?.RULES?.PAGE_SIZE) || 10, _orderTotalCount = 0, _orderFilterSig = '', _orderClampRetry = false;
 let _orderFilterCustId = null, _orderFilterCustName = '';
 let _orderSubmitting = false;
 let _maxRoundAmount = 50;
@@ -266,23 +266,16 @@ async function loadOrders() {
     // count=exact 必须保留：Supabase 只有看到这个参数才会让 PostgREST 返回 Content-Range 总数，
     // 否则 count 恒为 null，分页总数会退化成「当前页行数」，永远只显示 1 页。
     // 关键词下推后已经不需要把 500 条拉到前端过滤，但计数参数不能一起去掉。
-    let q = db.from('orders').select('id, order_no, order_date, total_amount, status, remark, created_at, staff_user_id, customer_id, original_amount, trade_in_amount, trade_in_weight, trade_in_details, rounding_amount, is_special_audit', { count: 'exact' }).eq('is_deleted', false);
-    
     let statusArr = null; // 用于传给 RPC
-    if (isSalesRole) q = q.eq('staff_user_id', window._currentUser.id);
     if (rawStatus) {
       const cn = normStatus(rawStatus);
       statusArr = _CN2EN[cn] || [cn]; // 准备状态数组
-      q = q.in('status', statusArr);
     }
-    if (_orderFilterCustId) q = q.eq('customer_id', _orderFilterCustId);
-    
-    if (dateFrom) q = q.gte('order_date', dateFrom);
-    if (dateTo) q = q.lte('order_date', dateTo);
 
     // 关键词下推到数据库。
     // 原来是把最近 500 单拉到前端再 filter，单量一多就搜不到老单，还会误报"无结果"。
     // 订单表本身没有姓名/手机号，所以先在 customers 里按关键词找候选 id，再和订单号一起 OR。
+    let orExpr = '';
     if (safe) {
       const { data: cHit } = await db.from(S.cust)
         .select('id')
@@ -291,15 +284,29 @@ async function loadOrders() {
       const kwCustIds = (cHit || []).map(r => r.id).filter(v => v != null);
       const parts = [`order_no.ilike.%${safe}%`];
       if (kwCustIds.length) parts.push(`customer_id.in.(${kwCustIds.join(',')})`);
-      q = q.or(parts.join(','));
+      orExpr = parts.join(',');
     }
+
+    // 数据查询与总数查询共用同一套过滤，避免两处条件写法漂移
+    const COLS = 'id, order_no, order_date, total_amount, status, remark, created_at, staff_user_id, customer_id, original_amount, trade_in_amount, trade_in_weight, trade_in_details, rounding_amount, is_special_audit';
+    const applyFilters = (builder) => {
+      let x = builder.eq('is_deleted', false);
+      if (isSalesRole) x = x.eq('staff_user_id', window._currentUser.id);
+      if (statusArr) x = x.in('status', statusArr);
+      if (_orderFilterCustId) x = x.eq('customer_id', _orderFilterCustId);
+      if (dateFrom) x = x.gte('order_date', dateFrom);
+      if (dateTo) x = x.lte('order_date', dateTo);
+      if (orExpr) x = x.or(orExpr);
+      return x;
+    };
+    const buildListQuery = () => applyFilters(db.from('orders').select(COLS, { count: 'exact' }));
     
-    // 2. 一条查询同时取数据和总数，列表与分页口径不可能再对不上
-    let res = await q.order('created_at', { ascending: false }).range(from, to);
+    // 一条查询同时取数据和总数，列表与分页口径不可能再对不上
+    let res = await buildListQuery().order('created_at', { ascending: false }).range(from, to);
     // 兜底：页码越界（筛选后总量变少、或别人删了单）时 PostgREST 回 416，重取第 1 页而不是报错
     if (res.error && _orderPage > 1 && /range not satisfiable|416|PGRST103/i.test(`${res.error.message || ''} ${res.error.code || ''}`)) {
       _orderPage = 1;
-      res = await q.order('created_at', { ascending: false }).range(0, _orderPageSize - 1);
+      res = await buildListQuery().order('created_at', { ascending: false }).range(0, _orderPageSize - 1);
     }
     const { data, error, count } = res;
     
@@ -307,7 +314,25 @@ async function loadOrders() {
     if (error) throw error;
     
     let rows = data || [];
-    const totalCount = (count != null) ? count : rows.length;
+    let totalCount = (count != null) ? count : rows.length;
+
+    // count 拿不到时（PostgREST 偶尔不回 Content-Range）单独再要一次精确总数，
+    // 否则「共 N 条」会退化成当前页行数，看起来永远只有一页、怎么点都不翻页
+    if (count == null) {
+      try {
+        const cRes = await applyFilters(db.from('orders').select('id', { count: 'exact', head: true }));
+        if (cRes.count != null) totalCount = cRes.count;
+        else if (cRes.error) console.warn('订单总数兜底查询失败', cRes.error.message);
+      } catch (e) { console.warn('订单总数兜底查询异常', e); }
+    }
+
+    // 页码超出实际总页数（筛选/删除后总量变少）：拉回最后一页重取，避免空白页
+    if (!rows.length && totalCount > 0 && _orderPage > 1 && !_orderClampRetry) {
+      _orderClampRetry = true;
+      _orderPage = Math.max(1, Math.ceil(totalCount / _orderPageSize));
+      loadOrders().finally(() => { _orderClampRetry = false; });
+      return;
+    }
 
     const custIds = [...new Set(rows.map(r => r.customer_id).filter(id => !!id))];
     let custMap = {};
