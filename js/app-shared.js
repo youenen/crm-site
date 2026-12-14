@@ -513,6 +513,30 @@ async function lookupPhoneCust(payload, label) {
  * 手机号查客户结果卡上的动作分派
  * @param {'profile'|'order'|'followup'|'tempOrder'|'tempVisit'|'back'} action
  */
+/**
+ * 打开客户画像并滚到「新增跟进记录」表单。
+ * 右键「接待跟进」和手机号查客弹窗的「跟进」共用这一处。
+ * 注意：右键那个入口以前调的是不存在的 openProfileFromCloud，
+ * 报错被菜单的 try/catch 吞掉，所以点了完全没反应。
+ */
+async function openFollowUpPanel(id, row, fromCloud) {
+  if (!id || typeof openProfile !== 'function') { toast('暂时打不开客户画像，请刷新页面重试', 'error'); return; }
+  _raiseProfileLayer();
+  await openProfile(id, !!fromCloud, row || undefined);
+  // 抽屉有滑入动画，等它稳定再滚，否则滚到一半被重排顶回去
+  setTimeout(() => {
+    // 画像没打开（客户被删/无权限）时不要拿上一个客户的表单瞎滚
+    const shown = (typeof _profileCust !== 'undefined' && _profileCust) ? String(_profileCust.id) : '';
+    if (shown !== String(id)) return;
+    const form = document.querySelector('#profileBody .record-form');
+    if (!form) { toast('这个客户当前没有跟进填写的权限', 'warning'); return; }
+    form.scrollIntoView({ behavior: 'smooth', block: 'center' });
+    setTimeout(() => {
+      try { document.getElementById('vContent')?.focus({ preventScroll: true }); } catch (e) { /* 忽略 */ }
+    }, 380);
+  }, 420);
+}
+
 window.phoneCustAction = async function (action) {
   const r = _phoneCustRow || {};
   const id = r.id;
@@ -538,11 +562,7 @@ window.phoneCustAction = async function (action) {
   }
   if (action === 'followup') {
     // 正常跟进表单在画像里，先开画像再滚到跟进区
-    _raiseProfileLayer();
-    if (typeof openProfile === 'function') {
-      await openProfile(id, false, r);
-      setTimeout(() => document.querySelector('.record-form')?.scrollIntoView({ behavior: 'smooth', block: 'center' }), 420);
-    }
+    await openFollowUpPanel(id, r, false);
     return;
   }
   if (action === 'tempOrder') {
@@ -1157,7 +1177,12 @@ function showCustomContextMenu(e, items) {
       try {
         if (typeof item.onClick === 'function') item.onClick();
         else if (typeof item.onClick === 'string') new Function(item.onClick)();
-      } catch (err) { console.error('[右键菜单]', err); }
+      } catch (err) {
+        // 以前只往控制台丢一行，界面上完全没反应，用户只会说"点了没用"。
+        // 现在至少给一句提示，别让错误静默消失。
+        console.error('[右键菜单]', item.label, err);
+        toast('「' + (item.label || '该操作') + '」执行失败：' + ((err && err.message) || '未知错误'), 'error');
+      }
     });
   });
 
@@ -1195,7 +1220,7 @@ function handleRowContextMenu(e, row, type) {
       { label: '360° 画像', icon: '👤', onClick: () => openProfile(custId) },
       { label: '查看订单', icon: '📋', onClick: () => viewOrdersForCust(custId) },
       { label: '新建订单', icon: '🧾', onClick: () => routeOrderByOwnership(custId) },
-      { label: '接待跟进', icon: '📝', onClick: () => { openProfileFromCloud(custId); _scrollToRecordFormWhenReady(); } },
+      { label: '接待跟进', icon: '📝', onClick: () => { openFollowUpPanel(custId); } },
       { divider: true },
       { label: '新建售后工单', icon: '🛠️', onClick: () => openAddTicket(custId) },
       { label: '新建退换货单', icon: '🔁', onClick: () => openCreateAftersaleModal(null, null, custId, name, phone) },

@@ -1277,10 +1277,10 @@ async function saveVisitRecord(cid) {
 
 async function showCustomerQRCode(custId, custName) {
   const domain = window.location.origin + window.location.pathname.replace('index.html', '');
-  // 护照链接现在带签名令牌，只能由有权限的员工现取，30 天后自动失效
+  // 护照链接带签名令牌，只能由有权限的员工现取，7 天后自动失效（缩短暴露窗口）
   let h5Url = '';
   try {
-    const { data: tk, error: tkErr } = await db.rpc('issue_passport_token', { p_id: Number(custId), p_days: 30 });
+    const { data: tk, error: tkErr } = await db.rpc('issue_passport_token', { p_id: Number(custId), p_days: 7 });
     if (tkErr) throw tkErr;
     if (!tk) throw new Error('未取到令牌');
     h5Url = `${domain}h5.html?cid=${encodeURIComponent(custId)}&t=${encodeURIComponent(tk)}`;

@@ -13,3 +13,5 @@ desktop.ini
 .vscode/
 node_modules/
 *.log
+# 第三方 Agent 记忆目录（不属于站点代码）
+.workbuddy/

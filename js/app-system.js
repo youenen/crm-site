@@ -713,7 +713,10 @@ async function openAuditSettings() {
       const vPiece = document.getElementById('auditPiece').value;
       const vWeight = document.getElementById('auditWeight').value;
       const vRound = document.getElementById('auditRoundMax').value;
-      if (isNaN(vPiece) || isNaN(vWeight)) { toast('请输入有效数字', 'error'); return; }
+      // isNaN('') 是 false，空串会蒙混过关；空串先转成 NaN 再校验，保持原有"只要是数字就行"的口径
+      const nPiece = Number(vPiece === '' ? NaN : vPiece);
+      const nWeight = Number(vWeight === '' ? NaN : vWeight);
+      if (!Number.isFinite(nPiece) || !Number.isFinite(nWeight)) { toast('请输入有效数字', 'error'); return; }
       const roundMax = Number(vRound === '' ? 50 : vRound);
       if (!Number.isFinite(roundMax) || roundMax < 0 || roundMax > 100000) {
         toast('抹零/进位上限需为 0 ~ 100000 的数字（0 代表不限制）', 'error'); return;

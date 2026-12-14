@@ -254,8 +254,10 @@ async function loadOrders() {
       tb.innerHTML = '<tr><td colspan="8" style="text-align:center; padding: 40px; color:var(--brand); font-size:14px;"><div class="spinner" style="margin-bottom:8px;"></div>🔍 正在极速检索...</td></tr>';
     }
     
-    // 1. 移除 { count: 'exact' }
-    let q = db.from('orders').select('id, order_no, order_date, total_amount, status, remark, created_at, staff_user_id, customer_id, original_amount, trade_in_amount, trade_in_weight, trade_in_details, rounding_amount, is_special_audit').eq('is_deleted', false);
+    // count=exact 必须保留：Supabase 只有看到这个参数才会让 PostgREST 返回 Content-Range 总数，
+    // 否则 count 恒为 null，分页总数会退化成「当前页行数」，永远只显示 1 页。
+    // 关键词下推后已经不需要把 500 条拉到前端过滤，但计数参数不能一起去掉。
+    let q = db.from('orders').select('id, order_no, order_date, total_amount, status, remark, created_at, staff_user_id, customer_id, original_amount, trade_in_amount, trade_in_weight, trade_in_details, rounding_amount, is_special_audit', { count: 'exact' }).eq('is_deleted', false);
     
     let statusArr = null; // 用于传给 RPC
     if (isSalesRole) q = q.eq('staff_user_id', window._currentUser.id);
@@ -625,7 +627,10 @@ async function _doUpdateOrderStatus(orderId, newStatus, cancelReason = '') {
  */
 async function _commitOrderStatus(orderId, cur, newStatus, extraPatch = {}) {
   const fromStatus = normStatus(cur.status);
-  const fromRaw = cur.status;   // 库里读到的原始状态，用来做并发锁
+  // 并发锁要用「库里实际存的值」：cur.status 已经被 normStatus 转成中文，
+  // 而库里历史数据既有中文也有英文码（draft/pending_review/...），只匹配中文会误报"已被他人修改"。
+  // 用 _CN2EN 把中文展开成中英两种写法一起匹配；实在没有映射才退回原值。
+  const fromRawCandidates = _CN2EN[fromStatus] || [cur.status];
   let patch = { status: newStatus, ...extraPatch };
 
   // 乐观锁：只更新「状态仍是我读到的那个」且「没被软删」的行。
@@ -633,7 +638,7 @@ async function _commitOrderStatus(orderId, cur, newStatus, extraPatch = {}) {
   // 已取消的单能被改成已完成，业绩和提成都会按错的状态算。
   const doUpdate = (p) => {
     let q = db.from('orders').update(p).eq('id', orderId).eq('is_deleted', false);
-    if (fromRaw) q = q.eq('status', fromRaw);
+    if (fromRawCandidates.length) q = q.in('status', fromRawCandidates);
     return q.select('customer_id, order_no');
   };
 
@@ -902,6 +907,7 @@ async function openAddOrder(preselectCustId = null, orderId = null, isPreFilled 
           row.querySelector('.ti-weight').value = t.weight;
           row.querySelector('.ti-discount').value = t.discount;
           row.querySelector('.ti-price').value = t.price;
+          if (Number(t.roundOff) > 0) row.dataset.roundOff = String(Number(t.roundOff));
         });
       }
 
@@ -1572,7 +1578,7 @@ async function openOrderDetail(orderId) {
             <span style="font-weight:normal; font-size:11px; color:var(--text-7); margin-left:6px;">(旧料 ${index + 1})</span>
             <span style="font-size:10px; font-weight:700; margin-left:6px; padding:1px 6px; border-radius:8px; ${t.type === 'recycle' ? 'color:#b45309;background:#fef3c7;' : 'color:#166534;background:#dcfce7;'}">${t.type === 'recycle' ? '回收' : '换货'}</span>
           </div>
-          <div style="font-size:12px; color:var(--text-6); margin-top:4px;">克重 ${t.weight}g × ${t.price}元/克 ${t.discount > 0 ? `<span style="color:var(--danger); margin-left:6px;">(折损 ${t.discount}%)</span>` : ''}</div>
+          <div style="font-size:12px; color:var(--text-6); margin-top:4px;">克重 ${t.weight}g × ${t.price}元/克 ${t.discount > 0 ? `<span style="color:var(--danger); margin-left:6px;">(折损 ${t.discount}%)</span>` : ''}${_tiRoundOffTag(t)}</div>
         </div>
         <div style="font-weight:700; color:#166534; font-size:14px;">- ¥${fmt(t.amount)}</div>
       </div>`).join('') : `<div style="font-size:12px; color:#166534; padding:10px 0;">总抵扣金额：- ¥${fmt(order.trade_in_amount)}</div>`;
@@ -1679,6 +1685,8 @@ function addTradeInRow(onchangeExpr, hideType, fixedType) {
   // 回收单表单隐藏了类型下拉，这里把类型钉死在 data 上，
   // 否则 getTradeInTotal 读不到 select 会按 exchange 记账
   if (fixedType) div.dataset.fixedType = fixedType;
+  // 记下这个表单该用哪个函数重算合计，金额框提交后自己触发，不再依赖内联表达式
+  div.dataset.recalc = oc;
   
   div.innerHTML = `
     ${hideType ? '' : `<select class="ti-type" onchange="${oc}" style="width:60px; padding:6px 2px 6px 6px; border-radius:6px; border:1px solid var(--line-2); font-size:12px; font-weight:600; color:#166534;">
@@ -1693,10 +1701,105 @@ function addTradeInRow(onchangeExpr, hideType, fixedType) {
       <span style="position:absolute; right:6px; font-size:12px; color:var(--text-5); pointer-events:none;">%</span>
     </div>
     <input type="number" class="ti-price" placeholder="克价" oninput="${oc}" style="width:70px; padding:6px; border-radius:6px; border:1px solid var(--line-2); font-size:12px;">
-    <input type="number" class="ti-amount" placeholder="抵扣额" readonly style="width:80px; padding:6px; border-radius:6px; border:1px solid var(--line-2); font-size:12px; background:#f9f9f9; color:var(--danger); font-weight:600;">
+    <input type="number" class="ti-amount" placeholder="抵扣额" title="可改大或改小做凑整" onchange="commitTradeInAmount(this)" style="width:84px; padding:6px; border-radius:6px; border:1px solid var(--line-2); font-size:12px; background:#fff; color:var(--danger); font-weight:600; text-align:right;">
     <button type="button" class="link-btn danger" onclick="this.parentElement.remove(); ${oc}" style="padding:6px; font-size:16px;">×</button>
   `;
   container.appendChild(div);
+}
+
+// 凑整硬限度：单笔一行最多 1 元，整单最多 30 元，超过就拦掉不让记
+const TI_ADJUST_MAX_LINE = 1;
+const TI_ADJUST_MAX_TOTAL = 30;
+
+// 这行实际凑整了多少：正数 = 抹零（比原价少给），负数 = 进位（比原价多给）
+function _tiRoundOffOf(t) {
+  const w = Number(t.weight) || 0, p = Number(t.price) || 0, d = Number(t.discount) || 0;
+  const computed = Math.round(w * p * (1 - d / 100) * 100) / 100;
+  const stored = Number(t.roundOff) || 0;
+  const ro = (t.roundOff !== undefined && t.roundOff !== null && t.roundOff !== '')
+    ? stored
+    : Math.round((computed - (Number(t.amount) || 0)) * 100) / 100;
+  return Math.abs(ro) > 0.004 ? ro : 0;
+}
+
+function _tiRoundOffTag(t) {
+  const ro = _tiRoundOffOf(t);
+  if (!ro) return '';
+  return ro > 0
+    ? `<span style="color:#c2410c; margin-left:6px;">(抹零 -${fmt(ro)})</span>`
+    : `<span style="color:#1d4ed8; margin-left:6px;">(进位 +${fmt(-ro)})</span>`;
+}
+
+/**
+ * 行内凑整：销售实际是一笔一笔凑整的 —— 10727.18 可能抹成 10727，也可能进位到 10728。
+ * 金额框两边都能改，差额（正=抹零、负=进位）记在这行的 dataset.roundOff 上。
+ * 后续改克重/克价时这个差额保留，按新原值重算净额（净额不会低于 0）。
+ */
+function _tiPaintAmount(row, computed, ro) {
+  const el = row.querySelector('.ti-amount');
+  if (!el) return;
+  if (ro > 0.004) {                                   // 抹零：橙色
+    el.style.borderColor = '#fdba74';
+    el.style.background = '#fff7ed';
+    el.style.color = '#c2410c';
+    el.title = `原价 ¥${computed.toFixed(2)}，抹零 -¥${ro.toFixed(2)}`;
+  } else if (ro < -0.004) {                           // 进位：蓝色
+    el.style.borderColor = '#bfdbfe';
+    el.style.background = '#eff6ff';
+    el.style.color = '#1d4ed8';
+    el.title = `原价 ¥${computed.toFixed(2)}，进位 +¥${Math.abs(ro).toFixed(2)}`;
+  } else {
+    el.style.borderColor = 'var(--line-2)';
+    el.style.background = '#fff';
+    el.style.color = 'var(--danger)';
+    el.title = '可改大或改小做凑整';
+  }
+}
+
+// 金额框提交后自己触发合计重算，用的是建行时记下的表达式
+function _tiRecalc(row) {
+  const expr = (row && row.dataset.recalc) || 'calcOrderTotal()';
+  try { new Function(expr)(); } catch (e) { console.warn('[旧料] 合计重算失败', e); }
+}
+
+function commitTradeInAmount(el) {
+  const row = el && el.closest ? el.closest('.trade-in-row') : null;
+  if (!row) return;
+  const weight = parseFloat(row.querySelector('.ti-weight').value) || 0;
+  let discount = parseFloat(row.querySelector('.ti-discount').value) || 0;
+  if (!isFinite(discount)) discount = 0;
+  discount = Math.min(Math.max(discount, 0), 100);
+  const price = parseFloat(row.querySelector('.ti-price').value) || 0;
+  const computed = Math.round(weight * price * (1 - discount / 100) * 100) / 100;
+
+  // 清空 = 恢复按克价算出的原值
+  if (String(el.value).trim() === '') {
+    row.dataset.roundOff = '0';
+    el.value = computed > 0 ? computed.toFixed(2) : '';
+    _tiPaintAmount(row, computed, 0);
+    _tiRecalc(row);
+    return;
+  }
+
+  let typed = Number(el.value);
+  if (!isFinite(typed) || typed < 0) typed = computed;
+  const ro = Math.round((computed - typed) * 100) / 100;
+  const abs = Math.abs(ro);
+
+  // 超过限度就提醒并退回，不记这一笔
+  if (abs > TI_ADJUST_MAX_LINE + 0.004) {
+    const prev = Number(row.dataset.roundOff) || 0;
+    el.value = (Math.round((computed - prev) * 100) / 100).toFixed(2);
+    _tiPaintAmount(row, computed, prev);
+    _tiRecalc(row);
+    toast(`单笔凑整最多 ¥${TI_ADJUST_MAX_LINE}，这行${ro > 0 ? '抹零' : '进位'} ¥${abs.toFixed(2)}，已退回原价`, 'error');
+    return;
+  }
+
+  row.dataset.roundOff = String(ro);
+  el.value = typed.toFixed(2);
+  _tiPaintAmount(row, computed, ro);
+  _tiRecalc(row);
 }
 
 function getTradeInTotal() {
@@ -1714,12 +1817,19 @@ function getTradeInTotal() {
     if (discount < 0) discount = 0;
     if (discount > 100) { discount = 100; toast('旧料扣损百分比最大为100%，已自动修正', 'warning'); r.querySelector('.ti-discount').value = 100; }
 
-    const amount = Math.round((weight * price * (1 - discount / 100)) * 100) / 100;
-    const amountInput = r.querySelector('.ti-amount'); if (amountInput) amountInput.value = amount.toFixed(2);
+    const computed = Math.round((weight * price * (1 - discount / 100)) * 100) / 100;
+    // 行内凑整：正数抹零、负数进位；改基数后按新原值重算，但净额不低于 0
+    const ro = Math.min(Number(r.dataset.roundOff) || 0, computed);
+    const amount = Math.round((computed - ro) * 100) / 100;
+    const amountInput = r.querySelector('.ti-amount');
+    if (amountInput) {
+      if (document.activeElement !== amountInput) amountInput.value = amount.toFixed(2);
+      _tiPaintAmount(r, computed, ro);
+    }
 
     if (weight > 0 && price > 0) {
       totalAmount += amount; totalWeight += weight;
-      details.push({ type, purity, weight, discount, price, amount });
+      details.push({ type, purity, weight, discount, price, amount, gross: computed, roundOff: ro });
       if (type === 'recycle') { recycleAmount += amount; recycleWeight += weight; }
       else { exchangeAmount += amount; exchangeWeight += weight; }
     }
@@ -1954,7 +2064,9 @@ window.handleCustSearchFocus = function(input) {
 window.debounceCustSearch = function(kw) {
   clearTimeout(window._custSearchTimer);
   window._custSearchTimer = setTimeout(() => {
-    const isMobile = window.innerWidth <= 900 || 'ontouchstart' in window;
+    // 浮层开着就一律按 mobile 渲染，否则宽屏下会把结果渲染到浮层背后被遮住的 PC 下拉里
+    const inOverlay = !!document.getElementById('custPickOverlay');
+    const isMobile = inOverlay || window.innerWidth <= 900 || 'ontouchstart' in window;
     searchCustData(kw, isMobile ? 'mobile' : 'pc');
   }, 300);
 };
@@ -1988,9 +2100,34 @@ function renderPcDrop(data, kw = '') {
 }
 
 window.openCustSearchPanel = function() {
-  const html = `<div style="padding: 4px;"><div class="fg" style="margin-bottom: 12px;"><input type="text" id="custSearchKw" placeholder="输入姓名 / 手机号 / 会员卡号" autocomplete="off" oninput="debounceCustSearch(this.value)" style="width:100%; padding:12px; border:1px solid var(--brand); border-radius:8px; font-size:15px; background:#f4f8fe; outline:none;"></div><div id="custSearchList" style="max-height: 55vh; overflow-y:auto;"><div class="empty-state"><div class="empty-text" style="color:var(--text-5); font-size:13px;">加载客户中...</div></div></div></div>`;
-  openSearchModal('🔍 选择客户', html);
+  // 不能复用全局侧滑抽屉 #searchModal：新建订单表单本身就住在那儿（openOrderModal 用的同一个抽屉），
+  // 借用它会把订单表单的 innerHTML 整个换掉，客户一选完调用 closeSearchModal 就把订单也关了。
+  // 这里单独挂一层全屏浮层，订单表单原样留在下面，互不影响。
+  const old = document.getElementById('custPickOverlay');
+  if (old) old.remove();
+
+  const ov = document.createElement('div');
+  ov.id = 'custPickOverlay';
+  ov.style.cssText = 'position:fixed;inset:0;z-index:1300;background:rgba(0,0,0,.45);display:flex;align-items:flex-end;';
+  ov.innerHTML = `
+    <div style="background:var(--white,#fff);width:100%;max-height:88vh;border-radius:16px 16px 0 0;display:flex;flex-direction:column;overflow:hidden;">
+      <div style="display:flex;align-items:center;justify-content:space-between;padding:14px 16px;border-bottom:1px solid var(--line-3,#eee);">
+        <div style="font-weight:600;font-size:15px;">🔍 选择客户</div>
+        <div onclick="closeCustSearchPanel()" style="font-size:24px;line-height:1;color:var(--text-6,#888);cursor:pointer;padding:0 6px;">×</div>
+      </div>
+      <div style="padding:12px 16px 0;">
+        <input type="text" id="custSearchKw" placeholder="输入姓名 / 手机号 / 会员卡号" autocomplete="off" oninput="debounceCustSearch(this.value)" style="width:100%;box-sizing:border-box;padding:12px;border:1px solid var(--brand,#1a73e8);border-radius:8px;font-size:15px;background:#f4f8fe;outline:none;">
+      </div>
+      <div id="custSearchList" style="flex:1;overflow-y:auto;padding:8px 16px 20px;"><div class="empty-state" style="padding:24px;text-align:center;color:var(--text-5,#999);font-size:13px;">加载客户中...</div></div>
+    </div>`;
+  document.body.appendChild(ov);
+  setTimeout(() => document.getElementById('custSearchKw')?.focus(), 60);
   searchCustData('', 'mobile');
+};
+
+window.closeCustSearchPanel = function() {
+  const ov = document.getElementById('custPickOverlay');
+  if (ov) ov.remove();
 };
 
 function renderMobilePanel(data, kw = '') {
@@ -2017,7 +2154,12 @@ window.selectCustItem = function(id, text, points, isMobile = false) {
   
   const drop = document.getElementById('oCustDropPc');
   if (drop) drop.style.display = 'none';
-  if (isMobile) closeSearchModal();
+  if (isMobile) {
+    // 只关选中客户用的浮层，绝不能 closeSearchModal —— 那会把订单表单一起关掉
+    const overlay = document.getElementById('custPickOverlay');
+    if (overlay) overlay.remove();
+    else closeSearchModal();
+  }
 
   const hint = document.getElementById('oCustPointsHint');
   const availEl = document.getElementById('oAvailablePoints');

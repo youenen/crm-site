@@ -1622,7 +1622,12 @@ async function loadCommissionReport() {
     const { data: cfgRow } = await db.from('commission_settings').select('*').maybeSingle();
     _commCfg = cfgRow || {};
 
-    window._commStoreAmount = (data || []).reduce((s, r) => s + (Number(r.base_amount) || 0), 0);
+    // 全店业绩基数只有管理岗算店长/行政提成时才用得到（那两张卡片仅管理岗显示）。
+    // 非管理岗一律置 0，避免把全店 base_amount 挂到全局变量上被销售从控制台读到。
+    // 注意这里用未筛选的 data：管理岗在下拉框锁定某个顾问时，店长提成仍应按全店业绩计提。
+    window._commStoreAmount = isManagement
+      ? (data || []).reduce((s, r) => s + (Number(r.base_amount) || 0), 0)
+      : 0;
 
     if (!agg.length) {
       const emptyHtml = '<tr><td colspan="8" style="text-align:center;padding:30px;color:var(--text-5);">' + month + ' 暂无业绩提成数据</td></tr>';

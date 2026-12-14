@@ -6,6 +6,10 @@ let _recycleRows = [];
 let _rcRateGold = null;         // 足金回收提成（元/克）
 let _rcRateOther = null;        // 非足金回收提成（元/克）
 let _recycleSearchTimer = null;
+let _rcCustId = null;           // 手机号实时查到的客户档案 id，null 表示散客
+let _rcCustName = '';           // 档案里的姓名，保存时用来核对有没有串号
+let _rcPhoneTimer = null;       // 手机号查询防抖
+let _rcPhoneSeq = 0;            // 查询序号，防止慢请求把新号码的结果覆盖掉
 
 /* ================== 工具 ================== */
 function genRecycleNo() {
@@ -181,6 +185,11 @@ window.openAddRecycle = async function () {
       }).join('') || `<option value="${me.id}" selected>${esc(me[S.sName] || me.name || '本人')}</option>`)
     : `<option value="${me.id}" selected>${esc(me[S.sName] || me.name || '本人')}</option>`;
 
+  // 每次打开都重置：客户还没匹配
+  _rcCustId = null;
+  _rcCustName = '';
+  _rcPhoneSeq++;
+
   openFormDrawer({
     title: '♻️ 新建旧料回收单',
     submitText: '保存回收单',
@@ -192,8 +201,9 @@ window.openAddRecycle = async function () {
       </div>
       <div class="fg-row">
         <div class="fg"><label>客户姓名 *</label><input id="rcName" placeholder="客户姓名，散客可留空"></div>
-        <div class="fg"><label>手机号</label><input id="rcPhone" placeholder="11 位手机号"></div>
+        <div class="fg"><label>手机号</label><input id="rcPhone" placeholder="11 位手机号" oninput="onRcPhoneInput(this.value)"></div>
       </div>
+      <div id="rcCustHint" style="font-size:12px;margin:-8px 0 12px;min-height:16px;line-height:1.4;"><span style="color:var(--text-5);">填写手机号可自动识别老客户；留空按散客记录</span></div>
       <div class="fg-row">
         <div class="fg"><label>回收日期</label><input id="rcDate" type="date" value="${todayLocal()}"></div>
         <div class="fg"><label>支付方式</label>
@@ -203,11 +213,23 @@ window.openAddRecycle = async function () {
       <div class="fg">
         <label>旧料明细 *</label>
         <div id="tradeInContainer"></div>
+        <div id="rcAdjRow" style="display:flex;flex-wrap:wrap;align-items:center;gap:8px;margin:0 0 8px;padding:8px 10px;background:#fff7ed;border:1px dashed #fdba74;border-radius:6px;">
+          <span style="font-size:12px;font-weight:700;color:#9a3412;flex:none;">整单凑整</span>
+          <span id="rcAdjSign" style="font-size:13px;font-weight:700;color:#c2410c;flex:none;">− ¥</span>
+          <input id="rcRoundOffInput" type="number" step="0.01" inputmode="decimal" placeholder="0.00" oninput="calcRecycleTotal()" onchange="checkRcAdjust()" style="width:96px;padding:6px 8px;border:1px solid #fdba74;border-radius:6px;font-size:13px;font-weight:700;color:#c2410c;text-align:right;background:#fff;outline:none;">
+          <span style="font-size:11px;color:#b45309;line-height:1.4;">每笔的零头在上面的金额框里改（单笔最多 ${TI_ADJUST_MAX_LINE} 元）；这里填整单再凑整的数，正数=抹零、负数=进位，最多 ${TI_ADJUST_MAX_TOTAL} 元</span>
+        </div>
         <button type="button" class="link-btn green" onclick="addTradeInRow('calcRecycleTotal()', true, 'recycle')" style="font-size:12px;">+ 添加旧料</button>
       </div>
-      <div style="background:#f0fdf4;border:1px solid #bbf7d0;border-radius:8px;padding:12px;margin-bottom:14px;display:flex;justify-content:space-between;align-items:center;">
-        <span style="font-size:13px;color:#166534;">合计：<b id="rcWeightShow">0.00</b> g</span>
-        <span style="font-size:18px;font-weight:800;color:var(--danger);">¥<span id="rcAmountShow">0.00</span></span>
+      <div style="background:#f0fdf4;border:1px solid #bbf7d0;border-radius:8px;padding:12px;margin:10px 0;display:flex;justify-content:space-between;align-items:center;">
+        <div>
+          <div style="font-size:13px;color:#166534;">合计：<b id="rcWeightShow">0.00</b> g</div>
+          <div id="rcGrossLine" style="font-size:11px;color:var(--text-5);margin-top:3px;min-height:14px;"></div>
+        </div>
+        <div style="text-align:right;">
+          <div style="font-size:11px;color:#166534;">实付料款</div>
+          <div style="font-size:18px;font-weight:800;color:var(--danger);">¥<span id="rcAmountShow">0.00</span></div>
+        </div>
       </div>
       <div class="fg-row">
         <div class="fg"><label>经办人</label><select id="rcStaff">${staffOpts}</select></div>
@@ -223,19 +245,118 @@ window.openAddRecycle = async function () {
   window._currentTradeInSplit = null;
 
   addTradeInRow('calcRecycleTotal()', true, 'recycle');
+  calcRecycleTotal();   // 初始化实付与抹零显示
 };
 
 window.calcRecycleTotal = function () {
   getTradeInTotal();                                  // 刷新 _currentTradeInDetails 等缓存
   const details = window._currentTradeInDetails || [];
-  const amount = Math.round(details.reduce((s, t) => s + (Number(t.amount) || 0), 0) * 100) / 100;
+  const subtotal = Math.round(details.reduce((s, t) => s + (Number(t.amount) || 0), 0) * 100) / 100;
   const weight = window._currentTradeInWeight || 0;
   const wEl = document.getElementById('rcWeightShow');
   const aEl = document.getElementById('rcAmountShow');
   if (wEl) wEl.textContent = weight.toFixed(2);
-  if (aEl) aEl.textContent = fmt(amount);
+
+  // 整单凑整：正数 = 抹零（减），负数 = 进位（加）；减过头就拦在保存时
+  const roInput = document.getElementById('rcRoundOffInput');
+  let adj = roInput ? Number(roInput.value) : 0;
+  if (!isFinite(adj)) adj = 0;
+  adj = Math.round(adj * 100) / 100;
+  const over = adj > subtotal + 0.005;
+  const paid = Math.round((subtotal - (over ? subtotal : adj)) * 100) / 100;
+
+  // 正数显示为「− ¥」，负数显示为「+ ¥」，一眼看得出是抹零还是进位
+  const signEl = document.getElementById('rcAdjSign');
+  if (signEl) {
+    signEl.textContent = adj < 0 ? '+ ¥' : '− ¥';
+    signEl.style.color = adj < 0 ? '#1d4ed8' : '#c2410c';
+  }
+  if (roInput) {
+    roInput.style.color = adj < 0 ? '#1d4ed8' : '#c2410c';
+    roInput.style.borderColor = adj < 0 ? '#bfdbfe' : '#fdba74';
+    roInput.style.background = adj < 0 ? '#eff6ff' : '#fff';
+  }
+
+  if (aEl) aEl.textContent = fmt(over ? 0 : paid);
+  const glEl = document.getElementById('rcGrossLine');
+  if (glEl) {
+    const inlineDown = Math.round(details.reduce((s, t) => s + Math.max(Number(t.roundOff) || 0, 0), 0) * 100) / 100;
+    const inlineUp = Math.round(details.reduce((s, t) => s + Math.max(-(Number(t.roundOff) || 0), 0), 0) * 100) / 100;
+    if (over) {
+      glEl.innerHTML = `<span style="color:var(--danger);font-weight:600;">整单抹零 ${fmt(adj)} 超过小计 ${fmt(subtotal)}</span>`;
+    } else {
+      const parts = [];
+      if (inlineDown > 0.004) parts.push(`行内抹零 -${fmt(inlineDown)}`);
+      if (inlineUp > 0.004) parts.push(`行内进位 +${fmt(inlineUp)}`);
+      if (adj > 0.005) parts.push(`整单抹零 -${fmt(adj)}`);
+      if (adj < -0.005) parts.push(`整单进位 +${fmt(-adj)}`);
+      glEl.innerHTML = parts.length ? `小计 ${fmt(subtotal)} · ${parts.join(' · ')}` : '';
+    }
+  }
   const cEl = document.getElementById('rcCommission');
   if (cEl) cEl.value = fmt(_rcCommissionOf(details));
+};
+
+/**
+ * 整单凑整的限度：和行内一样，超过 TI_ADJUST_MAX 就提醒并清空，不让记。
+ * 行内那一侧的同类检查在 app-order.js 的 commitTradeInAmount 里。
+ */
+window.checkRcAdjust = function () {
+  const el = document.getElementById('rcRoundOffInput');
+  if (!el) return;
+  let adj = Number(el.value) || 0;
+  adj = Math.round(adj * 100) / 100;
+  if (Math.abs(adj) <= TI_ADJUST_MAX_TOTAL + 0.004) return;
+  el.value = '';
+  calcRecycleTotal();
+  toast(`整单凑整最多 ¥${TI_ADJUST_MAX_TOTAL}，已清空请重填`, 'error');
+};
+
+/**
+ * 手机号实时识别：填满 11 位后查一次，告诉开单人这是老客户还是散客。
+ * 只按手机号查，不按姓名查 —— 姓名重名率高，而且销售账号受 RLS 限制查不到别人的客户，
+ * 按姓名匹配会把老客户误判成散客；手机号走 edge function，不受 RLS 影响。
+ */
+window.onRcPhoneInput = function (v) {
+  clearTimeout(_rcPhoneTimer);
+  const phone = String(v || '').trim();
+  const hint = document.getElementById('rcCustHint');
+  _rcCustId = null;
+  _rcCustName = '';
+
+  if (!/^1\d{10}$/.test(phone)) {
+    if (hint) {
+      hint.innerHTML = phone
+        ? '<span style="color:var(--text-5);">手机号满 11 位后自动识别是不是老客户</span>'
+        : '<span style="color:var(--text-5);">填写手机号可自动识别老客户；留空按散客记录</span>';
+    }
+    return;
+  }
+
+  if (hint) hint.innerHTML = '<span style="color:var(--text-5);">查询中...</span>';
+  const seq = ++_rcPhoneSeq;
+  _rcPhoneTimer = setTimeout(async () => {
+    let r = null;
+    try {
+      const res = await callEdgeFn('search_customer_by_phone', { phone });
+      r = res && res.data ? res.data : null;
+    } catch (e) {
+      console.warn('[回收单] 客户查询失败，按散客处理', e);
+    }
+    if (seq !== _rcPhoneSeq) return;   // 期间又改了号码，丢弃这次结果
+    const h = document.getElementById('rcCustHint');
+    if (!h) return;
+    if (r && r.id) {
+      _rcCustId = r.id;
+      _rcCustName = r.name || '';
+      const owner = r.owner_name ? `　归属：${esc(r.owner_name)}` : '';
+      h.innerHTML = `<span style="color:var(--success);font-weight:600;">✓ 老客户：${esc(r.name || '未命名')}</span><span style="color:var(--text-6);">${owner}</span>`;
+      const nameEl = document.getElementById('rcName');
+      if (nameEl && !nameEl.value.trim()) nameEl.value = r.name || '';
+    } else {
+      h.innerHTML = '<span style="color:var(--warn);">⚠️ 没有这个手机号的客户档案，将按散客记录</span>';
+    }
+  }, 400);
 };
 
 async function saveRecycleOrder() {
@@ -254,6 +375,18 @@ async function saveRecycleOrder() {
   const weight = Math.round(details.reduce((s, t) => s + (Number(t.weight) || 0), 0) * 1000) / 1000;
   if (amount <= 0) { toast('旧料金额必须大于 0', 'error'); return; }
 
+  // 整单凑整：正数抹零（减），负数进位（加）
+  const roInput = document.getElementById('rcRoundOffInput');
+  let adj = roInput ? Number(roInput.value) : 0;
+  if (!isFinite(adj)) adj = 0;
+  adj = Math.round(adj * 100) / 100;
+  if (adj > amount + 0.005) { toast('整单抹零不能大于明细小计，请检查金额', 'error'); return; }
+  if (Math.abs(adj) > TI_ADJUST_MAX_TOTAL + 0.004) { toast(`整单凑整最多 ¥${TI_ADJUST_MAX_TOTAL}，请改小`, 'error'); return; }
+  const paid = Math.round((amount - adj) * 100) / 100;
+  if (paid <= 0) { toast('凑整后实付不能为 0，请检查金额', 'error'); return; }
+  // roundOff 是「实付 − 小计」：抹零为负、进位为正，写库时正好当成一条调整明细
+  const roundOff = -adj;
+
   await _loadRecycleRate();
   const commission = _rcCommissionOf(details);
   const avgRate = weight > 0 ? Math.round(commission / weight * 100) / 100 : 0;
@@ -262,12 +395,19 @@ async function saveRecycleOrder() {
     .reduce((s, t) => s + (Number(t.weight) || 0), 0) * 1000) / 1000;
   const otherW = Math.round((weight - goldW) * 1000) / 1000;
 
-  let custId = null;
-  if (phone) {
+  // 客户档案：优先用手机号实时识别的结果，没识别过就保存时补查一次
+  let custId = _rcCustId;
+  if (!custId && phone) {
     try {
       const chk = await callEdgeFn('search_customer_by_phone', { phone });
       custId = chk && chk.data ? chk.data.id : null;
     } catch (e) { /* 查不到就按散客存 */ }
+  }
+
+  // 认出了档案，但手填姓名和档案不一致，先确认一次，防止号码串号记错人
+  if (custId && name && _rcCustName && name !== _rcCustName) {
+    const okName = await appConfirm(`这个手机号在档案里是「${_rcCustName}」，你现在填的是「${name}」。确认按「${name}」记这张回收单？`, { title: '姓名不一致', okText: '继续保存', cancelText: '返回修改' });
+    if (!okName) return;
   }
 
   const row = {
@@ -277,7 +417,7 @@ async function saveRecycleOrder() {
     customer_phone: phone || null,
     recycle_date: date,
     total_weight: weight,
-    total_amount: amount,
+    total_amount: paid,          // 记实付：这才是公司真正付出去的钱
     gold_weight: goldW,
     other_weight: otherW,
     pay_method: pay,
@@ -318,6 +458,19 @@ async function saveRecycleOrder() {
         commission_amount: Math.round(w * _rcPerGram(t.purity) * 100) / 100
       };
     });
+    // 整单凑整单独记一条 0 克明细：台账视图是按明细汇总的，这样统计金额才能和实付对上；
+    // 抹零记负数、进位记正数，提成按克重算，0 克不影响任何人
+    if (Math.abs(roundOff) >= 0.01) {
+      items.push({
+        recycle_id: rid,
+        purity: roundOff < 0 ? '抹零' : '进位',
+        weight: 0,
+        discount: 0,
+        price: 0,
+        amount: roundOff,
+        commission_amount: 0
+      });
+    }
     const { error: ie } = await db.from('gold_recycle_items').insert(items);
     if (ie) {
       // 明细没写进去就把主单撤掉，避免出现"有单没料"的脏数据
@@ -327,11 +480,16 @@ async function saveRecycleOrder() {
     }
   }
 
+  const inlineRO = Math.round(details.reduce((s, t) => s + (Number(t.roundOff) || 0), 0) * 100) / 100;
   closeFormDrawer();
   window._currentTradeInDetails = [];
   window._currentTradeInWeight = 0;
   window._currentTradeInSplit = null;
-  toast(`回收单已保存：${weight.toFixed(2)} g / ¥${fmt(amount)}`, 'success');
+  // 用「实付 vs 未凑整的原价」算总偏差，行内和整单的凑整一并算进去
+  const grossAll = Math.round((amount + inlineRO) * 100) / 100;
+  const dev = Math.round((paid - grossAll) * 100) / 100;
+  const roTxt = dev < -0.005 ? `（抹零 ¥${fmt(-dev)}）` : (dev > 0.005 ? `（进位 ¥${fmt(dev)}）` : '');
+  toast(`回收单已保存：${weight.toFixed(2)} g / 实付 ¥${fmt(paid)}${roTxt}`, 'success');
   loadRecycleOrders();
 }
 
@@ -342,6 +500,19 @@ window.viewRecycleDetail = async function (id) {
   const { data: items } = await db.from('gold_recycle_items').select('*').eq('recycle_id', id).order('id');
   const list = items || [];
   const itemsHtml = list.length ? list.map((t, i) => {
+    // 整单凑整行：0 克、不计提成，抹零记负、进位记正
+    if (t.purity === '抹零' || t.purity === '进位') {
+      const off = Number(t.amount) || 0;
+      const isDown = off < 0;
+      return `
+    <div style="display:flex;justify-content:space-between;align-items:center;padding:9px 0;border-bottom:1px dashed var(--line-4);">
+      <div>
+        <div style="font-weight:600;font-size:13px;color:${isDown ? '#b45309' : '#1d4ed8'};">${isDown ? '整单抹零' : '整单进位'}</div>
+        <div style="font-size:12px;color:var(--text-6);margin-top:3px;">实付与明细小计的差额，不计提成</div>
+      </div>
+      <div style="font-weight:700;color:${isDown ? 'var(--danger)' : '#1d4ed8'};">${isDown ? '-¥' : '+¥'}${fmt(Math.abs(off))}</div>
+    </div>`;
+    }
     const isGold = t.purity === '足金';
     return `
     <div style="display:flex;justify-content:space-between;align-items:center;padding:9px 0;border-bottom:1px dashed var(--line-4);">
@@ -351,6 +522,11 @@ window.viewRecycleDetail = async function (id) {
           <span style="font-size:10px;font-weight:600;padding:1px 5px;border-radius:4px;background:${isGold ? '#fef3c7' : 'var(--brand-bg)'};color:${isGold ? '#b45309' : 'var(--brand)'};">${isGold ? '足金档' : '非足金档'}</span>
         </div>
         <div style="font-size:12px;color:var(--text-6);margin-top:3px;">${Number(t.weight).toFixed(2)}g × ${t.price} 元/克${Number(t.discount) > 0 ? ` · 折损 ${t.discount}%` : ''}　<span style="color:var(--success);">提成 ¥${fmt(t.commission_amount)}</span></div>
+        ${_tiRoundOffOf(t) > 0
+          ? `<div style="font-size:11px;color:#c2410c;margin-top:3px;">原价 ¥${fmt(Number(t.amount) + _tiRoundOffOf(t))}，行内抹零 -¥${fmt(_tiRoundOffOf(t))}</div>`
+          : (_tiRoundOffOf(t) < 0
+            ? `<div style="font-size:11px;color:#1d4ed8;margin-top:3px;">原价 ¥${fmt(Number(t.amount) + _tiRoundOffOf(t))}，行内进位 +¥${fmt(-_tiRoundOffOf(t))}</div>`
+            : '')}
       </div>
       <div style="font-weight:700;color:var(--danger);">¥${fmt(t.amount)}</div>
     </div>`;

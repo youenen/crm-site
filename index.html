@@ -25,12 +25,22 @@
 <div id="loginPage" style="display:flex !important;">
 <div class="login-box">
 <h2>💎 珠宝CRM决策大脑</h2>
+<div id="recentAccounts" class="recent-accs" style="display:none;"></div>
 <form onsubmit="event.preventDefault(); doLogin();">
-    <input type="email" id="loginEmail" autocomplete="username" placeholder="工作邮箱" onkeydown="if(event.key==='Enter'){document.getElementById('loginPwd').focus();event.preventDefault();}">
-    <input type="password" id="loginPwd" autocomplete="current-password" placeholder="密码">
-    <button type="submit" data-orig-text="登 录">登 录</button>
+    <div class="login-field">
+      <input type="email" id="loginEmail" autocomplete="username" placeholder="工作邮箱" oninput="clearLoginErr()" onkeydown="if(event.key==='Enter'){document.getElementById('loginPwd').focus();event.preventDefault();}">
+    </div>
+    <div class="pwd-row">
+      <input type="password" id="loginPwd" autocomplete="current-password" placeholder="密码" oninput="clearLoginErr()" onkeyup="checkCapsLock(event)" onkeydown="checkCapsLock(event)">
+      <span id="pwdEye" class="pwd-eye" onclick="togglePwdVisible()" title="显示密码">
+        <svg class="eye-on" viewBox="0 0 24 24" width="19" height="19" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M2 12s3.6-6.4 10-6.4S22 12 22 12s-3.6 6.4-10 6.4S2 12 2 12z"/><circle cx="12" cy="12" r="2.9"/></svg>
+        <svg class="eye-off" viewBox="0 0 24 24" width="19" height="19" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M2 12s3.6-6.4 10-6.4S22 12 22 12s-3.6 6.4-10 6.4S2 12 2 12z"/><circle cx="12" cy="12" r="2.9"/><line x1="4" y1="20" x2="20" y2="4"/></svg>
+      </span>
+    </div>
+    <div id="capsHint" class="caps-hint" style="display:none;">⚠️ 大写锁定已开启</div>
+    <button type="submit" id="loginBtn" data-orig-text="登 录">登 录</button>
 </form><div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 15px;margin-top: 10px;">
-<div style="display: flex; align-items: center;"><input type="checkbox" id="rememberMe" style="width: auto; margin: 0 5px 0 0; cursor: pointer;"><label for="rememberMe" style="margin-bottom: 0; cursor: pointer; font-size: 14px;">记住账号并保持登录</label></div><a href="javascript:void(0)" onclick="forgotPassword(); return false;" style="color:var(--brand); font-size:13px; text-decoration:none;">忘记密码？</a></div>
+<div style="display: flex; align-items: center; min-width: 0;"><input type="checkbox" id="rememberMe" checked onchange="rememberPrefChanged(this.checked)" title="勾选后下次打开会自动填好这个邮箱，只记邮箱不记密码" style="width: auto; margin: 0 5px 0 0; cursor: pointer;"><label for="rememberMe" style="margin-bottom: 0; cursor: pointer; font-size: 14px;">记住账号</label><span id="clearRecords" class="clear-records" onclick="clearLocalRecords()" style="display:inline;opacity:.55;">清除本机记录</span></div><a href="javascript:void(0)" onclick="forgotPassword(); return false;" style="color:var(--brand); font-size:13px; text-decoration:none; white-space:nowrap;">忘记密码？</a></div>
 <div id="loginErr"></div></div></div>
 <div class="toast-container" id="toastContainer"></div>
 <div id="mainApp" style="display:none;">
