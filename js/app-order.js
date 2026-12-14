@@ -733,6 +733,14 @@ async function openAddOrder(preselectCustId = null, orderId = null, isPreFilled 
     });
   } catch (e) { console.warn('拉取积分配置失败', e); }
 
+  // 店长/管理岗亲自成单时是否也拿这单的个人提成（配置在「提成点数配置」里）
+  // 读不到（含列还没建）就按「不计个人业绩」处理，与业务默认口径一致
+  try {
+    const { data: cs, error: csErr } = await db.from('commission_settings').select('manager_take_personal').eq('id', 1).maybeSingle();
+    window._managerTakesPerf = (!csErr && !!(cs && cs.manager_take_personal));
+    if (csErr) console.warn('读取店长个人业绩开关失败，按「不计个人业绩」处理', csErr.message);
+  } catch (e) { console.warn('读取店长个人业绩开关异常', e); window._managerTakesPerf = false; }
+
   let editData = null;
   if (orderId) {
     const { data: o } = await db.from('orders').select('*').eq('id', orderId).maybeSingle();
@@ -762,10 +770,11 @@ async function openAddOrder(preselectCustId = null, orderId = null, isPreFilled 
       <select id="oStaffId"></select>
       <div id="oStaffHint" style="font-size:11px;color:var(--brand);margin-top:4px;"></div>
       <div class="form-row" style="margin-top: 10px;">
-        <label>业绩分配 <span style="font-size:11px;color:var(--brand);font-weight:normal;">（多人分业绩：新增后自动按人数均分，特殊情况可手动改比例）</span></label>
+        <label>业绩分配 <span id="commissionModeHint" style="font-size:11px;color:var(--brand);font-weight:normal;">（多人分业绩：新增后自动按人数均分，特殊情况可手动改比例）</span></label>
         <div id="commissionContainer" style="display:flex; flex-direction:column; margin-top:6px;"></div>
         <div style="display:flex; align-items:center; gap:10px; margin-top:6px; flex-wrap:wrap;">
           <button type="button" id="btnAddCommission" style="padding:4px 12px; font-size:13px; border:1px solid var(--brand); color:var(--brand); background:var(--white); border-radius:6px; cursor:pointer;">+ 添加分业绩</button>
+          <button type="button" id="btnAllSales" style="display:none; padding:4px 12px; font-size:13px; border:1px solid var(--brand); color:var(--brand); background:var(--white); border-radius:6px; cursor:pointer;">+ 全部销售</button>
           <button type="button" id="btnEvenCommission" style="padding:4px 12px; border:1px solid var(--success-light); color:var(--success); background:var(--white); border-radius:6px; cursor:pointer;">一键均分</button>
           <span id="commissionSum" style="font-size:13px; font-weight:600; color:var(--success);">业绩合计：100.00%</span>
         </div>
@@ -1613,9 +1622,11 @@ async function openOrderDetail(orderId) {
   let performanceHtml = '';
   const perfList = Array.isArray(order.commissions) ? order.commissions : [];
   if (perfList.length > 0) {
+    const _noMain = !perfList.some(p => p.role === 'main');
     performanceHtml = `
       <div style="background:#f8fafc;border:1px solid #e2e8f0;border-radius:8px;padding:12px 16px;margin-bottom:16px;">
         <div style="font-weight:600;color:#334155;margin-bottom:8px;border-bottom:1px solid #e2e8f0;padding-bottom:8px;">📊 业绩分配明细</div>
+        ${_noMain ? `<div style="font-size:11px;color:var(--text-7);margin:-4px 0 8px;">店长/超管开单 · 不计个人业绩，本单提成已全部分给销售顾问</div>` : ''}
         <div style="max-height:160px;overflow-y:auto;padding-right:4px;">
           ${perfList.map(p=>{
             const roleLabel = p.role === 'main' ? '【主谈】' : '【协助】';
@@ -1874,9 +1885,16 @@ function getTradeInTotal() {
 // 注意：去掉了原有的 let _commissionList = []; 因为全局顶部已经声明过了，防止冲突报错
 function distributeEvenly() {
   const n = _commissionList.length; if (!n) return;
-  const total = 1 + n;
+  const nonPerf = mainIsNonPerfManager();
+  // 店长不计个人业绩时，主谈那行不占份额，100% 全在销售之间分
+  const total = nonPerf ? n : (1 + n);
   const base = Math.floor(10000 / total) / 100;
   for (let i = 0; i < n; i++) _commissionList[i].commission_rate = base;
+  if (nonPerf && n > 1) {
+    // 尾差补给最后一位，否则 3 人各 33.33 只有 99.99%，保存会被总额校验拦住
+    const used = Math.round(base * (n - 1) * 100) / 100;
+    _commissionList[n - 1].commission_rate = Math.round((100 - used) * 100) / 100;
+  }
 }
 
 function getMainStaffId() { return document.getElementById('oStaffId')?.value || me.id || ''; }
@@ -1884,6 +1902,34 @@ function getMainStaffName() {
   const sid = String(getMainStaffId());
   const main = (_staffRows || []).find(s => String(s[S.sUserId]) === sid);
   return main ? (main[S.sName] || main.full_name || main.name || '未知') : '未知';
+}
+
+/* ---- 管理岗（店长/超管）个人业绩开关 ----
+ * window._managerTakesPerf = true   → 店长亲自成单照样拿这单的个人提成（老规则）
+ *                          = false  → 店长不计个人业绩，本单 100% 必须分给销售顾问（默认）
+ * 开关存在 commission_settings.manager_take_personal，规则变了改配置即可，不动代码。
+ */
+function getStaffRoleById(uid) {
+  const s = (_staffRows || []).find(x => String(x[S.sUserId]) === String(uid));
+  return s ? String(s[S.sRole] || '') : '';
+}
+function isManageRole(role) { return ['店长', '超级管理员'].includes(String(role || '')); }
+function mainIsNonPerfManager() { return !window._managerTakesPerf && isManageRole(getStaffRoleById(getMainStaffId())); }
+
+// 把全部在职销售顾问一次性加进业绩分配（当班的那几位保留，其余的由店长手动删掉）
+function seedAllSalesToCommission() {
+  const mainId = String(getMainStaffId());
+  let added = 0;
+  (_staffRows || []).forEach(st => {
+    const sid = String(st[S.sUserId]);
+    if (!sid || st.is_active === false) return;
+    if (String(st[S.sRole] || '') !== '销售顾问') return;
+    if (sid === mainId) return;
+    if (_commissionList.some(it => String(it.staff_user_id) === sid)) return;
+    _commissionList.push({ staff_user_id: sid, commission_rate: 0 });
+    added++;
+  });
+  return added;
 }
 
 function initCommission() { _commissionList = []; renderCommissionRows(); }
@@ -1902,12 +1948,26 @@ async function loadOrderCommissions(orderId) {
 function renderCommissionRows() {
   const container = document.getElementById('commissionContainer'); if (!container) return;
   container.innerHTML = '';
+  const nonPerfMain = mainIsNonPerfManager();
   const mainStaffName = getMainStaffName();
+
+  // 模式提示 + 按钮显隐
+  const hintEl = document.getElementById('commissionModeHint');
+  if (hintEl) hintEl.textContent = nonPerfMain
+    ? '（接待顾问是店长/超管：不计本单个人业绩，100% 分给当班销售，可删掉不在班的）'
+    : '（多人分业绩：新增后自动按人数均分，特殊情况可手动改比例）';
+  const btnAll = document.getElementById('btnAllSales');
+  if (btnAll) btnAll.style.display = nonPerfMain ? 'inline-block' : 'none';
   
   const mainRow = document.createElement('div');
   mainRow.className = 'commission-row commission-row-main';
   mainRow.style.cssText = 'display:flex; gap:6px; align-items:center; margin-bottom:6px;';
-  mainRow.innerHTML = `
+  mainRow.innerHTML = nonPerfMain ? `
+    <div style="flex:2; padding:5px; border:1px solid var(--line-2); border-radius:6px; font-size:13px; background:var(--bg-3); color:var(--text-2);">${esc(mainStaffName)}</div>
+    <div style="flex:1; padding:5px; border:1px solid var(--line-2); border-radius:6px; font-size:13px; background:var(--bg-3); color:var(--text-5); text-align:center;">不计</div>
+    <div style="flex:1; padding:5px; font-size:12px; color:var(--text-5);">管理岗·只算全店业绩</div>
+    <div style="flex:0 0 28px;"></div>
+  ` : `
     <div style="flex:2; padding:5px; border:1px solid var(--line-2); border-radius:6px; font-size:13px; background:var(--bg-3); color:var(--text-2);">${esc(mainStaffName)}</div>
     <div style="position:relative; flex:1;">
       <input type="number" class="cm-rate-main" value="${(_commissionList.length === 0) ? 100 : ''}" readonly style="width:100%; padding:5px; padding-right:18px; border:1px solid var(--line-2); border-radius:6px; font-size:13px; background:var(--bg-3); color:var(--text-2);">
@@ -1930,34 +1990,45 @@ function renderCommissionRows() {
         <input type="number" class="cm-rate" data-index="${index}" value="${item.commission_rate}" min="0" max="100" step="0.01" style="width:100%; padding:5px; padding-right:18px; border:1px solid var(--line-2); border-radius:6px; font-size:13px;" placeholder="比例">
         <span style="position:absolute; right:6px; top:50%; transform:translateY(-50%); color:var(--text-5); font-size:12px; pointer-events:none;">%</span>
       </div>
-      <div style="flex:1; padding:5px; font-size:13px; color:var(--text-2);">协助</div>
+      <div style="flex:1; padding:5px; font-size:13px; color:var(--text-2);">${nonPerfMain ? '分业绩' : '协助'}</div>
       <button type="button" class="cm-remove" data-index="${index}" title="删除该行" style="padding:4px 10px; color:var(--danger); border:1px solid #fca5a5; background:var(--white); border-radius:6px; cursor:pointer;">×</button>
     `;
     container.appendChild(row);
   });
 
   const assistTotal = _commissionList.reduce((s, it) => s + (parseFloat(it.commission_rate) || 0), 0);
-  const mainRate = Math.round((100 - assistTotal) * 100) / 100;
+  const mainRate = nonPerfMain ? 0 : Math.round((100 - assistTotal) * 100) / 100;
   const mainRateInput = mainRow.querySelector('.cm-rate-main'); if (mainRateInput) mainRateInput.value = mainRate;
 
   const sumEl = document.getElementById('commissionSum');
   if (sumEl) {
-    const ok = Math.abs(mainRate + assistTotal - 100) <= 0.01;
-    sumEl.textContent = `业绩合计：${(mainRate + assistTotal).toFixed(2)}%`;
+    const totalPct = nonPerfMain ? assistTotal : mainRate + assistTotal;
+    const ok = Math.abs(totalPct - 100) <= 0.01;
+    sumEl.textContent = `业绩合计：${totalPct.toFixed(2)}%`;
     sumEl.style.color = ok ? '#1e8e3e' : '#d93025';
   }
   const errorEl = document.getElementById('commissionError');
   if (errorEl) {
-    if (Math.abs(mainRate + assistTotal - 100) > 0.01) { errorEl.textContent = `业绩比例总和为 ${(mainRate + assistTotal).toFixed(2)}%，必须等于 100%`; errorEl.style.display = 'block'; }
-    else { errorEl.style.display = 'none'; }
+    const totalPct = nonPerfMain ? assistTotal : mainRate + assistTotal;
+    if (Math.abs(totalPct - 100) > 0.01) {
+      errorEl.textContent = nonPerfMain
+        ? `销售分配合计 ${assistTotal.toFixed(2)}%，必须等于 100%（店长不计个人业绩）`
+        : `业绩比例总和为 ${totalPct.toFixed(2)}%，必须等于 100%`;
+      errorEl.style.display = 'block';
+    } else if (nonPerfMain && _commissionList.length === 0) {
+      errorEl.textContent = '店长不计个人业绩，请点「+ 全部销售」把业绩分给销售顾问';
+      errorEl.style.display = 'block';
+    } else { errorEl.style.display = 'none'; }
   }
 }
 
 function getAssistStaffOptions(selectedId, currentIndex) {
   const mainStaffId = String(getMainStaffId());
+  const blockManage = !window._managerTakesPerf; // 店长不计个人业绩时，管理岗不参与分配
   let html = `<option value="">--选择顾问--</option>`;
   (_staffRows || []).forEach(staff => {
     const sid = String(staff[S.sUserId]); if (!sid || staff.is_active === false || sid === mainStaffId) return;
+    if (blockManage && isManageRole(staff[S.sRole])) return;
     if (_commissionList.some((it, j) => j !== currentIndex && String(it.staff_user_id) === sid)) return;
     html += `<option value="${sid}" ${sid === String(selectedId) ? 'selected' : ''}>${esc(staff[S.sName] || staff.full_name || '未知')}</option>`;
   });
@@ -1968,6 +2039,12 @@ function bindCommissionEvents() {
   const container = document.getElementById('commissionContainer'); if (!container) return;
   
   document.getElementById('btnAddCommission')?.addEventListener('click', () => { _commissionList.push({ staff_user_id: '', commission_rate: 0 }); distributeEvenly(); renderCommissionRows(); });
+  document.getElementById('btnAllSales')?.addEventListener('click', () => {
+    const added = seedAllSalesToCommission();
+    if (!added) { toast('所有在职销售顾问都已在分配列表里了', 'warning'); return; }
+    distributeEvenly(); renderCommissionRows();
+    toast(`已加入 ${added} 位销售，按人数均分（不在班的点 × 删掉即可）`, 'success');
+  });
   document.getElementById('btnEvenCommission')?.addEventListener('click', () => { distributeEvenly(); renderCommissionRows(); });
   
   container.addEventListener('change', (e) => {
@@ -1984,7 +2061,15 @@ function bindCommissionEvents() {
     }
   });
   
-  document.getElementById('oStaffId')?.addEventListener('change', () => { renderCommissionRows(); });
+  document.getElementById('oStaffId')?.addEventListener('change', () => {
+    // 换成店长/超管接待时，自动把全部销售挂上并均分，省得每次手点
+    if (mainIsNonPerfManager() && _commissionList.length === 0) {
+      const added = seedAllSalesToCommission();
+      distributeEvenly();
+      if (added) toast(`店长不计个人业绩，已把本单业绩默认分给 ${added} 位销售，请按当班情况删减`, 'warning');
+    }
+    renderCommissionRows();
+  });
 }
 
 const staffSel = document.getElementById('oStaffId');
@@ -1994,30 +2079,44 @@ function getCommissionData(orderTotalAmount) {
   const total = parseFloat(orderTotalAmount) || 0;
   const mainStaffId = getMainStaffId();
   if (!mainStaffId) { toast('请先选择接待顾问', 'error'); return null; }
-  
+
+  const nonPerfMain = mainIsNonPerfManager();
+  if (nonPerfMain && _commissionList.length === 0) {
+    toast('店长/超管不计个人业绩，请把本单业绩分配给销售顾问（可点「+ 全部销售」）', 'error');
+    return null;
+  }
+
   const seen = new Set([String(mainStaffId)]);
   for (const it of _commissionList) {
     if (!it.staff_user_id) { toast('请为每位协助者选择顾问', 'error'); return null; }
     if ((parseFloat(it.commission_rate) || 0) <= 0) { toast('每位协助者比例必须大于 0', 'error'); return null; }
     if (seen.has(String(it.staff_user_id))) { toast('同一位顾问不能重复分配业绩', 'error'); return null; }
+    if (nonPerfMain && isManageRole(getStaffRoleById(it.staff_user_id))) { toast('店长/超管不计个人业绩，不能出现在分配列表里', 'error'); return null; }
     seen.add(String(it.staff_user_id));
   }
 
   const assistTotal = _commissionList.reduce((s, it) => s + (parseFloat(it.commission_rate) || 0), 0);
-  const mainRate = Math.round((100 - assistTotal) * 100) / 100;
-  if (mainRate <= 0) { toast('主谈比例必须大于 0，请调整协助者比例', 'error'); return null; }
-  if (Math.abs(mainRate + assistTotal - 100) > 0.01) { toast(`业绩比例总和必须等于 100%（当前 ${(mainRate + assistTotal).toFixed(2)}%）`, 'error'); return null; }
+  const mainRate = nonPerfMain ? 0 : Math.round((100 - assistTotal) * 100) / 100;
+  if (!nonPerfMain && mainRate <= 0) { toast('主谈比例必须大于 0，请调整协助者比例', 'error'); return null; }
+  const totalPct = nonPerfMain ? assistTotal : mainRate + assistTotal;
+  if (Math.abs(totalPct - 100) > 0.01) { toast(`业绩比例总和必须等于 100%（当前 ${totalPct.toFixed(2)}%）`, 'error'); return null; }
 
   let assistAllocated = 0;
   const _nameOf = (uid) => {
     const m = (_staffRows || []).find(s => String(s[S.sUserId]) === String(uid));
     return m ? (m[S.sName] || m.full_name || m.name || '') : '';
   };
-  const assistResult = _commissionList.map(it => {
-    const amount = Math.round(total * (parseFloat(it.commission_rate) || 0) / 100 * 100) / 100;
+  const assistResult = _commissionList.map((it, i) => {
+    const rate = parseFloat(it.commission_rate) || 0;
+    let amount = Math.round(total * rate / 100 * 100) / 100;
+    // 店长不计业绩时总额必须全部分完：尾差（分币）落到最后一行，避免凭空少几毛
+    if (nonPerfMain && i === _commissionList.length - 1) amount = Math.round((total - assistAllocated) * 100) / 100;
     assistAllocated = Math.round((assistAllocated + amount) * 100) / 100;
-    return { staff_user_id: it.staff_user_id, staff_name: _nameOf(it.staff_user_id), commission_rate: parseFloat(it.commission_rate) || 0, role: 'assist', commission_amount: amount };
+    return { staff_user_id: it.staff_user_id, staff_name: _nameOf(it.staff_user_id), commission_rate: rate, role: 'assist', commission_amount: amount };
   });
+
+  // 店长不计个人业绩：不写 main 行，这张单在业绩表里就不归店长个人
+  if (nonPerfMain) return assistResult;
 
   return [{ staff_user_id: mainStaffId, staff_name: _nameOf(mainStaffId), commission_rate: mainRate, role: 'main', commission_amount: Math.round((total - assistAllocated) * 100) / 100 }, ...assistResult];
 }

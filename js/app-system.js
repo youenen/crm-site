@@ -1234,7 +1234,14 @@ async function openCommissionSettings(){
         '<div class="fg"><label>店长提成 (%)</label><input id="cfgRateManager" type="number" step="0.01" value="' + _pct(c.rate_store_manager, 0.5) + '" style="width:100%;padding:10px;border:1px solid var(--line-2);border-radius:8px;"><small style="color:var(--text-5);">默认 0.5%（按全店当月业绩）</small></div>' +
         '<div class="fg"><label>其他行政非销售提成 (%)</label><input id="cfgRateAdmin" type="number" step="0.01" value="' + _pct(c.rate_admin, 0.2) + '" style="width:100%;padding:10px;border:1px solid var(--line-2);border-radius:8px;"><small style="color:var(--text-5);">默认 0.2%（财务/文员等非销售岗）</small></div>' +
       '</div>' +
-      '<div style="font-size:12px;color:var(--text-6);margin-top:6px;line-height:1.6;">管理岗提成 = 全店当月净业绩（订单总额扣掉积分抵扣后）× 对应百分点。店长若同时亲自成单，其个人销售提成照常另计，二者不冲突。</div>' +
+      '<div style="font-size:12px;color:var(--text-6);margin-top:6px;line-height:1.6;">管理岗提成 = 全店当月净业绩（订单总额扣掉积分抵扣后）× 对应百分点，与下面这张单分给谁无关。</div>' +
+      '<div style="margin-top:12px;padding:10px 12px;background:var(--warn-bg);border:1px solid var(--warn-light);border-radius:8px;">' +
+        '<label style="display:flex;align-items:flex-start;gap:8px;cursor:pointer;">' +
+          '<input type="checkbox" id="cfgManagerTakePersonal" ' + (c.manager_take_personal ? 'checked' : '') + ' style="margin-top:3px;width:16px;height:16px;cursor:pointer;">' +
+          '<span style="font-size:13px;color:var(--text);line-height:1.6;"><b>店长/超管亲自成单时，照样拿这单的个人提成</b><br>' +
+          '<span style="font-size:12px;color:var(--text-6);">不勾选（默认）：这单不计店长个人业绩，下单时必须把 100% 分给当班销售顾问，店长只拿全店业绩提成。规则以后要变，改这里即可。</span></span>' +
+        '</label>' +
+      '</div>' +
     '</div>';
 
   var tip = '<div style="font-size:12px;color:var(--text-5);background:var(--warn-bg);padding:10px;border-radius:6px;">\u26A0\uFE0F 界面按百分比填写，存库自动转小数。保存后业绩报表实时生效。</div>';
@@ -1248,6 +1255,7 @@ async function openCommissionSettings(){
       const rsm = g('cfgRateManager'), ra = g('cfgRateAdmin'), rgold = g('cfgRcGold'), rother = g('cfgRcOther');
       const all = [rw,rp,rg,dw,dp,dg,rsm,ra,rgold,rother];
       if (all.some(v => v === '' || isNaN(Number(v)))) { toast('请完整填写所有比例', 'error'); return; }
+      const chk = document.getElementById('cfgManagerTakePersonal');
       const payload = {
         id: 1,
         rate_by_weight:        Number(rw),
@@ -1260,10 +1268,19 @@ async function openCommissionSettings(){
         max_deduct_rate_gold:   Number(dg),
         rate_store_manager:    Number(rsm),
         rate_admin:            Number(ra),
+        manager_take_personal: chk ? !!chk.checked : false,
         updated_at: new Date().toISOString()
       };
       const { error: upErr } = await db.from('commission_settings').upsert(payload, { onConflict: 'id' });
-      if (upErr) { toast('保存失败：' + upErr.message, 'error'); return; }
+      if (upErr) {
+        // 列还没建时给出明确指引，别只丢一句 PGRST 报错
+        if (String(upErr.message || '').includes('manager_take_personal')) {
+          toast('缺少 manager_take_personal 字段，请先在 SQL 编辑器执行 db/commission_manager_flag_20261214.sql', 'error');
+          return;
+        }
+        toast('保存失败：' + upErr.message, 'error'); return;
+      }
+      if (typeof window !== 'undefined') window._managerTakesPerf = payload.manager_take_personal;
       closeFormDrawer(); toast('\u2705 提成设置已保存，业绩报表将自动按新点数计算', 'success');
     },
     body: secSales + secDeduct + secManager + tip
