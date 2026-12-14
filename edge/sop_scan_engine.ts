@@ -348,6 +348,28 @@ serve(async (req) => {
       }
 
       const existRows = existTasks || [];
+
+      // 补一道去重：只要这个客户还有同名「待完成」任务（不管哪天生成的），就不再新建。
+      // 原因：holiday / rfm_upgrade 走的是「回看 delay_days 天」的日期窗口，
+      // 当 delay_days 是 0 或很小时，窗口每天往前滚一格，未完成的任务不会被窗口覆盖，
+      // 结果就是同一个客户连续几天各生成一条完全一样的待办（实测 4 天 4 条）。
+      const { data: openRows, error: openErr } = await supabase
+        .from('sop_tasks')
+        .select('id, customer_id, assignee_user_id, customer_name')
+        .eq('task_name', ruleTaskName)
+        .eq('status', '待完成')
+        .in('customer_id', cIds);
+      if (openErr) {
+        console.warn(`⚠️ ${rule.rule_code} 查未完成任务失败，本轮按日期窗口结果处理`, openErr.code, openErr.message);
+      } else if (openRows?.length) {
+        const known = new Set(existRows.map((t: any) => String(t.customer_id)));
+        for (const r of openRows) {
+          if (known.has(String(r.customer_id))) continue;
+          existRows.push(r);
+          known.add(String(r.customer_id));
+        }
+      }
+
       const existSet = new Set(existRows.map((t: any) => t.customer_id));
       const existByCust = new Map<string, any>();
       for (const t of existRows) {
