@@ -324,6 +324,15 @@ async function loadOrders() {
         if (cRes.count != null) totalCount = cRes.count;
         else if (cRes.error) console.warn('订单总数兜底查询失败', cRes.error.message);
       } catch (e) { console.warn('订单总数兜底查询异常', e); }
+      // 连 Content-Range 都拿不到时，退一步只取 id 数行数（5000 单以内准确）
+      if (totalCount === rows.length) {
+        try {
+          const idRes = await applyFilters(db.from('orders').select('id')).limit(5000);
+          if (!idRes.error && Array.isArray(idRes.data) && idRes.data.length < 5000) {
+            totalCount = idRes.data.length;
+          }
+        } catch (e) { console.warn('订单总数按行数兜底异常', e); }
+      }
     }
 
     // 页码超出实际总页数（筛选/删除后总量变少）：拉回最后一页重取，避免空白页
