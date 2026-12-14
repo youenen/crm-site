@@ -6,7 +6,7 @@
 let _auditDiscountPiece = 6, _auditDiscountWeight = 50;
 let _currentEditingOrderId = null,_currentEditingOrderNo = null;
 let _orderItemIdx = 0;
-let _orderLoadSeq = 0, _orderPage = 1, _orderPageSize = (window.CONFIG?.RULES?.PAGE_SIZE) || 10, _orderTotalCount = 0;
+let _orderLoadSeq = 0, _orderPage = 1, _orderPageSize = (window.CONFIG?.RULES?.PAGE_SIZE) || 10, _orderTotalCount = 0, _orderFilterSig = '';
 let _orderFilterCustId = null, _orderFilterCustName = '';
 let _orderSubmitting = false;
 let _maxRoundAmount = 50;
@@ -246,6 +246,15 @@ async function loadOrders() {
     
     const rawStatus = (document.getElementById('orderStatusFilter')?.value || '').trim();
     const isSalesRole = window._currentUser?.role === '销售顾问';
+    const dateFrom = document.getElementById('orderDateFrom')?.value || '';
+    const dateTo = document.getElementById('orderDateTo')?.value || '';
+
+    // 筛选条件一变就回第 1 页。
+    // 否则「停在第 3 页 + 搜索后只剩 1 条」会请求 range(20,29)，PostgREST 直接回
+    // 416 Requested range not satisfiable，列表就变成“加载订单异常”。
+    const _sig = [kw, rawStatus, dateFrom, dateTo, _orderFilterCustId || ''].join('|');
+    if (_sig !== _orderFilterSig) { _orderFilterSig = _sig; _orderPage = 1; }
+
     const from = (_orderPage - 1) * _orderPageSize;
     const to = from + _orderPageSize - 1;
     const tb = document.getElementById('orderTbody');
@@ -268,8 +277,6 @@ async function loadOrders() {
     }
     if (_orderFilterCustId) q = q.eq('customer_id', _orderFilterCustId);
     
-    const dateFrom = document.getElementById('orderDateFrom')?.value || '';
-    const dateTo = document.getElementById('orderDateTo')?.value || '';
     if (dateFrom) q = q.gte('order_date', dateFrom);
     if (dateTo) q = q.lte('order_date', dateTo);
 
@@ -288,7 +295,13 @@ async function loadOrders() {
     }
     
     // 2. 一条查询同时取数据和总数，列表与分页口径不可能再对不上
-    const { data, error, count } = await q.order('created_at', { ascending: false }).range(from, to);
+    let res = await q.order('created_at', { ascending: false }).range(from, to);
+    // 兜底：页码越界（筛选后总量变少、或别人删了单）时 PostgREST 回 416，重取第 1 页而不是报错
+    if (res.error && _orderPage > 1 && /range not satisfiable|416|PGRST103/i.test(`${res.error.message || ''} ${res.error.code || ''}`)) {
+      _orderPage = 1;
+      res = await q.order('created_at', { ascending: false }).range(0, _orderPageSize - 1);
+    }
+    const { data, error, count } = res;
     
     if (_seq !== _orderLoadSeq) return;
     if (error) throw error;
