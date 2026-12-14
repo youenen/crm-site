@@ -440,7 +440,6 @@ function renderOrderActions(r) {
       h += `<button class="link-btn green" onclick="updateOrderStatus('${oid}','已完成')">审核通过</button>`;
       h += `<button class="link-btn danger" onclick="openRejectOrder('${oid}')">退回</button>`;
       h += `<button class="link-btn blue" onclick="openEditOrderItems('${oid}')">改商品</button>`;
-      h += `<button class="link-btn green" onclick="openTransferOrderStaff('${oid}')">转移</button>`;
       h += `<button class="link-btn danger" onclick="updateOrderStatus('${oid}','已取消')">取消</button>`;
     } else if (status === '已完成') {
       h += `<button class="link-btn green" onclick="openTransferOrderStaff('${oid}')">转移</button>`;
@@ -1655,7 +1654,6 @@ async function openOrderDetail(orderId) {
         <button class="btn-primary" style="background:var(--success);padding:8px 14px;border-radius:6px;" onclick="closeModal();updateOrderStatus('${order.id}','已完成')">✅ 审核通过</button>
         <button class="btn-secondary" style="padding:8px 14px;border-color:var(--warn);color:var(--warn);" onclick="closeModal();openRejectOrder('${order.id}')">↩️ 退回</button>
         <button class="btn-secondary" style="padding:8px 14px;" onclick="closeModal();editPendingOrder('${order.id}')">✏️ 修改</button>
-        <button class="btn-secondary" style="padding:8px 14px;" onclick="closeModal();openTransferOrderStaff('${order.id}')">🔄 转移</button>
         <button class="btn-secondary" style="padding:8px 14px;border-color:var(--danger);color:var(--danger);" onclick="closeModal();updateOrderStatus('${order.id}','已取消')">🚫 取消订单</button>
       </div>
     </div>` : '';

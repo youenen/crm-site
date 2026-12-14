@@ -1260,7 +1260,6 @@ function handleRowContextMenu(e, row, type) {
         items.push({ label: '审核通过', icon: '✅', onClick: () => updateOrderStatus(orderId, '已完成') });
         items.push({ label: '退回修改', icon: '↩️', onClick: () => openRejectOrder(orderId) });
         items.push({ label: '修改订单', icon: '✏️', onClick: () => editPendingOrder(orderId) });
-        items.push({ label: '转移接待顾问', icon: '🔄', onClick: () => openTransferOrderStaff(orderId) });
       }
       if (isSalesUser) {
         items.push({ label: '撤回审核', icon: '↩️', onClick: () => recallOrderToDraft(orderId) });
