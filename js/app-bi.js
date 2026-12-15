@@ -1404,6 +1404,8 @@ async function loadBI(){
   const noPanel = document.getElementById('newOldPanel'); if(noPanel) noPanel.style.gridColumn = isManagement ? '' : '1 / -1';
 
   drawBICharts(rows, deals, newOld, staffCompare, biz);
+  _biDailyTrend = null;       // 每次进页面重新取一次，切「近12月/近8周」再用缓存
+  await ensureBiDailyTrend(); // 趋势图按天聚合（RPC 不可用时静默回退，不阻塞页面）
   renderBiTrendTabs();
   drawBiTrend();
 
@@ -1551,6 +1553,25 @@ function drawBICharts(rows, deals, newOld, staffCompare, biz){
 
 // ===== BI 趋势图 =====
 const BI_TREND_MODES = [{ key:'month', label:'近12月' }, { key:'week', label:'近8周' }];
+// 按天聚合缓存：RPC 一次拿回近 12 个月每天的钱和单数，切「近12月/近8周」不用再算订单行
+let _biDailyTrend = null;   // { key, map: { 'YYYY-MM-DD': {s,c} } }
+async function ensureBiDailyTrend(){
+  const staffSel = (document.getElementById('biStaff') || {}).value || '';
+  const key = (isSales() ? ('sales:' + (me && me.id)) : ('staff:' + (staffSel || 'all')));
+  if (_biDailyTrend && _biDailyTrend.key === key) return _biDailyTrend.map;
+  const now = new Date();
+  const from = localDateStr(new Date(now.getFullYear(), now.getMonth() - 11, 1));
+  const to = localDateStr(now);
+  try {
+    const { data, error } = await db.rpc('bi_order_daily', { p_from: from, p_to: to, p_staff: staffSel || null });
+    if (error) { console.warn('bi_order_daily 不可用，趋势图继续前端聚合：', error.message); return null; }
+    const map = {};
+    const ds = (data && data.d) || [], ss = (data && data.s) || [], cs = (data && data.c) || [];
+    for (let i = 0; i < ds.length; i++) map[ds[i]] = { s: Number(ss[i]) || 0, c: Number(cs[i]) || 0 };
+    _biDailyTrend = { key, map };
+    return map;
+  } catch (e) { console.warn('bi_order_daily 异常，趋势图继续前端聚合：', e && e.message); return null; }
+}
 function renderBiTrendTabs(){
   const box = document.getElementById('biTrendTabs'); if(!box) return;
   box.innerHTML = BI_TREND_MODES.map(m => `<button class="rank-tab ${m.key === _biTrendMode ? 'active' : ''}" onclick="setBiTrendMode('${m.key}')">${m.label}</button>`).join('');
@@ -1572,6 +1593,25 @@ function drawBiTrend(){
   _biTrendRetry = 0;
   const labels = [], sums = [], counts = [], ranges = [];
   const now = new Date();
+
+  // 有 RPC 的按天缓存就查表，没有就退回按订单行累加
+  const dailyMap = _biDailyTrend ? _biDailyTrend.map : null;
+  const aggRange = (start, end) => {
+    let s = 0, c = 0;
+    if (dailyMap) {
+      const cur = new Date(start.getFullYear(), start.getMonth(), start.getDate());
+      const last = new Date(end.getFullYear(), end.getMonth(), end.getDate());
+      while (cur <= last) {
+        const v = dailyMap[localDateStr(cur)];
+        if (v) { s += v.s; c += v.c; }
+        cur.setDate(cur.getDate() + 1);
+      }
+    } else {
+      (_biOrders||[]).forEach(o => { const t = orderTime(o); if(t && t >= start && t <= end){ s += Number(o.total_amount)||0; c++; } });
+    }
+    return { s, c };
+  };
+
   if(_biTrendMode === 'month'){
     for(let i = 11; i >= 0; i--){
       const d = new Date(now.getFullYear(), now.getMonth()-i, 1);
@@ -1579,9 +1619,8 @@ function drawBiTrend(){
       const end = new Date(d.getFullYear(), d.getMonth()+1, 0, 23,59,59,999);
       labels.push((d.getMonth()+1)+'月');
       ranges.push({ start: localDateStr(start), end: localDateStr(end), label: (d.getMonth()+1)+'月' });
-      let s = 0, c = 0;
-      (_biOrders||[]).forEach(o => { const t = orderTime(o); if(t && t >= start && t <= end){ s += Number(o.total_amount)||0; c++; } });
-      sums.push(Number(s.toFixed(2))); counts.push(c);
+      const agg = aggRange(start, end);
+      sums.push(Number(agg.s.toFixed(2))); counts.push(agg.c);
     }
   }else{
     const day = (now.getDay()+6)%7;
@@ -1591,9 +1630,8 @@ function drawBiTrend(){
       const end = new Date(start.getTime() + 6*86400000 + 86399999);
       labels.push((start.getMonth()+1)+'/'+start.getDate());
       ranges.push({ start: localDateStr(start), end: localDateStr(end), label: (start.getMonth()+1)+'/'+start.getDate() });
-      let s = 0, c = 0;
-      (_biOrders||[]).forEach(o => { const t = orderTime(o); if(t && t >= start && t <= end){ s += Number(o.total_amount)||0; c++; } });
-      sums.push(Number(s.toFixed(2))); counts.push(c);
+      const agg = aggRange(start, end);
+      sums.push(Number(agg.s.toFixed(2))); counts.push(agg.c);
     }
   }
   _charts.trend = new Chart(document.getElementById('cTrendBI'), { type:'line',
