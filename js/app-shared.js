@@ -747,6 +747,33 @@ function ensureChartLib() {
 window.ensureChartLib = ensureChartLib;
 
 // ------------------------------
+// 【按需加载】二维码库 qrcode.min.js（20KB）
+// 只有点「专属护照」看二维码时才用得上，没必要让所有人在首屏都下一个。
+// 用法与 ensureChartLib 一致：await 之后再判断 window.QRCode。
+// ------------------------------
+let _qrcodeLibPromise = null;
+function ensureQrcodeLib() {
+  if (window.QRCode) return Promise.resolve(window.QRCode);
+  if (_qrcodeLibPromise) return _qrcodeLibPromise;
+  _qrcodeLibPromise = new Promise((resolve, reject) => {
+    const s = document.createElement('script');
+    s.src = 'js/qrcode.min.js';
+    s.async = true;
+    s.onload = () => {
+      if (window.QRCode) { resolve(window.QRCode); return; }
+      _qrcodeLibPromise = null;
+      reject(new Error('qrcode.min.js 已加载但没有暴露 QRCode'));
+    };
+    s.onerror = () => {
+      _qrcodeLibPromise = null;
+      reject(new Error('qrcode.min.js 加载失败'));
+    };
+    document.head.appendChild(s);
+  });
+  return _qrcodeLibPromise;
+}
+
+// ------------------------------
 // 【缓存加载】员工、客户标签缓存
 // ------------------------------
 /**

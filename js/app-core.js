@@ -493,6 +493,8 @@ async function fetchValidOrders(staffId, minDays) {
 function invalidateOrderCache() {
   _orderCacheKey = '__none__';
   _orderCacheList = [];
+  // 订单/客户一变，BI 的客户画像缓存也要作废，否则审核完单回 BI 还是旧数字
+  window._biFactsCache = null;
 }
 
 // ==========================================
