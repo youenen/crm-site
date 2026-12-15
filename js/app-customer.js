@@ -2,6 +2,7 @@
 // app-customer.js - 客户管理、360画像、公海池
 // ==========================================
 let _custPage = 1, _custPageSize = (window.CONFIG?.RULES?.PAGE_SIZE) || 10, _custTotalCount = 0, _custLoading = false;
+let _custFilterSig = '', _custClampRetry = false;
 let _custGroup = 'all', _drillCustIds = null, _prefillCustInfo = null;
 let _profileCust = null, _profileVisits = [], _profileOrders = [], _profileOrderItems = [], _profileSops = [], _profileTickets = [], _profileFromCloud = false, _tempVisitCust = null, _profileAftersales = [];
 let isFillingCustomer = false;
@@ -22,6 +23,13 @@ async function loadCustomers(){
   const lc = (document.getElementById('custLC') || {}).value || '';
   const rfm = (document.getElementById('custRFM') || {}).value || '';
   const src = (document.getElementById('custSource') || {}).value || '';
+
+  // 筛选条件一变就回第 1 页。
+  // 否则停在第 3 页再切「新客/老客/RFM/渠道/下钻」，range(20,29) 会撞 PostgREST 416，
+  // 或者落在一个只有 1 页的集合上，列表就变成「加载失败 / 暂无数据」。
+  const _sig = [kw, lc, rfm, src, _custGroup, _drillCustIds ? `d${_drillCustIds.size}` : ''].join('|');
+  if (_sig !== _custFilterSig) { _custFilterSig = _sig; _custPage = 1; }
+
   const from = (_custPage - 1) * _custPageSize, to = from + _custPageSize - 1;
 
   // 构建过滤条件
@@ -99,10 +107,23 @@ async function loadCustomers(){
       }
     }
 
+    // 页码超出实际总页数（删客户/收窄筛选后）：拉回最后一页重取，别留一张空表
+    if (!_custRows.length && _custTotalCount > 0 && _custPage > 1 && !_custClampRetry) {
+      _custClampRetry = true;
+      _custPage = Math.max(1, Math.ceil(_custTotalCount / _custPageSize));
+      _custLoading = false;
+      loadCustomers().finally(() => { _custClampRetry = false; });
+      return;
+    }
+
     _custLoading = false; 
     renderCustomers(); // 正常渲染页码
 
   } catch (error) {
+    // 416：页码越界，直接回第 1 页重取（PostgREST 对越界 range 会报错而不是返回空）
+    if (/range not satisfiable|416|PGRST103/i.test(`${error?.message || ''} ${error?.code || ''}`) && _custPage > 1) {
+      _custPage = 1; _custLoading = false; loadCustomers(); return;
+    }
     toast('加载失败：'+error.message, 'error'); 
     _custLoading = false; 
   }
