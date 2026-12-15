@@ -1143,11 +1143,49 @@ async function loadBI(){
     }
     return all;
   };
-  const rows = await _fetchAllCust(); _biCustRows = rows;
+  const _RULES = (window.CONFIG && window.CONFIG.RULES) || {};
+  const ACTIVE_DAYS = _RULES.ACTIVE_DAYS || 90;
+  const FOLLOW_DAYS = _RULES.FOLLOW_DAYS || 180;
+  const LOST_DAYS   = _RULES.LOST_DAYS   || 365;
+
+  // 订单与客户画像两路并发：客户画像优先走聚合 RPC（一次往返、体积约 1/4），
+  // RPC 还没部署时自动回退老的整表拉取，功能不受影响。
+  const _ordersP = fetchValidOrders(staffSel || null, range > 0 ? range + 367 : 0);
+  const _factsP = (async () => {
+    try {
+      const { data, error } = await db.rpc('bi_customer_facts', {
+        p_staff: staffSel || null,
+        p_active_days: ACTIVE_DAYS,
+        p_follow_days: FOLLOW_DAYS,
+        p_lost_days: LOST_DAYS
+      });
+      if (error) { console.warn('bi_customer_facts 不可用，回退整表拉取：', error.message); return null; }
+      return data && Array.isArray(data.ids) ? data : null;
+    } catch (e) { console.warn('bi_customer_facts 异常，回退整表拉取：', e && e.message); return null; }
+  })();
+
+  const facts = await _factsP;
+  let rows, _actCodes = null, _rpcFollowFlags = null, _rpcRef = null;
+  if (facts && facts.ids.length) {
+    // 列式数组还原成轻量行对象（只保留图表/下钻真正用到的字段）
+    rows = facts.ids.map((id, i) => ({
+      id,
+      [S.cRFM]: (facts.rfm || [])[i] || '',
+      [S.cLC]:  (facts.lc  || [])[i] || '',
+      source:   (facts.src || [])[i] || '',
+      order_count: Number((facts.oc || [])[i] || 0)
+    }));
+    _actCodes = facts.act || [];
+    _rpcFollowFlags = facts.flw || [];
+    _rpcRef = { ids: facts.ref_ids || [], cnt: Number(facts.ref_cnt || 0), sum: Number(facts.ref_sum || 0) };
+    _biCustRows = rows;
+  } else {
+    rows = await _fetchAllCust(); _biCustRows = rows;
+  }
 
   // 拉取本地订单数据作为图表和明细的兜底
   // 同比要往前 365 天，所以窗口至少得覆盖「本区间 + 365」，否则同比区间是空的
-  _biOrders = await fetchValidOrders(staffSel || null, range > 0 ? range + 367 : 0);
+  _biOrders = await _ordersP;
 
   const now = new Date();
   const since = range ? new Date(Date.now() - range*86400000) : null;
@@ -1236,9 +1274,22 @@ async function loadBI(){
   const deals = rows.filter(r => dealCustIds.has(String(r.id)));
 
   let followCustIds = _followCache;
-  if(!followCustIds){
+  if(_actCodes){
+    // 聚合 RPC 已经带回每人「是否跟进过」的标记，不用再整表拉 followups
     followCustIds = new Set();
-    try{ const { data: fu } = await db.from(S.visit).select('customer_id'); (fu||[]).forEach(f => { if(f.customer_id != null) followCustIds.add(String(f.customer_id)); }); }catch(e){ console.warn('跟进记录加载失败', e.message); }
+    rows.forEach((r, i) => { if (_rpcFollowFlags[i]) followCustIds.add(String(r.id)); });
+    _followCache = followCustIds;
+  } else if(!followCustIds){
+    followCustIds = new Set();
+    // 分页拉全量：原来单次 select 会被 1000 行上限截断，「已跟进」漏斗会凭空少人
+    try{
+      for(let p = 0; p < 20; p++){
+        const { data: fu, error } = await db.from(S.visit).select('customer_id').order('customer_id', { ascending: true }).range(p*1000, p*1000+999);
+        if(error){ console.warn('跟进记录加载失败', error.message); break; }
+        (fu||[]).forEach(f => { if(f.customer_id != null) followCustIds.add(String(f.customer_id)); });
+        if((fu||[]).length < 1000) break;
+      }
+    }catch(e){ console.warn('跟进记录加载失败', e.message); }
     _followCache = followCustIds;
   }
 
@@ -1279,44 +1330,52 @@ async function loadBI(){
   // 「最后到店」只认 last_visit_staff_id 非空的记录：存量客户导入进来的
   // last_visit 是旧系统迁移值（2306 人集中在导入当天），不代表本店真实到店。
   // followups 目前无日期字段，暂只用于判断「是否互动过」，不参与天数计算。
-  const _RULES = (window.CONFIG && window.CONFIG.RULES) || {};
-  const ACTIVE_DAYS = _RULES.ACTIVE_DAYS || 90;
-  const FOLLOW_DAYS = _RULES.FOLLOW_DAYS || 180;
-  const LOST_DAYS   = _RULES.LOST_DAYS   || 365;
-
-  const _lastOrderAt = Object.create(null);
-  (_biOrders || []).forEach(o => {
-    const cid = String(o.customer_id || ''); if(!cid) return;
-    const t = orderTime(o); if(!t) return;
-    const ts = t.getTime();
-    if(!_lastOrderAt[cid] || ts > _lastOrderAt[cid]) _lastOrderAt[cid] = ts;
-  });
-
+  // 走聚合 RPC 时这些判定已在 SQL 里算好（act: 0待开发 1活跃 2待跟进 3沉睡 4流失），这里只做分桶。
   const actBuckets = { '待开发': [], '活跃': [], '待跟进': [], '沉睡': [], '流失': [] };
-  rows.forEach(r => {
-    const ts = [];
-    if(r.last_visit_staff_id && r.last_visit){
-      const t = new Date(r.last_visit); if(!isNaN(t.getTime())) ts.push(t.getTime());
-    }
-    const lo = _lastOrderAt[String(r.id)]; if(lo) ts.push(lo);
-    if(!ts.length){
-      // 有成交但拿不到订单日期（如订单被状态过滤），保守归入活跃，避免误判成待开发
-      if(Number(r.order_count) > 0) actBuckets['活跃'].push(r);
-      else actBuckets['待开发'].push(r);
-      return;
-    }
-    const gap = Math.floor((Date.now() - Math.max(...ts)) / 86400000);
-    if(gap <= ACTIVE_DAYS)       actBuckets['活跃'].push(r);
-    else if(gap <= FOLLOW_DAYS)  actBuckets['待跟进'].push(r);
-    else if(gap <= LOST_DAYS)    actBuckets['沉睡'].push(r);
-    else                         actBuckets['流失'].push(r);
-  });
+  const _ACT_NAMES = ['待开发', '活跃', '待跟进', '沉睡', '流失'];
+  if (_actCodes && _actCodes.length) {
+    rows.forEach((r, i) => {
+      const code = Number(_actCodes[i]);
+      actBuckets[_ACT_NAMES[code] || '待开发'].push(r);
+    });
+  } else {
+    const _lastOrderAt = Object.create(null);
+    (_biOrders || []).forEach(o => {
+      const cid = String(o.customer_id || ''); if(!cid) return;
+      const t = orderTime(o); if(!t) return;
+      const ts = t.getTime();
+      if(!_lastOrderAt[cid] || ts > _lastOrderAt[cid]) _lastOrderAt[cid] = ts;
+    });
+
+    rows.forEach(r => {
+      const ts = [];
+      if(r.last_visit_staff_id && r.last_visit){
+        const t = new Date(r.last_visit); if(!isNaN(t.getTime())) ts.push(t.getTime());
+      }
+      const lo = _lastOrderAt[String(r.id)]; if(lo) ts.push(lo);
+      if(!ts.length){
+        // 有成交但拿不到订单日期（如订单被状态过滤），保守归入活跃，避免误判成待开发
+        if(Number(r.order_count) > 0) actBuckets['活跃'].push(r);
+        else actBuckets['待开发'].push(r);
+        return;
+      }
+      const gap = Math.floor((Date.now() - Math.max(...ts)) / 86400000);
+      if(gap <= ACTIVE_DAYS)       actBuckets['活跃'].push(r);
+      else if(gap <= FOLLOW_DAYS)  actBuckets['待跟进'].push(r);
+      else if(gap <= LOST_DAYS)    actBuckets['沉睡'].push(r);
+      else                         actBuckets['流失'].push(r);
+    });
+  }
 
   const potentialRows = actBuckets['待开发'];
   const sourceMap = {};
   rows.forEach(r => { const k = r.source || '未填写'; sourceMap[k] = (sourceMap[k]||0)+1; });
-  const referralRows = rows.filter(r => r[S.cReferrer]);
-  const referralSum = referralRows.reduce((a,b) => a + (Number(b[S.cTotal])||0), 0);
+  const referralRows = _rpcRef
+    ? _rpcRef.ids.map(id => ({ id }))
+    : rows.filter(r => r[S.cReferrer]);
+  const referralSum = _rpcRef
+    ? _rpcRef.sum
+    : referralRows.reduce((a,b) => a + (Number(b[S.cTotal])||0), 0);
 
   document.getElementById('biK5').textContent = deals.length ? repeatRate+'%' : '0%';
   document.getElementById('biK5s').textContent = `周期内≥2单：${repeatDeals.length}/${deals.length} 位成交客户复购`;
