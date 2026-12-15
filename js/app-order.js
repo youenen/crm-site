@@ -747,7 +747,8 @@ function renderOrderActions(r) {
     if (status === '草稿' || status === '已驳回') {
       h += `<button class="link-btn blue" onclick="openAddOrder(null, '${oid}')">修改</button>`;
       h += `<button class="link-btn green" onclick="submitDraftOrder('${oid}')">提交审核</button>`;
-      if (status === '草稿') h += `<button class="link-btn danger" onclick="deleteOrder('${oid}')">删除</button>`;
+      // 草稿和被退回的单都可以删（只删自己名下，服务端再校验一次）
+      h += `<button class="link-btn danger" onclick="deleteOrder('${oid}')">删除</button>`;
     }
     if (status === '待审核') {
       h += `<button class="link-btn orange" onclick="recallOrderToDraft('${oid}')">撤回审核(返回草稿)</button>`;
@@ -836,12 +837,26 @@ async function recallOrderToDraft(orderId) {
 
 async function deleteOrder(orderId) {
   const oid = Number(orderId);
-  const r = _orderRows.find(x => String(x.id) === String(oid));
-  if (!r) return;
+  // 详情页可能是从客户画像里打开的，这张单不一定在当前列表里，取不到就单独查一次
+  let r = (_orderRows || []).find(x => String(x.id) === String(oid));
+  if (!r) {
+    const { data: row } = await db.from('orders')
+      .select('id, order_no, status, staff_user_id, customer_id, is_deleted')
+      .eq('id', oid).maybeSingle();
+    if (!row || row.is_deleted === true) { toast('订单不存在或已删除', 'error'); return; }
+    r = row;
+  }
   const curStatus = normStatus(r.status);
   
   if (!['已取消', '草稿', '已驳回'].includes(curStatus)) { toast('正常流转中的订单不可删除', 'warning'); return; }
-  if (!isAdmin() && curStatus !== '草稿') { toast('权限不足：销售只能删除自己的草稿', 'error'); return; }
+  // 销售：只能删自己名下的「草稿」和「被退回（已驳回）」；
+  // 「已取消」涉及业绩/提成冲销，交给店长/超管处理
+  if (!isAdmin()) {
+    const own = String(r.staff_user_id || '') === String((me && me.id) || '');
+    if (!own || !['草稿', '已驳回'].includes(curStatus)) {
+      toast('权限不足：销售只能删除自己的草稿或被退回的订单', 'error'); return;
+    }
+  }
   
   const ok = await appConfirm(`确定删除此订单？\n(删除后可在回收站恢复)`, { title: '删除订单', okText: '放入回收站' });
   if (!ok) return;
@@ -1975,6 +1990,7 @@ async function openOrderDetail(orderId) {
       <div style="display:flex;gap:8px;flex-wrap:wrap;">
         <button class="btn-primary" style="padding:8px 14px;border-radius:6px;" onclick="closeModal();openAddOrder(${order.customer_id == null ? 'null' : order.customer_id}, ${order.id})">✏️ 修改订单</button>
         ${isSales() ? `<button class="btn-secondary" style="padding:8px 14px;border-color:var(--success);color:var(--success);" onclick="closeModal();submitDraftOrder('${order.id}')">📤 直接提交审核</button>` : ''}
+        <button class="btn-secondary" style="padding:8px 14px;border-color:var(--danger);color:var(--danger);" onclick="deleteOrder('${order.id}')">🗑 删除</button>
       </div>
     </div>` : '';
 
