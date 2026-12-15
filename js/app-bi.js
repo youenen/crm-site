@@ -995,6 +995,11 @@ function applyTrendScope(){
 
 // 只负责画，不负责取数（数据可能来自驾驶舱聚合接口）
 function paintMiniTrend(list){
+  // 图表库按需加载：还没就绪就先拉库，加载完再画一次
+  if (!window.Chart) {
+    ensureChartLib().then(() => paintMiniTrend(list)).catch(e => console.warn('图表库加载失败', e));
+    return;
+  }
   applyTrendScope();
   const el = document.getElementById('cTrendMini');
   if (!el) return;
@@ -1054,6 +1059,11 @@ function paintMiniTrend(list){
 async function drawMiniTrend(retry = 0, filterStart=null, filterEnd=null) {
   const el = document.getElementById('cTrendMini');
   if (!el) return;
+
+  // 图表库按需加载：等库就绪再画，避免 rAF 重试 8 次就先放弃了
+  if (!window.Chart) {
+    try { await ensureChartLib(); } catch (e) { console.warn('图表库加载失败', e); return; }
+  }
 
   if (typeof Chart === 'undefined') {
     if (retry >= 8 || !el.offsetParent) return;
@@ -1334,6 +1344,11 @@ async function loadBI(){
 }
 
 function drawBICharts(rows, deals, newOld, staffCompare, biz){
+  if (!window.Chart) {
+    if (typeof ensureChartLib !== 'function') { console.warn('图表库未加载：app-shared.js 与 app-bi.js 版本不一致，请强制刷新（Ctrl+F5）'); return; }
+    ensureChartLib().then(() => drawBICharts(rows, deals, newOld, staffCompare, biz)).catch(e => console.warn('图表库加载失败', e));
+    return;
+  }
   if (typeof _charts !== 'undefined' && _charts) {
     Object.values(_charts).forEach(c => { try { c && c.destroy(); } catch(e){} });
   }
@@ -1476,6 +1491,11 @@ function renderBiTrendTabs(){
 function setBiTrendMode(k){ _biTrendMode = k; renderBiTrendTabs(); drawBiTrend(); }
 let _biTrendRetry = 0;
 function drawBiTrend(){
+  if (!window.Chart) {
+    if (typeof ensureChartLib !== 'function') { console.warn('图表库未加载：app-shared.js 与 app-bi.js 版本不一致，请强制刷新（Ctrl+F5）'); return; }
+    ensureChartLib().then(() => drawBiTrend()).catch(e => console.warn('图表库加载失败', e));
+    return;
+  }
   if(_charts && _charts.trend){ try { _charts.trend.destroy(); } catch(e){} _charts.trend = null; }
   if(typeof Chart === 'undefined'){
     if(_biTrendRetry++ >= 8) return;
@@ -1695,6 +1715,11 @@ function renderCommSummary(agg, month, isManagement, cfg = {}){
 function renderCommChart(agg){
   const el = document.getElementById('cCommRank');
   if(!el) return;
+  if(!window.Chart){
+    if (typeof ensureChartLib !== 'function') { console.warn('图表库未加载：app-shared.js 与 app-bi.js 版本不一致，请强制刷新（Ctrl+F5）'); return; }
+    ensureChartLib().then(() => renderCommChart(agg)).catch(e => console.warn('图表库加载失败', e));
+    return;
+  }
   if(typeof Chart === 'undefined') return;
   if(typeof Chart.getChart === 'function'){
     const inst = Chart.getChart(el);

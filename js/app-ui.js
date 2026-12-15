@@ -64,6 +64,9 @@ function switchPage(key, el){
   closeDrawer('editProfileMask','editProfileDrawer');
   closeModal();
   closeMoreSheet(); // 新增：关闭手机端的“更多”菜单
+
+  // 图表库（205KB）不再随首屏加载，切到驾驶舱/BI 时提前开始下载，等数据回来时基本已就绪
+  if ((key === 'cockpit' || key === 'bi') && typeof ensureChartLib === 'function') ensureChartLib();
   
   // 高亮侧边栏 & 底部导航
   document.querySelectorAll('.nav-item').forEach(n => n.classList.remove('active'));

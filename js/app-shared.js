@@ -718,6 +718,36 @@ function renderPager(el, o) {
 window.renderPager = renderPager;
 
 // ------------------------------
+// 【按需加载】图表库 Chart.js
+// 以前在 index.html 的 <head> 里同步引入（205KB），会阻塞首屏。
+// 现在改成第一次真要画图时才插 <script>，之后全局复用；并发调用共用同一个 Promise，不会重复下载。
+// 调用方约定：函数开头 if(!window.Chart){ ensureChartLib().then(()=>自己再跑一次); return; }
+// ------------------------------
+let _chartLibPromise = null;
+function ensureChartLib() {
+  if (window.Chart) return Promise.resolve(window.Chart);
+  if (_chartLibPromise) return _chartLibPromise;
+  _chartLibPromise = new Promise((resolve, reject) => {
+    const s = document.createElement('script');
+    // 相对路径：本地 file:// 验证和 Cloudflare Pages 都能用
+    s.src = 'js/chart.umd.min.js';
+    s.async = true;
+    s.onload = () => {
+      if (window.Chart) { resolve(window.Chart); return; }
+      _chartLibPromise = null; // 允许下次重试
+      reject(new Error('chart.umd.min.js 已加载但没有暴露 Chart'));
+    };
+    s.onerror = () => {
+      _chartLibPromise = null;
+      reject(new Error('chart.umd.min.js 加载失败（文件是否已上传到部署目录？）'));
+    };
+    document.head.appendChild(s);
+  });
+  return _chartLibPromise;
+}
+window.ensureChartLib = ensureChartLib;
+
+// ------------------------------
 // 【缓存加载】员工、客户标签缓存
 // ------------------------------
 /**
