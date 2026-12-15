@@ -781,7 +781,7 @@ async function openRejectOrder(orderId) {
       toast('订单已退回销售修改', 'success');
       loadOrders();
     },
-    body: `<div style="background:var(--danger-bg);color:var(--danger);padding:12px;border-radius:8px;margin-bottom:16px;font-size:13px;line-height:1.5;">⚠️ 退回后，销售将在列表看到“修改”和“提交审核”按钮。</div><div class="fg"><label>退回原因 *</label><textarea id="rejectReason" rows="3" placeholder="例如：折扣算错、旧料没加..."></textarea></div>`
+    body: `<div style="background:var(--danger-bg);color:var(--danger);padding:12px;border-radius:8px;margin-bottom:16px;font-size:13px;line-height:1.5;">⚠️ 退回后，销售在订单列表和订单详情页都能看到「修改」与「提交审核」，并在详情页顶部看到退回原因。</div><div class="fg"><label>退回原因 *</label><textarea id="rejectReason" rows="3" placeholder="例如：折扣算错、旧料没加..."></textarea></div>`
   });
 }
 
@@ -1957,9 +1957,31 @@ async function openOrderDetail(orderId) {
       </div>
     </div>` : '';
 
+  // 被退回 / 草稿单：详情页也要给编辑入口。
+  // 原来详情页只有「同款快开」，销售被退回后从详情页根本找不到改的地方，只能自己回到列表里试。
+  const _mine = !isSales() || String(order.staff_user_id) === String(me && me.id);
+  const _canEditHere = ['已驳回', '草稿'].includes(cur) && _mine;
+  // 退回原因写在 remark 里的 [店长退回：xxx]，多条时取最后一条
+  const _rejectHits = String(order.remark || '').match(/\[店长退回[：:]\s*([^\]]*)\]/g) || [];
+  const _rejectReason = _rejectHits.length ? _rejectHits[_rejectHits.length - 1].replace(/^\[店长退回[：:]\s*/, '').replace(/\]$/, '') : '';
+  const rejectBannerHtml = (cur === '已驳回') ? `
+    <div style="background:var(--danger-bg);border:1px solid #fca5a5;border-left:4px solid var(--danger);padding:12px;border-radius:6px;margin-bottom:16px;">
+      <div style="font-weight:700;color:var(--danger);font-size:14px;margin-bottom:4px;">↩️ 本单已被退回，改完再提交</div>
+      <div style="font-size:13px;color:var(--text-2);line-height:1.6;"><b>退回原因：</b>${_rejectReason ? esc(_rejectReason) : '（未填写）'}</div>
+    </div>` : '';
+  const editBarHtml = _canEditHere ? `
+    <div style="margin-top:20px;padding:12px 14px;background:#fff7ed;border:1px solid #fed7aa;border-radius:8px;">
+      <div style="font-size:12px;color:#b45309;margin-bottom:10px;">${cur === '已驳回' ? '按退回原因改好商品/金额后重新提交；确认没问题也可以直接提交审核' : '草稿单：可继续修改，改完提交审核'}</div>
+      <div style="display:flex;gap:8px;flex-wrap:wrap;">
+        <button class="btn-primary" style="padding:8px 14px;border-radius:6px;" onclick="closeModal();openAddOrder(${order.customer_id == null ? 'null' : order.customer_id}, ${order.id})">✏️ 修改订单</button>
+        ${isSales() ? `<button class="btn-secondary" style="padding:8px 14px;border-color:var(--success);color:var(--success);" onclick="closeModal();submitDraftOrder('${order.id}')">📤 直接提交审核</button>` : ''}
+      </div>
+    </div>` : '';
+
   openModal('订单明细 · ' + (order.order_no || ''), `
     <div style="margin-bottom:16px;">
       ${specialWarningHtml}
+      ${rejectBannerHtml}
       <div style="display:flex;justify-content:space-between;margin-bottom:8px;align-items:center;">
         <span style="color:var(--text-7);">客户</span><span style="font-weight:500;display:flex;align-items:center;gap:8px;">${esc(order.customers?.name || '-')}${customerBtn}</span>
       </div>
@@ -1982,6 +2004,7 @@ async function openOrderDetail(orderId) {
     
     <!-- 新增操作区 -->
     ${auditBarHtml}
+    ${editBarHtml}
     <div style="margin-top:20px; display:flex; justify-content:flex-end; gap:10px;">
       ${cur === '已完成' ? `
         <button class="btn-primary" style="background:var(--danger); padding:8px 16px; border-radius:6px;" 
