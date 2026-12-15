@@ -784,7 +784,9 @@ function updateCustBatchBar() {
     bar.style.display = 'flex';
     countEl.textContent = n + (_custSelectAllMode ? '（跨页全选）' : '');
   } else {
-    bar.style.display = 'none';
+    // 超管即使没勾选也保留这条栏，否则「按当前筛选全选」按钮会被一起藏起来、点不到
+    bar.style.display = isSuperAdmin() ? 'flex' : 'none';
+    countEl.textContent = '0';
     const master = document.getElementById('custSelectAll'); if (master) master.checked = false;
   }
 }
