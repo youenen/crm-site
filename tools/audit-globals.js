@@ -1,0 +1,87 @@
+// 上传前体检：全局命名冲突 / 内联处理器缺函数 / 重复 id
+// 用法：node .\tools\audit-globals.js
+// 背景：这套前端十几个 js 全在同一个全局作用域，顶层 const/let 会遮蔽别处 window.xxx 的函数，
+//       而且不报错、只是静默失效（2026-12-15 就因此让开单页客户搜索不过滤）。
+//       每次改完 js 跑一遍，输出为空即安全。
+const fs = require('fs');
+const path = require('path');
+const root = path.resolve(__dirname, '..');
+const order = (() => {
+  const html = fs.readFileSync(path.join(root, 'index.html'), 'utf8');
+  const list = [...html.matchAll(/<script\s+src="\.?\/?js\/(app-[\w.-]+\.js|config\.js)"/g)].map(m => m[1]);
+  return [...new Set(list)];
+})();
+if (!order.length) { console.error('没能从 index.html 里读出脚本顺序'); process.exit(2); }
+const src = {};
+order.forEach(f => { src[f] = fs.readFileSync(path.join(root, 'js', f), 'utf8'); });
+const html = fs.readFileSync(path.join(root, 'index.html'), 'utf8');
+
+const topDecl = {};
+function declScan(file, text) {
+  const re = /^(?:async\s+)?(?:const|let|var|function)\s+([A-Za-z_$][\w$]*)/gm;
+  let m;
+  while ((m = re.exec(text))) (topDecl[m[1]] = topDecl[m[1]] || []).push(file);
+}
+order.forEach(f => declScan(f, src[f]));
+const inlineScripts = [...html.matchAll(/<script(?![^>]*\bsrc=)[^>]*>([\s\S]*?)<\/script>/g)].map(m => m[1]);
+inlineScripts.forEach((s, i) => declScan('index.html#inline' + i, s));
+
+// 已确认属「有意为之」的撞名，不再报警（写清原因，避免下次又当成 bug 查一遍）
+const ALLOW = {
+  switchPage: 'app-aftersales.js 有意包装 window.switchPage（内部已保存原函数再调用）'
+};
+
+// 只统计「赋的是函数」的情况：= function / = (...) => / = async
+const winFn = {};
+const winVal = {};
+order.forEach(f => {
+  const re = /(?:window|self|globalThis)\.([A-Za-z_$][\w$]*)\s*=(?!=)\s*([^\n;]{0,40})/g;
+  let m;
+  while ((m = re.exec(src[f]))) {
+    const rhs = m[2].trim();
+    if (rhs === m[1] || rhs === m[1] + ',') continue; // window.X = X 这种同文件再导出，函数声明本身就已在 window 上，无害
+    const isFn = /^(async\s*)?function\b|^\(|^[A-Za-z_$][\w$]*\s*=>/.test(rhs);
+    (isFn ? winFn : winVal)[m[1]] = (isFn ? winFn : winVal)[m[1]] || [];
+    (isFn ? winFn : winVal)[m[1]].push(f);
+  }
+});
+
+// 内联事件处理器里调用的裸函数名
+const skip = new Set(['if', 'for', 'while', 'switch', 'return', 'typeof', 'new', 'function', 'catch',
+  'Number', 'String', 'parseInt', 'parseFloat', 'JSON', 'Math', 'Date', 'confirm', 'alert', 'prompt',
+  'Boolean', 'Array', 'Object', 'void', 'await', 'setTimeout', 'this', 'go']);
+const calls = {};
+const scanCalls = t => {
+  for (const c of t.matchAll(/(?:^|[^.\w$'"`])([A-Za-z_$][\w$]*)\s*\(/g)) {
+    if (!skip.has(c[1])) calls[c[1]] = (calls[c[1]] || 0) + 1;
+  }
+};
+for (const m of html.matchAll(/\bon(?:click|change|input|keyup|keydown|focus|blur|submit|mouseover)\s*=\s*"([^"]*)"/g)) scanCalls(m[1]);
+order.forEach(f => {
+  for (const m of src[f].matchAll(/\bon(?:click|change|input|keyup|keydown|focus|blur|mouseover)\s*=\\?["']([^"']{0,160})/g)) scanCalls(m[1]);
+});
+
+const known = new Set([...Object.keys(topDecl), ...Object.keys(winFn), ...Object.keys(winVal)]);
+let bad = 0;
+const say = (t, lines) => { if (lines.length) { bad += lines.length; console.log('\n■ ' + t); lines.forEach(l => console.log('  ' + l)); } };
+
+say('内联处理器调用了不存在的函数（点了会报错）',
+  Object.keys(calls).filter(n => !known.has(n)).sort());
+
+say('同一个 window.xxx 被多个文件赋成函数（后加载的覆盖前一个，静默失效）',
+  Object.entries(winFn).filter(([, v]) => new Set(v).size > 1).map(([n, v]) => n + ' <- ' + [...new Set(v)].join(', ')));
+
+say('顶层 const/let 与 window.xxx 撞名（裸名读到的是 const，改 window.xxx 不生效）',
+  Object.keys(topDecl)
+    .filter(n => (winFn[n] || winVal[n]) && !ALLOW[n])
+    .sort()
+    .map(n => n + '  (声明于 ' + [...new Set(topDecl[n])].join(', ') + '；另有 window.' + n + ' <- ' + [...new Set([...(winFn[n] || []), ...(winVal[n] || [])])].join(', ') + ')'));
+
+const ids = {};
+for (const m of html.matchAll(/\sid\s*=\s*"([^"]+)"/g)) ids[m[1]] = (ids[m[1]] || 0) + 1;
+say('index.html 里重复的 id（getElementById 只会拿到第一个）',
+  Object.entries(ids).filter(([, v]) => v > 1).map(([n, v]) => n + ' x' + v));
+
+if (!bad) console.log('\n✅ 未发现全局命名冲突 / 缺失函数 / 重复 id');
+else console.log('\n⚠️  共 ' + bad + ' 处可疑，逐条确认后再上传');
+console.log('（检查范围：' + order.join(' → ') + '）');

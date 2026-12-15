@@ -242,7 +242,37 @@ function lockExit(k) {
 }
 
 // 7. 弹窗与提示
+/**
+ * 把 PostgREST / Supabase 甩给前端的英文原始报错翻成人话。
+ * 店里的人看不懂 "new row violates row-level security policy for table ..."，
+ * 看到英文只会来问我们；翻成一句能自救的提示，绝大多数情况自己就知道该干嘛。
+ * 未命中任何规则时原样返回，绝不吞掉未知错误。
+ */
+function humanizeErr(msg) {
+  const s = String(msg == null ? '' : msg);
+  if (!s) return s;
+  const rules = [
+    [/row-level security|42501|permission denied|not authorized/i, '没有权限做这个操作（当前账号无权改动这条数据）'],
+    [/duplicate key|23505|already exists|unique constraint/i, '数据重复了：这条记录已经存在'],
+    [/violates foreign key|23503/i, '关联的数据已经不存在（可能被删掉了）'],
+    [/JWT expired|invalid JWT|jwt malformed|JWT is expired/i, '登录已过期，刷新页面重新登录'],
+    [/PGRST116|no rows returned|JSON object requested, multiple/i, '没找到这条数据（可能已被他人删除）'],
+    [/statement timeout|57014|canceling statement/i, '查询超时了，把时间范围缩小一点再试'],
+    [/Failed to fetch|NetworkError|Load failed|ERR_NETWORK/i, '网络断了，检查一下网络再试'],
+    [/Payload too large|exceeded the maximum/i, '上传的内容太大了，压缩一下再试']
+  ];
+  for (const [re, cn] of rules) {
+    if (!re.test(s)) continue;
+    // 保留调用方自己的前缀（"更新失败：" 这类），把后面的英文原文换成人话
+    const head = s.split(/[:：]/)[0].trim();
+    const keepHead = head && head.length <= 12 && !/[a-z]/i.test(head) ? head + '：' : '';
+    return keepHead + cn;
+  }
+  return s;
+}
+
 function toast(msg, type) {
+  if (type === 'error') msg = humanizeErr(msg);
   const box = document.createElement('div');
   box.className = 'toast toast-' + (type || 'success');
   box.textContent = msg;

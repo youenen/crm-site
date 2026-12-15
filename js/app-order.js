@@ -527,42 +527,76 @@ async function _bpConfirm() {
   await _approveOrdersByIds(rows);
 }
 
-// 逐单乐观锁更新 + 审计日志 + 关提醒
+// 批量更新（一条 SQL 改一批）+ 审计日志 + 关提醒
 async function _approveOrdersByIds(rows) {
   if (!rows.length) return;
   const btn = document.getElementById('btnBatchApprove');
   if (btn && btn.dataset.busy === '1') return;
   const oldText = btn ? btn.textContent : '';
-  if (btn) { btn.dataset.busy = '1'; btn.disabled = true; }
+  if (btn) { btn.dataset.busy = '1'; btn.disabled = true; btn.textContent = `审核中 0/${rows.length}`; }
 
   const fromStatusArr = _CN2EN['待审核'];
   const fails = [];
   const custIds = new Set();
   let done = 0;
 
+  // 先走「一条 UPDATE 改全部」：50 单只花 1 次网络往返（原先是 50 次串行，十几秒）。
+  // 「状态仍是待审核」这个条件保留在 where 里，乐观锁语义不变：被别人改过 / 已删除的单不命中，
+  // 下面按单列成「状态已被他人改动」。
+  // 万一整批被触发器或权限挡下来（批量时要么全成要么全不成），自动降级为逐单，保住「部分成功」。
+  let bulkRows = null;
   try {
-    for (const r of rows) {
-      if (btn) btn.textContent = `审核中 ${done + 1}/${rows.length}`;
-      const { data: upd, error: upErr } = await db.from('orders')
-        .update({ status: '已完成' })
-        .eq('id', r.id)
-        .eq('is_deleted', false)
-        .in('status', fromStatusArr)
-        .select('id, customer_id');
-      if (upErr) { fails.push(`${r.order_no}：${upErr.message}`); continue; }
-      if (!upd || !upd.length) { fails.push(`${r.order_no}：状态已被他人改动`); continue; }
-      done++;
-      if (r.customer_id) custIds.add(r.customer_id);
-      // 审计日志失败不阻断主流程（批量时日志量大，异步发）
+    const { data: upd, error: upErr } = await db.from('orders')
+      .update({ status: '已完成' })
+      .in('id', rows.map(r => r.id))
+      .eq('is_deleted', false)
+      .in('status', fromStatusArr)
+      .select('id, order_no, customer_id');
+    if (upErr) throw upErr;
+    bulkRows = upd || [];
+  } catch (e) {
+    console.warn('批量 UPDATE 失败，降级为逐单审核', e && e.message);
+    bulkRows = null;
+  }
+
+  if (bulkRows) {
+    const okSet = new Set(bulkRows.map(r => String(r.id)));
+    done = okSet.size;
+    bulkRows.forEach(r => { if (r.customer_id) custIds.add(r.customer_id); });
+    rows.forEach(r => { if (!okSet.has(String(r.id))) fails.push(`${r.order_no}：状态已被他人改动`); });
+    // 审计日志失败不阻断主流程（批量时日志量大，异步发）
+    bulkRows.forEach(r => {
       Promise.resolve()
         .then(() => logAudit('ORDER_STATUS', r.id, r.order_no || '', { from: '待审核', to: '已完成', batch: true }))
         .catch(e => console.warn('批量审核写审计日志失败', r.order_no, e));
+    });
+  } else {
+    // 逐单兜底：一单失败不影响其他单
+    let i = 0;
+    for (const r of rows) {
+      i++;
+      if (btn) btn.textContent = `审核中 ${i}/${rows.length}`;
+      try {
+        const { data: upd, error: upErr } = await db.from('orders')
+          .update({ status: '已完成' })
+          .eq('id', r.id)
+          .eq('is_deleted', false)
+          .in('status', fromStatusArr)
+          .select('id, customer_id');
+        if (upErr) { fails.push(`${r.order_no}：${upErr.message}`); continue; }
+        if (!upd || !upd.length) { fails.push(`${r.order_no}：状态已被他人改动`); continue; }
+        done++;
+        if (r.customer_id) custIds.add(r.customer_id);
+        Promise.resolve()
+          .then(() => logAudit('ORDER_STATUS', r.id, r.order_no || '', { from: '待审核', to: '已完成', batch: true }))
+          .catch(e => console.warn('批量审核写审计日志失败', r.order_no, e));
+      } catch (e) {
+        fails.push(`${r.order_no}：${(e && e.message) || e}`);
+      }
     }
-  } catch (e) {
-    toast('批量审核中断：' + (e?.message || e), 'error');
-  } finally {
-    if (btn) { btn.disabled = false; btn.textContent = oldText || '✅ 批量审核'; btn.dataset.busy = '0'; }
   }
+
+  if (btn) { btn.disabled = false; btn.textContent = oldText || '✅ 批量审核'; btn.dataset.busy = '0'; }
 
   invalidateOrderCache();
   // 与单条审核口径一致：这些客户若有超时未跟进提醒，一并关掉
@@ -2532,7 +2566,6 @@ function renderMobilePanel(data, kw = '') {
 }
 
 window.selectCustItem = function(id, text, points, isMobile = false) {
-  window.isFillingCustomer = true;
   const idEl = document.getElementById('oCustId'); if (idEl) idEl.value = id;
   
   const input = document.getElementById('oCustSearch');

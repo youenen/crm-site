@@ -637,8 +637,7 @@ window.pickPhoneCust = function (id) {
     }
     custSel.value = String(id);
     const inp = document.getElementById('oCustSearch');
-    // 和 selectCustItem 保持一致：标记为"程序回填中"，避免搜索框的监听把值冲掉
-    window.isFillingCustomer = true;
+    // 程序回填是直接给 input.value 赋值，不会触发 input 事件，不需要额外落地"回填中"标记
     if (inp) { inp.value = text; inp.style.color = '#333'; }
 
     const hint = document.getElementById('oCustPointsHint');
