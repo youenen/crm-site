@@ -1512,9 +1512,14 @@ function drawBICharts(rows, deals, newOld, staffCompare, biz){
       },
       onHover: (e,el) => { e.native.target.style.cursor = el.length ? 'pointer' : 'default'; } } });
 
+  // BCG 四象限：只画「有成交」的客户。
+  // 存量导入的 2000+ 客户里绝大多数是没成交过的线索（累计消费=0、成交=0），
+  // 全画上去会全部糊在原点，看着像一张空图。省略的人数写在标题里，不算丢数。
+  const _bcgPts = rows.filter(r => (Number(r[S.cTotal]) || 0) > 0 || (Number(r.order_count) || 0) > 0);
+  const _bcgSkip = Math.max(rows.length - _bcgPts.length, 0);
   _charts.bcg = new Chart(document.getElementById('cBCG'), { type:'bubble',
-    data: { datasets: [{ label:'客户分布', data: deals.map(r => { const spend = Number(r[S.cTotal])||0; const freq = Number(r.order_count)||0; return { x: spend/1000, y: freq, r: Math.sqrt(spend)/50, id: r.id, name: r[S.cName], spend, freq }; }), backgroundColor: 'rgba(26,115,232,.5)', borderColor: '#1a73e8' }] },
-    options: { plugins: { title: { display: true, text: 'BCG 客户价值四象限（点击查看画像）' },
+    data: { datasets: [{ label:'客户分布', data: _bcgPts.map(r => { const spend = Number(r[S.cTotal])||0; const freq = Number(r.order_count)||0; return { x: spend/1000, y: freq, r: Math.max(Math.sqrt(spend)/50, 3), id: r.id, name: r[S.cName], spend, freq }; }), backgroundColor: 'rgba(26,115,232,.5)', borderColor: '#1a73e8' }] },
+    options: { plugins: { title: { display: true, text: ['BCG 客户价值四象限（点击查看画像）', `画点 ${_bcgPts.length} 位有成交客户；另有 ${_bcgSkip} 位暂无成交（¥0 / 0 次）未画点`] },
       tooltip: { callbacks: { label: ctx => ctx.raw.name+': 累计¥'+fmt(ctx.raw.spend)+' · 成交'+ctx.raw.freq+'次' } } },
       scales: { x: { beginAtZero: true, title: { display: true, text: '累计消费 (千元)' } }, y: { beginAtZero: true, title: { display: true, text: '成交频次 (次)' } } }, maintainAspectRatio: false,
       onClick: (e,el) => { if(!el.length) return; const d = _charts.bcg.data.datasets[0].data[el[0].index]; if(d && d.id) openProfile(d.id); },
