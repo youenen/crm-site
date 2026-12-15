@@ -151,7 +151,9 @@ async function loadCustomers(){
 }
 
 // 客户搜索：输入即搜（300ms 防抖），回车立刻搜。原来只能按回车，2000+ 客户时体验很差。
-const debounceCustSearch = debounce(() => {
+// 注意：名字不能叫 debounceCustSearch —— app-order.js 里有 window.debounceCustSearch 给开单页
+// 的客户下拉用，顶层 const 会把它遮蔽掉，开单页搜客户就会失效。
+const debounceCustListSearch = debounce(() => {
   if (_drillCustIds) clearDrillFilter();
   loadCustomers();
 }, 300);
