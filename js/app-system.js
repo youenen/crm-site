@@ -399,6 +399,14 @@ function openSystemSettings(){
   <div style="flex:1;min-width:200px;"><div style="font-weight:600;margin-bottom:4px;color:var(--brand);">📦 按表选择性导出</div><div style="font-size:12px;color:var(--text-6);">勾选需要的业务表，单独导出为 JSON</div></div>
   <button class="btn-primary" style="background:var(--brand);flex-shrink:0;" onclick="openBackupSelectDialog()">选择表导出</button></div>
 
+  <div style="border:1px solid var(--success);border-radius:10px;padding:16px;display:flex;justify-content:space-between;align-items:center;background:var(--success-bg);flex-wrap:wrap;gap:10px;">
+  <div style="flex:1;min-width:200px;"><div style="font-weight:600;margin-bottom:4px;color:var(--success);">📤 一键导出客户 + 订单 CSV</div><div style="font-size:12px;color:var(--text-6);">两份 Excel 可直接打开的表，月底发老板、留档备份都方便</div></div>
+  <button class="btn-primary" style="background:var(--success);flex-shrink:0;" onclick="exportCustOrdersCSV()">导出 CSV</button></div>
+
+  <div style="border:1px solid #00897b;border-radius:10px;padding:16px;display:flex;justify-content:space-between;align-items:center;background:#e0f2f1;flex-wrap:wrap;gap:10px;">
+  <div style="flex:1;min-width:200px;"><div style="font-weight:600;margin-bottom:4px;color:#00897b;">🩺 一键数据体检</div><div style="font-size:12px;color:var(--text-6);">重复客户 / 无归属 / 重复待办 / 缺提成明细，一页看完并可勾选清理</div></div>
+  <button class="btn-primary" style="background:#00897b;flex-shrink:0;" onclick="openDataCheckup()">开始体检</button></div>
+
   <div style="border:1px solid var(--warn);border-radius:10px;padding:16px;display:flex;justify-content:space-between;align-items:center;background:#fffaf2;flex-wrap:wrap;gap:10px;">
   <div style="flex:1;min-width:200px;"><div style="font-weight:600;margin-bottom:4px;color:var(--warn);">📥 一键恢复数据</div><div style="font-size:12px;color:var(--text-6);">上传本地备份 JSON，可勾选部分表回灌</div></div>
   <button class="btn-primary" style="background:var(--warn);flex-shrink:0;" onclick="openRestoreDialog()">上传恢复</button></div>
@@ -1072,7 +1080,167 @@ async function exportSelectedTables(){
   toast('所选表已导出', 'success');
 }
 
+// ================== 3.4b 一键导出客户 + 订单 CSV / 数据体检 ==================
+function _csvCell(v){
+  const s = (v == null ? '' : String(v));
+  return /[",\n\r]/.test(s) ? '"' + s.replace(/"/g, '""') + '"' : s;
+}
+function _downloadCSV(lines, filename){
+  const blob = new Blob(['\ufeff' + lines.join('\r\n')], { type: 'text/csv;charset=utf-8' });
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement('a');
+  a.href = url; a.download = filename;
+  document.body.appendChild(a); a.click(); a.remove(); URL.revokeObjectURL(url);
+}
+// 分页拉全表（PostgREST 默认单次 1000 条上限，必须自己翻页）
+async function _fetchAllPages(table, cols, cap){
+  const out = []; const size = 1000; const max = cap || 30000;
+  for (let p = 0; p * size < max; p++){
+    const { data, error } = await db.from(table).select(cols).order('id', { ascending: true }).range(p * size, p * size + size - 1);
+    if (error) throw error;
+    const rows = data || []; out.push(...rows);
+    if (rows.length < size) break;
+  }
+  return out;
+}
+async function exportCustOrdersCSV(){
+  if (!isSuperAdmin() && !isAdmin() && !isFinance()) { toast('权限不足：仅超管/店长/财务可导出', 'error'); return; }
+  const ok = await appConfirm('将导出「客户」和「订单」两张 CSV 到本地，客户量大时需要十几秒。\n继续？', { title: '导出客户 + 订单 CSV', okText: '开始导出' });
+  if (!ok) return;
+  toast('正在拉取客户与订单…', 'warning');
+  try {
+    const [custs, orders] = await Promise.all([
+      _fetchAllPages('customers', '*'),
+      _fetchAllPages('orders', '*')
+    ]);
+    const day = todayLocal();
+
+    const custCols = ['id','name','phone','lifecycle','rfm','owner_id','source','birthday','last_visit','created_at','total_spend','current_points','order_count','is_deleted'];
+    const cLines = [custCols.join(',')];
+    custs.forEach(r => cLines.push(custCols.map(c => _csvCell(r[c])).join(',')));
+    _downloadCSV(cLines, `客户导出_${day}_${custs.length}条.csv`);
+
+    const orderCols = ['id','order_no','status','total_amount','customer_id','customer_name','created_at','created_by','sales_id','updated_at','is_special_audit'];
+    const oLines = [orderCols.join(',')];
+    orders.forEach(r => oLines.push(orderCols.map(c => _csvCell(r[c])).join(',')));
+    _downloadCSV(oLines, `订单导出_${day}_${orders.length}条.csv`);
+
+    toast(`✅ 已导出客户 ${custs.length} 条、订单 ${orders.length} 条`, 'success');
+  } catch (e) {
+    toast('导出失败：' + e.message, 'error');
+  }
+}
+
+let _checkupState = null;
+async function openDataCheckup(){
+  if (!isSuperAdmin() && !isAdmin()) { toast('权限不足：仅超管/店长可体检', 'error'); return; }
+  openModal('🩺 一键数据体检', '<div id="checkupBody"><div class="empty-state"><div class="empty-text">正在体检，约 5-15 秒…</div></div></div>');
+  const box = document.getElementById('checkupBody');
+  try {
+    const [custHead, orderHead] = await Promise.all([
+      db.from('customers').select('id', { count: 'exact', head: true }).eq('is_deleted', false),
+      db.from('orders').select('id', { count: 'exact', head: true })
+    ]);
+    const custs = await _fetchAllPages('customers', 'id, name, phone, owner_id, birthday, is_deleted');
+    const live = custs.filter(c => c.is_deleted !== true);
+
+    // ① 重复手机号
+    const phoneMap = {};
+    live.forEach(c => { const p = (c.phone || '').trim(); if (p) (phoneMap[p] = phoneMap[p] || []).push(c); });
+    const dupPhones = Object.values(phoneMap).filter(g => g.length > 1);
+
+    // ② 无归属客户
+    const noOwner = live.filter(c => c.owner_id == null);
+
+    // ③ 生日占位（1900-01-01 基本是导入占位）
+    const fakeBirth = live.filter(c => (c.birthday || '').slice(0, 10) === '1900-01-01');
+
+    // ④ 重复待办（同客户 + 同任务名，多条待完成）
+    const { data: sops } = await db.from('sop_tasks').select('id, customer_id, task_name, task_date, status').eq('status', '待完成').limit(3000);
+    const sopMap = {};
+    (sops || []).forEach(t => { const k = t.customer_id + '|' + t.task_name; (sopMap[k] = sopMap[k] || []).push(t); });
+    const dupSopGroups = Object.values(sopMap).filter(g => g.length > 1);
+    const dupSopExtraIds = [];
+    dupSopGroups.forEach(g => {
+      g.sort((a, b) => String(a.task_date).localeCompare(String(b.task_date)));
+      g.slice(1).forEach(t => dupSopExtraIds.push(t.id)); // 保留最早的一条，其余收起
+    });
+
+    // ⑤ 已完成订单缺提成明细
+    const { data: doneOrders } = await db.from('orders').select('id').eq('status', 'completed').limit(5000);
+    const { data: ciRows } = await db.from('commission_items').select('order_id').limit(10000);
+    const ciSet = new Set((ciRows || []).map(r => String(r.order_id)));
+    const missComm = (doneOrders || []).filter(o => !ciSet.has(String(o.id)));
+
+    // ⑥ 30 天前已处理告警
+    const cutoff = new Date(Date.now() - 30 * 86400000).toISOString();
+    const { data: oldWarns } = await db.from('sop_warnings').select('id').eq('status', '已处理').lt('created_at', cutoff).limit(2000);
+
+    _checkupState = { dupSopExtraIds, oldWarnIds: (oldWarns || []).map(w => w.id), dupPhones };
+
+    const row = (label, count, okText, extra) => `
+      <div style="display:flex;justify-content:space-between;align-items:center;gap:10px;padding:10px 12px;border:1px solid ${count > 0 ? 'var(--warn-light)' : 'var(--line-3)'};background:${count > 0 ? 'var(--warn-bg)' : '#fff'};border-radius:8px;margin-bottom:8px;">
+        <div style="font-size:13px;color:var(--text-2);">${label}${extra ? `<div style="font-size:11px;color:var(--text-5);margin-top:3px;">${extra}</div>` : ''}</div>
+        <div style="font-weight:700;font-size:15px;color:${count > 0 ? 'var(--warn)' : 'var(--success)'};white-space:nowrap;">${count > 0 ? count : okText}</div>
+      </div>`;
+
+    const usable = dupSopExtraIds.length > 0 || (oldWarns || []).length > 0;
+    box.innerHTML = `
+      <div style="font-size:12px;color:var(--text-5);margin-bottom:10px;">体检时间：${new Date().toLocaleString('zh-CN')}</div>
+      ${row('客户总数（未删除）', custHead.count || live.length, '—', '')}
+      ${row('订单总数', orderHead.count || 0, '—', '')}
+      ${row('① 重复手机号', dupPhones.length, '✅ 正常', dupPhones.length ? dupPhones.slice(0, 3).map(g => `${esc(g[0].name || '')} ${esc(g[0].phone)}×${g.length}`).join('；') : '')}
+      ${row('② 无归属客户', noOwner.length, '✅ 正常', noOwner.length ? '未分配归属顾问，BI 会算作待开发' : '')}
+      ${row('③ 生日占位（1900-01-01）', fakeBirth.length, '✅ 正常', fakeBirth.length ? '导入遗留占位，可让店长按需清空' : '')}
+      ${row('④ 重复待办（同客户同任务多条）', dupSopGroups.length, '✅ 正常', dupSopGroups.length ? `多出 ${dupSopExtraIds.length} 条可收起` : '')}
+      ${row('⑤ 已完成单缺提成明细', missComm.length, '✅ 正常', missComm.length ? '触发器可能没跑到，建议单独核对' : '')}
+      ${row('⑥ 30 天前已处理告警', (oldWarns || []).length, '✅ 正常', (oldWarns || []).length ? '可安全清理' : '')}
+      ${usable ? `
+      <div style="margin-top:14px;padding:12px;border:1px dashed var(--brand);border-radius:10px;background:var(--brand-bg);">
+        <div style="font-weight:600;font-size:13px;color:var(--brand);margin-bottom:8px;">🧹 可勾选清理</div>
+        ${dupSopExtraIds.length ? `<label style="display:flex;gap:8px;align-items:flex-start;font-size:13px;margin-bottom:8px;cursor:pointer;"><input type="checkbox" class="ck-clean" value="sop" checked style="margin-top:2px;"><span>收起重复待办 <b>${dupSopExtraIds.length}</b> 条（每组保留最早一条，其余标为「已完成」，不删数据）</span></label>` : ''}
+        ${(oldWarns || []).length ? `<label style="display:flex;gap:8px;align-items:flex-start;font-size:13px;margin-bottom:8px;cursor:pointer;"><input type="checkbox" class="ck-clean" value="warn" checked style="margin-top:2px;"><span>删除 30 天前已处理告警 <b>${(oldWarns || []).length}</b> 条</span></label>` : ''}
+        <button class="btn-primary" style="width:100%;padding:11px;background:var(--warn);" onclick="runCheckupCleanup()">执行勾选清理</button>
+      </div>` : ''}
+      <div style="display:flex;gap:8px;margin-top:12px;">
+        <button class="btn-secondary" style="flex:1;padding:10px;" onclick="openDataCheckup()">重新体检</button>
+        <button class="btn-secondary" style="flex:1;padding:10px;" onclick="openSystemSettings()">← 返回设置</button>
+      </div>`;
+  } catch (e) {
+    box.innerHTML = `<div class="empty-state"><div class="empty-text">体检失败：${esc(e.message)}</div></div>`;
+  }
+}
+async function runCheckupCleanup(){
+  if (!_checkupState) { toast('请先重新体检', 'warning'); return; }
+  const picks = [...document.querySelectorAll('.ck-clean:checked')].map(c => c.value);
+  if (!picks.length) { toast('没有勾选清理项', 'warning'); return; }
+  const ok = await appConfirm('确认执行以下清理？\n' + picks.map(p => p === 'sop' ? '· 收起重复待办' : '· 删除 30 天前已处理告警').join('\n'), { title: '数据清理', okText: '执行' });
+  if (!ok) return;
+  try {
+    if (picks.includes('sop') && _checkupState.dupSopExtraIds.length) {
+      const ids = _checkupState.dupSopExtraIds;
+      for (let i = 0; i < ids.length; i += 100) {
+        const { error } = await db.from('sop_tasks').update({ status: '已完成', updated_at: new Date().toISOString() }).in('id', ids.slice(i, i + 100));
+        if (error) throw error;
+      }
+      await logAudit('CHECKUP_CLEAN_SOP', 'multiple', `收起重复待办 ${ids.length} 条`);
+    }
+    if (picks.includes('warn') && _checkupState.oldWarnIds.length) {
+      const ids = _checkupState.oldWarnIds;
+      for (let i = 0; i < ids.length; i += 100) {
+        const { error } = await db.from('sop_warnings').delete().in('id', ids.slice(i, i + 100));
+        if (error) throw error;
+      }
+      await logAudit('CHECKUP_CLEAN_WARN', 'multiple', `删除 30 天前已处理告警 ${ids.length} 条`);
+    }
+    toast('✅ 清理完成', 'success');
+    _checkupState = null;
+    openDataCheckup();
+  } catch (e) { toast('清理失败：' + e.message, 'error'); }
+}
+
 async function clearAllData(){
+
   if(!isSuperAdmin()){ toast('无权限操作', 'error'); return; }
   if(prompt('⚠️ 将删除所有业务数据，不可恢复！\n输入 YES 继续：') !== 'YES'){ toast('已取消'); return; }
   if(prompt('最后确认：再输入一次 YES 执行清空：') !== 'YES'){ toast('已取消'); return; }

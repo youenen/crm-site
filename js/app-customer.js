@@ -2,12 +2,43 @@
 // app-customer.js - 客户管理、360画像、公海池
 // ==========================================
 let _custPage = 1, _custPageSize = (window.CONFIG?.RULES?.PAGE_SIZE) || 10, _custTotalCount = 0, _custLoading = false;
-let _custFilterSig = '', _custClampRetry = false;
+let _custFilterSig = '', _custClampRetry = false, _custRerun = false;
+let _custSelectAllMode = false, _custBatchCtx = null; // 跨页全选：勾的是「当前筛选」，不是 DOM 里的行
 let _custGroup = 'all', _drillCustIds = null, _prefillCustInfo = null;
 let _profileCust = null, _profileVisits = [], _profileOrders = [], _profileOrderItems = [], _profileSops = [], _profileTickets = [], _profileFromCloud = false, _tempVisitCust = null, _profileAftersales = [];
 let isFillingCustomer = false;
 
 const CUST_GROUPS = { new: ['潜客期','新客期','成长期'], old: ['成熟期'], dev: [] };
+
+// 统一的客户筛选条件：列表查询、跨页全选、批量修改共用同一份，避免三处口径漂移
+function applyCustFilters(q, ctx){
+  const c = ctx || {};
+  const kw  = c.kw  !== undefined ? c.kw  : ((document.getElementById('custSearch') || {}).value || '').trim();
+  const lc  = c.lc  !== undefined ? c.lc  : ((document.getElementById('custLC') || {}).value || '');
+  const rfm = c.rfm !== undefined ? c.rfm : ((document.getElementById('custRFM') || {}).value || '');
+  const src = c.src !== undefined ? c.src : ((document.getElementById('custSource') || {}).value || '');
+  const group = c.group !== undefined ? c.group : _custGroup;
+  const drilling = c.drilling !== undefined ? c.drilling : !!_drillCustIds;
+
+  q = q.eq('is_deleted', false);
+  if (isSales()) {
+    const isPhoneKw = /^1\d{10}$/.test(kw);
+    if (!isPhoneKw) q = q.eq(S.cOwner, me.id);
+  }
+  if (!drilling) {
+    if (lc) q = q.eq(S.cLC, lc);
+    if (rfm) q = q.eq(S.cRFM, rfm);
+    if (src && src !== '未填写') q = q.eq('source', src);
+    if (group === 'new') q = q.in(S.cLC, ['潜客期','新客期','成长期']);
+    else if (group === 'old') q = q.in(S.cLC, ['成熟期']);
+    else if (group === 'dev') q = q.is('last_visit_staff_id', null).or('order_count.is.null,order_count.eq.0');
+  }
+  if (kw) {
+    const safe = kw.replace(/[(),.!*%]/g, '');
+    if (safe) q = q.or(`${S.cName}.ilike.%${safe}%,${S.cPhone}.eq.${safe},member_card_no.ilike.%${safe}%`);
+  }
+  return q;
+}
 
 // ================== 1. 客户列表 ==================
 function setCustGroup(g, btn){
@@ -18,7 +49,11 @@ function setCustGroup(g, btn){
 }
 
 async function loadCustomers(){
-  if (_custLoading) return; _custLoading = true;
+  // 正在加载时又来一次（连按回车 / 边打字边触发）：记下来，等这次结束立刻用最新条件重跑，
+  // 不要直接丢弃，否则列表会停在上一个关键词的结果上。
+  if (_custLoading) { _custRerun = true; return; }
+  _custLoading = true;
+  const _finish = () => { _custLoading = false; if (_custRerun) { _custRerun = false; loadCustomers(); } };
   const kw = (document.getElementById('custSearch')?.value||'').trim();
   const lc = (document.getElementById('custLC') || {}).value || '';
   const rfm = (document.getElementById('custRFM') || {}).value || '';
@@ -28,31 +63,16 @@ async function loadCustomers(){
   // 否则停在第 3 页再切「新客/老客/RFM/渠道/下钻」，range(20,29) 会撞 PostgREST 416，
   // 或者落在一个只有 1 页的集合上，列表就变成「加载失败 / 暂无数据」。
   const _sig = [kw, lc, rfm, src, _custGroup, _drillCustIds ? `d${_drillCustIds.size}` : ''].join('|');
-  if (_sig !== _custFilterSig) { _custFilterSig = _sig; _custPage = 1; }
+  if (_sig !== _custFilterSig) {
+    _custFilterSig = _sig; _custPage = 1;
+    clearCustSelectAll(); // 条件变了，跨页全选的勾选范围也要作废，避免误改别的客户
+  }
 
   const from = (_custPage - 1) * _custPageSize, to = from + _custPageSize - 1;
 
-  // 构建过滤条件
-  const buildFilters = (q) => {
-    q = q.eq('is_deleted', false);
-    if(isSales()){
-      const isPhoneKw = /^1\d{10}$/.test(kw);
-      if (!isPhoneKw) q = q.eq(S.cOwner, me.id);
-    }
-    if(!_drillCustIds){
-      if(lc) q = q.eq(S.cLC, lc); 
-      if(rfm) q = q.eq(S.cRFM, rfm); 
-      if(src && src !== '未填写') q = q.eq('source', src);
-      if(_custGroup === 'new') q = q.in(S.cLC, ['潜客期','新客期','成长期']);
-      else if(_custGroup === 'old') q = q.in(S.cLC, ['成熟期']);
-      else if(_custGroup === 'dev') q = q.is('last_visit_staff_id', null).or('order_count.is.null,order_count.eq.0');
-    }
-    if(kw){ 
-      const safe = kw.replace(/[(),.!*%]/g, ''); 
-      if(safe) q = q.or(`${S.cName}.ilike.%${safe}%,${S.cPhone}.eq.${safe},member_card_no.ilike.%${safe}%`); 
-    }
-    return q;
-  };
+  // 过滤条件（与跨页全选、批量修改共用 applyCustFilters）
+  const _ctx = { kw, lc, rfm, src, group: _custGroup, drilling: !!_drillCustIds };
+  const buildFilters = (q) => applyCustFilters(q, _ctx);
 
   try {
     // 下钻：直接按 id 集合查库，而不是在当前分页的 10 条里过滤。
@@ -111,25 +131,38 @@ async function loadCustomers(){
     if (!_custRows.length && _custTotalCount > 0 && _custPage > 1 && !_custClampRetry) {
       _custClampRetry = true;
       _custPage = Math.max(1, Math.ceil(_custTotalCount / _custPageSize));
-      _custLoading = false;
-      loadCustomers().finally(() => { _custClampRetry = false; });
+      _custRerun = true;
+      _finish();
+      setTimeout(() => { _custClampRetry = false; }, 1200);
       return;
     }
 
-    _custLoading = false; 
     renderCustomers(); // 正常渲染页码
+    _finish();
 
   } catch (error) {
     // 416：页码越界，直接回第 1 页重取（PostgREST 对越界 range 会报错而不是返回空）
     if (/range not satisfiable|416|PGRST103/i.test(`${error?.message || ''} ${error?.code || ''}`) && _custPage > 1) {
-      _custPage = 1; _custLoading = false; loadCustomers(); return;
+      _custPage = 1; _custRerun = true; _finish(); return;
     }
     toast('加载失败：'+error.message, 'error'); 
-    _custLoading = false; 
+    _finish();
   }
 }
 
+// 客户搜索：输入即搜（300ms 防抖），回车立刻搜。原来只能按回车，2000+ 客户时体验很差。
+const debounceCustSearch = debounce(() => {
+  if (_drillCustIds) clearDrillFilter();
+  loadCustomers();
+}, 300);
+function custSearchKeydown(e){
+  if (e.key !== 'Enter') return;
+  e.preventDefault();
+  clearDrillFilter(); loadCustomers();
+}
+
 function drillToCustomers({ lc = '', rfm = '', source = '', ids = null, label = '', group = '' } = {}){
+
   // group 用于「无法用 id 列表表达」的大集合下钻（如待开发 2000+ 人）：
   // 2000 多个 id 拼进 .in() 会让 URL 超过 80KB 直接被拒，改走服务端条件筛选。
   _drillCustIds = ids ? new Set(ids.map(String)) : null;
@@ -210,7 +243,7 @@ function renderCustomers() {
     const pts = Number(r.current_points)||0;
 
     const checkboxTd = isSuper
-      ? `<td style="text-align:center;"><input type="checkbox" class="cust-row-check" value="${r.id}" onclick="updateCustBatchBar()" style="width:18px;height:18px;cursor:pointer;"></td>`
+      ? `<td style="text-align:center;"><input type="checkbox" class="cust-row-check" value="${r.id}" ${_custSelectAllMode ? 'checked' : ''} onclick="onCustRowCheck(this)" style="width:18px;height:18px;cursor:pointer;"></td>`
       : '';
 return `
   <tr ondblclick="if(event.target.closest('button') || event.target.closest('a') || event.target.closest('input')) return; openProfile('${r.id}');" 
@@ -253,9 +286,13 @@ return `
   }).join('');
 
   batchBar.innerHTML = `
-    <div style="font-size:14px; font-weight:600; color:var(--brand);">已选择 <span id="custSelectedCount">0</span> 位客户</div>
+    <div style="display:flex; align-items:center; gap:10px; flex-wrap:wrap;">
+      <span style="font-size:14px; font-weight:600; color:var(--brand);">已选择 <span id="custSelectedCount">0</span> 位客户</span>
+      <button id="custSelectAllFilterBtn" onclick="toggleSelectAllFilteredCust()" style="padding:5px 12px; font-size:12px; border-radius:6px; border:1px solid #1a73e8; background:#fff; color:#1a73e8; cursor:pointer; white-space:nowrap;">☑️ 按当前筛选全选（${_custTotalCount} 位）</button>
+    </div>
     <button class="btn-primary" style="padding:6px 16px; font-size:13px;" onclick="openBatchEditCust()">批量修改资料</button>
   `;
+  updateCustBatchBar(); // 重建 innerHTML 后把跨页全选的选中态/文案恢复回去
 
   renderPager(pager, {
     total: _custTotalCount, page: _custPage, size: _custPageSize,
@@ -703,21 +740,92 @@ function importCustomers(file){
 
 // ================== 5. 批量操作 ==================
 function toggleAllCustSelect(master) {
+  if (master && !master.checked) _custSelectAllMode = false; // 取消表头勾 = 同时清掉跨页全选
   const checks = document.querySelectorAll('.cust-row-check');
-  checks.forEach(c => c.checked = master.checked);
+  checks.forEach(c => c.checked = !!(master && master.checked));
+  updateCustBatchBar();
+}
+function clearCustSelectAll() {
+  if (!_custSelectAllMode) return;
+  _custSelectAllMode = false; _custBatchCtx = null;
+  updateCustBatchBar();
+}
+// 按当前筛选一次性全选（跨页）：勾选范围 = 服务端筛选条件，而不是当前 DOM 的这 10 行
+function selectAllFilteredCust() {
+  if (!_custTotalCount) { toast('当前筛选没有客户', 'warning'); return; }
+  _custSelectAllMode = true;
+  _custBatchCtx = {
+    kw: (document.getElementById('custSearch')?.value || '').trim(),
+    lc: (document.getElementById('custLC') || {}).value || '',
+    rfm: (document.getElementById('custRFM') || {}).value || '',
+    src: (document.getElementById('custSource') || {}).value || '',
+    group: _custGroup,
+    drilling: !!_drillCustIds,
+    sig: _custFilterSig
+  };
+  document.querySelectorAll('.cust-row-check').forEach(c => c.checked = true);
+  const master = document.getElementById('custSelectAll'); if (master) master.checked = true;
   updateCustBatchBar();
 }
 function updateCustBatchBar() {
-  const checked = document.querySelectorAll('.cust-row-check:checked');
   const bar = document.getElementById('custBatchBar'); const countEl = document.getElementById('custSelectedCount');
   if (!bar || !countEl) return;
-  if (checked.length > 0) { bar.style.display = 'flex'; countEl.textContent = checked.length; } 
-  else { bar.style.display = 'none'; const master = document.getElementById('custSelectAll'); if (master) master.checked = false; }
+  const checked = document.querySelectorAll('.cust-row-check:checked').length;
+  const n = _custSelectAllMode ? _custTotalCount : checked;
+  const allBtn = document.getElementById('custSelectAllFilterBtn');
+  if (allBtn) {
+    allBtn.textContent = _custSelectAllMode
+      ? `✅ 已按当前筛选全选 ${n} 位（点此取消）`
+      : `☑️ 按当前筛选全选（${_custTotalCount} 位）`;
+    allBtn.style.background = _custSelectAllMode ? '#1a73e8' : '#fff';
+    allBtn.style.color = _custSelectAllMode ? '#fff' : '#1a73e8';
+  }
+  if (n > 0) {
+    bar.style.display = 'flex';
+    countEl.textContent = n + (_custSelectAllMode ? '（跨页全选）' : '');
+  } else {
+    bar.style.display = 'none';
+    const master = document.getElementById('custSelectAll'); if (master) master.checked = false;
+  }
+}
+function toggleSelectAllFilteredCust() {
+  if (_custSelectAllMode) { clearCustSelectAll(); return; }
+  selectAllFilteredCust();
+}
+// 单行勾选：如果在「按筛选全选」状态下取消了一行，就自动退回普通勾选，避免误改全量
+function onCustRowCheck(el) {
+  if (_custSelectAllMode && el && !el.checked) { _custSelectAllMode = false; _custBatchCtx = null; }
+  updateCustBatchBar();
+}
+// 把「勾选 / 跨页全选」解析成真正要改的 id 列表（全选状态下去服务端取，最多 2 万条保护）
+async function _resolveBatchCustIds() {
+  if (!_custSelectAllMode) {
+    return Array.from(document.querySelectorAll('.cust-row-check:checked')).map(c => Number(c.value));
+  }
+  if (_drillCustIds && _drillCustIds.size) return [..._drillCustIds].map(Number);
+  const ids = []; const pageSize = 1000;
+  for (let p = 0; p < 20; p++) {
+    let q = db.from(S.cust).select('id');
+    q = applyCustFilters(q, _custBatchCtx);
+    const { data, error } = await q.range(p * pageSize, p * pageSize + pageSize - 1);
+    if (error) throw error;
+    const got = (data || []).map(r => Number(r.id));
+    ids.push(...got);
+    if (got.length < pageSize) break;
+  }
+  return ids;
 }
 async function openBatchEditCust() {
   if (!isSuperAdmin()) { toast('权限不足，仅超级管理员可操作', 'error'); return; }
-  const checked = document.querySelectorAll('.cust-row-check:checked'); if (checked.length === 0) return;
-  const ids = Array.from(checked).map(c => Number(c.value));
+  let ids;
+  if (_custSelectAllMode && !_drillCustIds) {
+    ids = null; // 服务端直接按筛选条件改，不逐条发 id
+    if (!_custTotalCount) return;
+  } else {
+    const checked = document.querySelectorAll('.cust-row-check:checked'); if (checked.length === 0) return;
+    ids = Array.from(checked).map(c => Number(c.value));
+  }
+  const targetCount = _custSelectAllMode ? _custTotalCount : ids.length;
   if (!_staffRows || !_staffRows.length) await loadStaffCache();
   await loadAllTags();
 
@@ -725,7 +833,7 @@ async function openBatchEditCust() {
   const tagOpts = (_allTags || []).map(t => `<option value="${t.id}">${esc(t.name)} (${esc(t.category)})</option>`).join('');
 
   openFormDrawer({
-    title: `✏️ 批量修改客户 (${ids.length} 位)`, submitText: '确认批量修改', accent: '#1a73e8',
+    title: `✏️ 批量修改客户 (${targetCount} 位)`, submitText: '确认批量修改', accent: '#1a73e8',
     onConfirm: async () => {
       const newOwner = document.getElementById('batchOwner').value;
       const newVisitor = document.getElementById('batchVisitor').value;
@@ -734,7 +842,7 @@ async function openBatchEditCust() {
       const newTagId = document.getElementById('batchTag').value;
 
       if (!newOwner && !newVisitor && !newSource && !newNativePlace && !newTagId) { toast('请至少选择或填写一项要修改的内容', 'warning'); return; }
-      const ok = await appConfirm(`确认将选中的 ${ids.length} 位客户资料进行批量修改？\n${newTagId ? '注意：标签操作将追加，不会覆盖原有标签。' : ''}`, { title: '批量修改', okText: '确认执行' });
+      const ok = await appConfirm(`确认将${_custSelectAllMode ? '「当前筛选全部」' : '选中的'} ${targetCount} 位客户资料进行批量修改？\n${newTagId ? '注意：标签操作将追加，不会覆盖原有标签。' : ''}`, { title: '批量修改', okText: '确认执行' });
       if (!ok) return;
 
       const btn = document.querySelector('.btn-primary'); if (btn) { btn.disabled = true; btn.textContent = '处理中...'; }
@@ -745,32 +853,42 @@ async function openBatchEditCust() {
         if (newSource) updateData.source = newSource;
         if (newNativePlace) updateData.native_place = newNativePlace;
 
+        // 跨页全选且非下钻：一条带筛选条件的 UPDATE 直接改服务端，不用逐条发 id
         if (Object.keys(updateData).length > 0) {
-          for (let i = 0; i < ids.length; i += 50) {
-            const chunk = ids.slice(i, i + 50);
-            const { error } = await db.from(S.cust).update(updateData).in('id', chunk);
+          if (ids === null) {
+            let uq = db.from(S.cust).update(updateData);
+            uq = applyCustFilters(uq, _custBatchCtx);
+            const { error } = await uq;
             if (error) throw error;
+          } else {
+            for (let i = 0; i < ids.length; i += 50) {
+              const chunk = ids.slice(i, i + 50);
+              const { error } = await db.from(S.cust).update(updateData).in('id', chunk);
+              if (error) throw error;
+            }
           }
         }
 
         if (newTagId) {
-          const { data: existingTags } = await db.from('customer_tags').select('customer_id, tag_id').in('customer_id', ids);
-          const insertData = [];
-          ids.forEach(cid => {
-            const hasTag = (existingTags || []).some(et => Number(et.customer_id) === cid && Number(et.tag_id) === Number(newTagId));
-            if (!hasTag) insertData.push({ customer_id: cid, tag_id: Number(newTagId) });
-          });
-          if (insertData.length > 0) { const { error: tagErr } = await db.from('customer_tags').insert(insertData); if (tagErr) throw tagErr; }
+          if (!ids) ids = await _resolveBatchCustIds(); // 标签要按人插，先取回 id
+          for (let i = 0; i < ids.length; i += 200) {
+            const chunk = ids.slice(i, i + 200);
+            const { data: existingTags } = await db.from('customer_tags').select('customer_id, tag_id').in('customer_id', chunk).eq('tag_id', Number(newTagId));
+            const have = new Set((existingTags || []).map(et => Number(et.customer_id)));
+            const insertData = chunk.filter(cid => !have.has(Number(cid))).map(cid => ({ customer_id: Number(cid), tag_id: Number(newTagId) }));
+            if (insertData.length > 0) { const { error: tagErr } = await db.from('customer_tags').insert(insertData); if (tagErr) throw tagErr; }
+          }
         }
 
-        await logAudit('BATCH_EDIT_CUSTOMERS', 'multiple', `批量修改了${ids.length}位客户`, { updateData, tagId: newTagId });
-        toast(`✅ 成功批量修改 ${ids.length} 位客户`, 'success');
+        await logAudit('BATCH_EDIT_CUSTOMERS', 'multiple', `批量修改了${targetCount}位客户${_custSelectAllMode ? '（按筛选全选）' : ''}`, { updateData, tagId: newTagId, scope: _custSelectAllMode ? 'filtered' : 'picked' });
+        toast(`✅ 成功批量修改 ${targetCount} 位客户`, 'success');
+        _custSelectAllMode = false; _custBatchCtx = null;
         closeFormDrawer(); _custTagMap = {}; loadCustomers();
       } catch (e) { toast('批量修改失败：' + e.message, 'error'); if (btn) { btn.disabled = false; btn.textContent = '确认批量修改'; } }
     },
     body: `
       <div style="background:var(--warn-bg); color:var(--warn); padding:12px; border-radius:8px; margin-bottom:16px; font-size:13px; line-height:1.5;">
-        ⚠️ 你正在批量修改 <b>${ids.length}</b> 位客户的资料。<br>留空的输入框或下拉框将<b>保持原样不变</b>。
+        ⚠️ 你正在批量修改 <b>${targetCount}</b> 位客户的资料${_custSelectAllMode ? '（已按当前筛选跨页全选）' : ''}。<br>留空的输入框或下拉框将<b>保持原样不变</b>。
       </div>
       <div class="fg-row">
         <div class="fg"><label>修改归属销售</label><select id="batchOwner"><option value="">-- 不修改 --</option>${staffOpts}</select></div>

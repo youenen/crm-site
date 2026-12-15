@@ -181,6 +181,7 @@
     <div style="font-size:15px;font-weight:600;color:var(--text);">业绩提成报表</div>
     <div style="display:flex;gap:8px;align-items:center;">
       <select id="commMonthSel" onchange="loadCommissionReport()" style="padding:6px 10px;border:1px solid var(--line);border-radius:8px;font-size:12px;max-width:180px;"></select>
+      <button id="exportStaffRankBtn" onclick="exportStaffRank()" style="padding:6px 12px;border:1px solid var(--line);border-radius:8px;background:#fff;font-size:12px;cursor:pointer;">📥 导出业绩排行</button>
       <span id="exportCommBtn"></span>
     </div>
   </div>
@@ -204,7 +205,7 @@
 <div class="perm-tip" id="custPermTip">🔒 销售顾问仅可编辑本人创建的客户；店长可编辑全部客户。</div>
 <div class="filter-bar">
 <div class="search-wrap">
-  <input type="text" id="custSearch" placeholder="搜索姓名 / 手机 / 会员号 / 标签..." onkeydown="if(event.key==='Enter'){clearDrillFilter();loadCustomers()}">
+  <input type="text" id="custSearch" placeholder="搜索姓名 / 手机 / 会员号 / 标签..." oninput="debounceCustSearch();document.getElementById('clearCustSearch').style.display=this.value?'inline':'none'" onkeydown="custSearchKeydown(event)">
   <span id="clearCustSearch" onclick="clearCustSearch()" style="display:none;">✕</span>
 </div>
 <select id="custLC" onchange="clearDrillFilter();loadCustomers()"><option value="">全部生命周期</option><option>潜客期</option><option>新客期</option><option>成长期</option><option>成熟期</option><option>衰退期</option><option>流失期</option></select>

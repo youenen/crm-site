@@ -364,7 +364,7 @@ async function renderSOPTasks() {
 
       let q2 = db.from('sop_tasks').select('id, task_name, customer_id, customer_name, created_at, task_date, status, script_snippet, assignee_email, assignee_user_id').eq('status', '待完成');
 
-      const [res1, res2] = await Promise.all([ q1.order('task_date', { ascending: false }), q2.order('task_date', { ascending: false }) ]);
+      const [res1, res2] = await Promise.all([ q1.order('task_date', { ascending: false }).limit(800), q2.order('task_date', { ascending: false }).limit(800) ]);
       if (res1.error) throw new Error(res1.error.message);
       if (res2.error) throw new Error(res2.error.message);
 
@@ -373,7 +373,7 @@ async function renderSOPTasks() {
       rawSopList = all.filter(x => { if (seen.has(x.id)) return false; seen.add(x.id); return true; });
       rawSopList.sort((a, b) => new Date(b.task_date) - new Date(a.task_date));
     } else {
-      const { data, error } = await db.from('sop_tasks').select('id, task_name, customer_id, customer_name, created_at, task_date, status, script_snippet, assignee_email, assignee_user_id').eq('status', '待完成').order('task_date', { ascending: false });
+      const { data, error } = await db.from('sop_tasks').select('id, task_name, customer_id, customer_name, created_at, task_date, status, script_snippet, assignee_email, assignee_user_id').eq('status', '待完成').order('task_date', { ascending: false }).limit(1500);
       if (error) throw new Error(error.message);
       rawSopList = data || [];
     }
@@ -549,7 +549,7 @@ async function renderWarnings(){
     await purgeOldWarnings(30);
 
     let list = [];
-    const { data: warns } = await db.from('sop_warnings').select('*').neq('status','已处理').order('created_at',{ascending:false});
+    const { data: warns } = await db.from('sop_warnings').select('*').neq('status','已处理').order('created_at',{ascending:false}).limit(500);
     if(warns) list = warns;
 
     // 超时判定与卡片同一口径：以 task_date（计划日期）为基准，超期满 2 天才进告警
@@ -1255,7 +1255,15 @@ async function loadBI(){
   let sopDone = 0, sopTotal = 0;
   if(_sopCache){ sopDone = _sopCache.done; sopTotal = _sopCache.total; }
   else{
-    try{ const { data: st } = await db.from('sop_tasks').select('status'); (st||[]).forEach(t => { sopTotal++; if(t.status === '已完成') sopDone++; }); }catch(e){ console.warn('SOP 任务加载失败', e.message); }
+    // 用两次 head count 算完成率，别再整表拉 status（任务多了会把首屏拖住）
+    try{
+      const [doneRes, allRes] = await Promise.all([
+        db.from('sop_tasks').select('id', { count: 'exact', head: true }).eq('status', '已完成'),
+        db.from('sop_tasks').select('id', { count: 'exact', head: true })
+      ]);
+      sopDone = doneRes.count || 0;
+      sopTotal = allRes.count || 0;
+    }catch(e){ console.warn('SOP 任务加载失败', e.message); }
     _sopCache = { done: sopDone, total: sopTotal };
   }
   const sopRate = sopTotal ? Math.round(sopDone/sopTotal*100) : 0;
@@ -1568,6 +1576,37 @@ async function exportBI(){
 
 function renderExportBIBtn(){ renderSuperAdminBtn('exportBIBtn', '📥 导出客户报表', 'exportBI()'); }
 
+// 员工业绩排行导出（复用当前已加载的提成数据，不再打后端）
+function exportStaffRank(){
+  const rows = (_commLastRows || []).slice();
+  if (!rows.length) { toast('当前月份没有可导出的业绩数据', 'warning'); return; }
+  const month = _commReportMonth || _commCurMonth();
+  const prevMap = window._commPrevByStaff || {};
+  const q = v => { const s = (v == null ? '' : String(v)); return /[",\n]/.test(s) ? '"' + s.replace(/"/g, '""') + '"' : s; };
+  const head = ['排名','员工','角色','订单数','业绩额','计价提成','计件提成','金条提成','提成合计',(window._commPrev?.month || '上月') + '提成','环比'];
+  const lines = [head.join(',')];
+  rows.sort((a, b) => b.commission_amount - a.commission_amount).forEach((r, i) => {
+    const prev = Number(prevMap[String(r.staff_user_id)] || 0);
+    const mom = prev > 0 ? Math.round((r.commission_amount - prev) / prev * 100) + '%' : '—';
+    lines.push([
+      i + 1, q(r.staff_name), q(r.staff_role), r.order_count,
+      r.base_amount.toFixed(2), r.comm_weight.toFixed(2), r.comm_piece.toFixed(2), r.comm_gold.toFixed(2), r.commission_amount.toFixed(2),
+      prev.toFixed(2), mom
+    ].join(','));
+  });
+  const totalComm = rows.reduce((s, r) => s + r.commission_amount, 0);
+  const totalBase = rows.reduce((s, r) => s + r.base_amount, 0);
+  lines.push(['合计', '', '', rows.reduce((s, r) => s + r.order_count, 0), totalBase.toFixed(2), '', '', '', totalComm.toFixed(2), '', ''].join(','));
+
+  const blob = new Blob(['\ufeff' + lines.join('\r\n')], { type: 'text/csv;charset=utf-8' });
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement('a');
+  a.href = url; a.download = `员工业绩排行_${month}.csv`;
+  document.body.appendChild(a); a.click(); a.remove(); URL.revokeObjectURL(url);
+  toast(`已导出 ${month} 员工业绩排行（${rows.length} 人）`, 'success');
+}
+
+
 // ================== 3. 业绩提成报表 ==================
 let _commReportMonth = null;
 let _commLastRows = [];
@@ -1632,6 +1671,11 @@ async function loadCommissionReport() {
   if (tableBody)  tableBody.innerHTML  = '<tr><td colspan="8" style="text-align:center;padding:30px;color:var(--text-5);">加载数据中...</td></tr>';
 
   try {
+    const _prevMonth = (() => { const [y, m] = month.split('-').map(Number); const d = new Date(y, m - 2, 1); return d.getFullYear() + '-' + pad2(d.getMonth() + 1); })();
+    // 上月数据并行取：一份给「环比」卡片和排行导出，失败也不影响主报表
+    const _prevP = _callAppApi({ module: 'report', action: 'get_commission_report', year_month: _prevMonth })
+      .catch(() => null);
+
     const resp = await _callAppApi({ module: 'report', action: 'get_commission_report', year_month: month });
     if (!resp || !Array.isArray(resp.list)) throw new Error('后端返回数据格式异常（缺少 list 字段）');
     const data = resp.list;
@@ -1639,7 +1683,26 @@ async function loadCommissionReport() {
     const agg = aggregateCommission(data);
     _commLastRows = agg;
 
-    const { data: cfgRow } = await db.from('commission_settings').select('*').maybeSingle();
+    const prevResp = await _prevP;
+    const _prevAll = (prevResp && Array.isArray(prevResp.list)) ? prevResp.list : [];
+    window._commPrev = (!isManagement && me)
+      ? {
+          month: _prevMonth,
+          storeAmount: 0,
+          comm: _prevAll.filter(r => String(r.staff_user_id) === String(me.id)).reduce((s, r) => s + Number(r.commission_amount || 0), 0),
+          amount: _prevAll.filter(r => String(r.staff_user_id) === String(me.id)).reduce((s, r) => s + Number(r.base_amount || 0), 0)
+        }
+      : {
+          month: _prevMonth,
+          storeAmount: _prevAll.reduce((s, r) => s + Number(r.base_amount || 0), 0),
+          comm: _prevAll.reduce((s, r) => s + Number(r.commission_amount || 0), 0),
+          amount: _prevAll.reduce((s, r) => s + Number(r.base_amount || 0), 0)
+        };
+    // 每位员工的上月提成，供表格/导出算环比
+    window._commPrevByStaff = {};
+    _prevAll.forEach(r => { const k = String(r.staff_user_id); window._commPrevByStaff[k] = (window._commPrevByStaff[k] || 0) + Number(r.commission_amount || 0); });
+
+    const { data: cfgRow } = await db.from('commission_settings').select('*').eq('id', 1).maybeSingle();
     _commCfg = cfgRow || {};
 
     // 全店业绩基数只有管理岗算店长/行政提成时才用得到（那两张卡片仅管理岗显示）。
@@ -1704,11 +1767,29 @@ function renderCommSummary(agg, month, isManagement, cfg = {}){
     </div>`;
   }
 
+  // 环比上月：提成 + 业绩两条线，缺上月数据时显示「—」
+  const _prev = window._commPrev || null;
+  const prevCommAmt = Number(_prev?.comm || 0);
+  const prevBaseAmt = Number(_prev?.amount || 0);
+  const curBaseAmt  = isManagement ? storeAmount : agg.reduce((a,b) => a + b.base_amount, 0);
+  const _mom = (cur, prev) => {
+    if (!prev) return { txt: '—', color: 'var(--text-5)' };
+    const p = Math.round((cur - prev) / prev * 100);
+    return { txt: (p >= 0 ? '↑ ' : '↓ ') + Math.abs(p) + '%', color: p >= 0 ? 'var(--success)' : '#d93025' };
+  };
+  const momC = _mom(total, prevCommAmt), momB = _mom(curBaseAmt, prevBaseAmt);
+  const momCard = `<div class="kpi-card">
+      <div class="kpi-label">📈 环比 ${_prev ? _prev.month : '上月'}</div>
+      <div class="kpi-value" style="font-size:20px;color:${momC.color};">${momC.txt}</div>
+      <div class="kpi-sub">业绩 ${momB.txt} · 上月提成 ¥${fmt(prevCommAmt)}</div>
+    </div>`;
+
   box.innerHTML = ''
     + '<div class="kpi-card"><div class="kpi-label">💰 ' + (isManagement?'全店导购提成合计':'我的提成合计') + '</div><div class="kpi-value" style="font-size:22px;color:var(--success);">¥' + fmt(total) + '</div><div class="kpi-sub">' + month + ' · ' + sumCount + ' 单 · 参与 ' + people + ' 人</div></div>'
     + '<div class="kpi-card"><div class="kpi-label">⚖️ 计价提成</div><div class="kpi-value" style="font-size:20px;">¥' + fmt(cWeight) + '</div><div class="kpi-sub">按克计价（金饰）</div></div>'
     + '<div class="kpi-card"><div class="kpi-label">💎 计件提成</div><div class="kpi-value" style="font-size:20px;">¥' + fmt(cPiece) + '</div><div class="kpi-sub">按件计价（镶嵌）</div></div>'
     + '<div class="kpi-card"><div class="kpi-label">🧱 金条提成</div><div class="kpi-value" style="font-size:20px;">¥' + fmt(cGold) + '</div><div class="kpi-sub">' + (isManagement ? ('榜首 ' + (top.staff_name||'-') + ' ¥'+fmt(top.commission_amount)) : '投资金条/金豆') + '</div></div>'
+    + momCard
     + extraCards;
 }
 
