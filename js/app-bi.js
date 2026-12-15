@@ -1166,14 +1166,19 @@ async function loadBI(){
 
   const facts = await _factsP;
   let rows, _actCodes = null, _rpcFollowFlags = null, _rpcRef = null;
-  if (facts && facts.ids.length) {
+  // 旧版函数没有 nm / ts 两列（BCG 散点图要用），缺了就当作不可用，回退整表拉取，图不会空着
+  const _factsOk = !!(facts && facts.ids.length && Array.isArray(facts.nm) && Array.isArray(facts.ts));
+  if (facts && facts.ids.length && !_factsOk) console.warn('bi_customer_facts 版本过旧（缺 nm/ts 列），请重新执行 db/bi_customer_facts_20261215.sql');
+  if (_factsOk) {
     // 列式数组还原成轻量行对象（只保留图表/下钻真正用到的字段）
     rows = facts.ids.map((id, i) => ({
       id,
+      [S.cName]: (facts.nm || [])[i] || '',
       [S.cRFM]: (facts.rfm || [])[i] || '',
       [S.cLC]:  (facts.lc  || [])[i] || '',
       source:   (facts.src || [])[i] || '',
-      order_count: Number((facts.oc || [])[i] || 0)
+      order_count: Number((facts.oc || [])[i] || 0),
+      [S.cTotal]:  Number((facts.ts || [])[i] || 0)
     }));
     _actCodes = facts.act || [];
     _rpcFollowFlags = facts.flw || [];

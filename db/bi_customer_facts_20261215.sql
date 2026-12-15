@@ -41,9 +41,9 @@ WITH me AS (
          ) AS is_sales
 ),
 base AS (
-  SELECT c.id, c.rfm, c.lifecycle, c.source, c.order_count,
-         c.last_visit, c.last_visit_staff_id,
-         c.referrer_customer_id, c.total_spend
+  SELECT c.id, c.name, c.rfm, c.lifecycle, c.source, c.order_count,
+         c.total_spend, c.last_visit, c.last_visit_staff_id,
+         c.referrer_customer_id
   FROM public.customers c, me
   WHERE c.is_deleted = false
     AND (
@@ -93,6 +93,9 @@ SELECT jsonb_build_object(
   'total',   (SELECT count(*) FROM v),
   -- 列式数组，全部按 id 升序，前端按下标一一对应
   'ids',     COALESCE((SELECT jsonb_agg(id ORDER BY id) FROM v), '[]'::jsonb),
+  -- name / total_spend：BCG 客户价值四象限（散点图）画点用，缺了它图会是空的
+  'nm',      COALESCE((SELECT jsonb_agg(COALESCE(name, '') ORDER BY id) FROM v), '[]'::jsonb),
+  'ts',      COALESCE((SELECT jsonb_agg(COALESCE(total_spend, 0) ORDER BY id) FROM v), '[]'::jsonb),
   'rfm',     COALESCE((SELECT jsonb_agg(COALESCE(rfm, '')       ORDER BY id) FROM v), '[]'::jsonb),
   'lc',      COALESCE((SELECT jsonb_agg(COALESCE(lifecycle, '') ORDER BY id) FROM v), '[]'::jsonb),
   'src',     COALESCE((SELECT jsonb_agg(COALESCE(source, '')    ORDER BY id) FROM v), '[]'::jsonb),
