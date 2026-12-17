@@ -826,15 +826,26 @@ function _onMainScroll() {
   requestAnimationFrame(() => { _jumpTick = false; refreshScrollJumpers(); });
 }
 
-/* 悬浮按钮开关：个人资料里可以关（默认开）。手机端 CSS 直接隐藏，只靠双击标题栏。 */
+/* 悬浮按钮开关：个人资料里可以开关，勾选即生效（默认电脑开、手机关）。
+   手机默认关是因为屏幕上多两个圆钮挡内容，双击标题栏已经够用；
+   但如果店员就喜欢按钮，勾上也能显示，不再被 CSS 一刀切隐藏。 */
 function _jumperPrefOn() {
-  try { return localStorage.getItem('ui_scroll_jumper') !== 'off'; } catch (e) { return true; }
+  try {
+    const v = localStorage.getItem('ui_scroll_jumper');
+    if (v === 'on') return true;
+    if (v === 'off') return false;
+  } catch (e) { /* 隐私模式读不到 localStorage，按默认走 */ }
+  return !(window.matchMedia && window.matchMedia('(max-width:768px)').matches);
 }
 
 function setScrollJumperPref(on) {
-  try { localStorage.setItem('ui_scroll_jumper', on ? 'on' : 'off'); } catch (e) { console.warn('[界面] 悬浮按钮开关没存住', e); }
+  try { localStorage.setItem('ui_scroll_jumper', on ? 'on' : 'off'); }
+  catch (e) { console.warn('[界面] 悬浮按钮开关没存住', e); }
   if (on) initScrollJumpers();
   else _removeScrollJumpers();
+  if (typeof toast === 'function') {
+    toast(on ? '已显示悬浮按钮' : '已隐藏悬浮按钮（双击标题栏仍可用）', 'success');
+  }
 }
 
 function _removeScrollJumpers() {
@@ -880,6 +891,22 @@ function initScrollJumpers() {
   setTimeout(refreshScrollJumpers, 2000);
   document.addEventListener('click', () => setTimeout(refreshScrollJumpers, 350), true);
 }
+
+// 没手动设过开关时，横竖屏切换 / 拉窗口跨过断点要跟着默认值走
+let _jumpResizeTimer = null;
+window.addEventListener('resize', () => {
+  clearTimeout(_jumpResizeTimer);
+  _jumpResizeTimer = setTimeout(() => {
+    let decided = false;
+    try {
+      const v = localStorage.getItem('ui_scroll_jumper');
+      decided = (v === 'on' || v === 'off');
+    } catch (e) { decided = false; }
+    if (decided) return;
+    if (_jumperPrefOn()) initScrollJumpers();
+    else _removeScrollJumpers();
+  }, 300);
+});
 
 if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', initScrollJumpers);
 else initScrollJumpers();

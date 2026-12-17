@@ -241,6 +241,14 @@ function toggleEmailInputState(inputId, btnId, tipId, originalEmail) {
 }
 
 /* ================== 2. 个人资料 ================== */
+let _prefTouchedInDrawer = false;
+
+// 悬浮按钮开关：勾选即生效（不跟「保存资料」一起提交，免得弹「信息未变化」）
+function onPrefScrollJumperChange(on){
+  _prefTouchedInDrawer = true;
+  if (typeof setScrollJumperPref === 'function') setScrollJumperPref(on);
+}
+
 function openProfileDrawer(){
   document.getElementById('editNameInput').value = me.name;
   document.getElementById('editPhoneInput').value = me.phone;
@@ -261,6 +269,7 @@ function openProfileDrawer(){
   if(cdi && me.msg_auto_clean_days) cdi.value = me.msg_auto_clean_days;
   const pj = document.getElementById('prefScrollJumper');
   if(pj && typeof _jumperPrefOn === 'function') pj.checked = _jumperPrefOn();
+  _prefTouchedInDrawer = false;
   document.getElementById('editPwOld').value = '';
   document.getElementById('editPwNew').value = '';
   document.getElementById('editPwConfirm').value = '';
@@ -325,7 +334,10 @@ async function saveProfile(){
     isUpdatingPassword = true;
   }
   if(!isUpdatingPassword && email === me.email && name === me.name && phone === (me.phone||'')){
-    toast('信息未变化', 'warning'); closeDrawer('editProfileMask','editProfileDrawer'); return;
+    // 界面开关是勾选即生效的，别让它带出「信息未变化」这种误导提示
+    if (_prefTouchedInDrawer) toast('界面设置已生效，其他资料没有改动', 'success');
+    else toast('信息未变化', 'warning');
+    closeDrawer('editProfileMask','editProfileDrawer'); return;
   }
   const ok = await appConfirm('确认保存修改？', { title:'保存资料', okText:'保存' });
   if(!ok) return;

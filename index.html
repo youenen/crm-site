@@ -501,9 +501,9 @@
 </div>
 <div style="border-top:1px solid #e8eaed;margin-top:20px;padding-top:20px">
 <div style="font-size:14px;font-weight:600;color:var(--text);margin-bottom:10px;margin-top:6px">🧭 界面显示设置</div>
-<div style="font-size:12px;color:var(--text-3);margin-bottom:12px;line-height:1.5">手机端不显示悬浮按钮，双击顶部标题栏即可一键到顶 / 到底。</div>
+<div style="font-size:12px;color:var(--text-3);margin-bottom:12px;line-height:1.5">勾选后<b>立即生效，不用点下面的保存</b>。手机默认不显示（双击顶部标题栏也能一键到顶 / 到底），想要按钮就勾上，它会出现在底部导航上方。</div>
 <label style="display:flex;align-items:center;gap:8px;font-size:13px;color:var(--text-7);cursor:pointer;user-select:none;">
-  <input type="checkbox" id="prefScrollJumper" onchange="setScrollJumperPref(this.checked)" style="width:16px;height:16px;-webkit-tap-highlight-color:transparent;">
+  <input type="checkbox" id="prefScrollJumper" onchange="onPrefScrollJumperChange(this.checked)" style="width:16px;height:16px;-webkit-tap-highlight-color:transparent;">
   <span>显示右下角悬浮「回顶 / 到底」按钮</span>
 </label>
 </div>
