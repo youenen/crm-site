@@ -1281,7 +1281,19 @@ async function adoptSopScript(taskId, key){
   toast('已换成这一版，卡片话术同步更新', 'success');
 }
 
+/* 按 user_id 取员工姓名 —— 给顶层函数用。
+   注意：renderSOPTasks 内部也有个同名的 lookupStaffName 局部函数，作用域出不来，
+   之前 openAssignSopTask 误用了它，点「指派」直接 ReferenceError、页面毫无反应。 */
+function _biStaffNameOf(uid) {
+  const k = String(uid || '');
+  if (!k) return '';
+  const row = (_staffRows || []).find(s => String(s[S.sUserId] || s.user_id || '') === k);
+  if (!row) return '';
+  return row[S.sName] || row.full_name || row.name || '';
+}
+
 async function openAssignSopTask(taskId){
+  try {
   if(!isAdmin()){ toast('无权限指派', 'error'); return; }
   if(!_staffRows || !_staffRows.length) await loadStaffCache();
   const { data: task, error } = await db.from('sop_tasks').select('id,customer_id,customer_name,task_name,assignee_email,assignee_user_id').eq('id', taskId).maybeSingle();
@@ -1311,8 +1323,8 @@ async function openAssignSopTask(taskId){
     const sel = defUid && String(s[S.sUserId]) === defUid ? 'selected' : '';
     return `<option value="${s[S.sUserId]}" ${sel}>${esc(s[S.sName])}${tagOf(s)}</option>`;
   }).join('');
-  const ownerName = lookupStaffName(ownerId) || '未归属';
-  const recentName = lookupStaffName(recentId) || '无记录';
+  const ownerName = _biStaffNameOf(ownerId) || '未归属';
+  const recentName = _biStaffNameOf(recentId) || '无记录';
   const diffHint = (ownerId && recentId && ownerId !== recentId)
     ? `<div style="font-size:12px;color:var(--warn);line-height:1.6;margin-top:6px;">⚠️ 归属和最近接待不是同一个人，系统默认派给了归属人。请确认这张单由谁跟进。</div>` : '';
   openFormDrawer({ title:'🎯 指派顾问跟进', submitText:'确认指派并通知', accent:'#9334e6', onConfirm: () => confirmAssignSopTask(taskId), body: `
@@ -1326,6 +1338,11 @@ async function openAssignSopTask(taskId){
   </div>
   <div class="fg"><label>指派给顾问 *</label><select id="assignStaffSel">${staffOpts||'<option value="">暂无可用员工</option>'}</select></div>
   <div class="fg"><label>催办备注（随站内消息发送，可选）</label><input id="assignRemark" placeholder="例如：请今日内联系客户并反馈进展"></div>` });
+  } catch (e) {
+    // 以前这里抛错会静默失败，看着就是「点了没反应」；现在至少把原因说出来
+    console.error('[指派] 打开指派弹窗失败', e);
+    toast('打开指派弹窗失败：' + (e && e.message ? e.message : e), 'error');
+  }
 }
 
 async function confirmAssignSopTask(taskId){
