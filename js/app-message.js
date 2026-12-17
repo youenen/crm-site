@@ -289,7 +289,7 @@ async function openSendDirectMsg(){
     onConfirm: () => confirmSendDirectMsg(),
     body: `
       <div style="font-size:12px;line-height:1.7;color:var(--text-3);background:var(--brand-bg);border-radius:8px;padding:8px 10px;margin-bottom:10px;">
-        一次只能发给一个人，不能群发；名单里没有超管和财务。群发通知只有店长及以上能发。
+        一次只能发给一个人，不能群发；群发通知只有店长及以上能发。
       </div>
       <div class="fg"><label>收件人 *</label><select id="dmTo">${opts}</select></div>
       <div class="fg"><label>内容 *</label><textarea id="dmContent" rows="5" maxlength="500" placeholder="要跟同事说的话，比如：XX 客户的旧料单据麻烦补一下克重"></textarea></div>`

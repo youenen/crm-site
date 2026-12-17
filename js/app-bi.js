@@ -392,6 +392,8 @@ function renderPagedNext(key) {
     const lessBtn = moreEl.querySelector('[data-act="less"]');
     if (lessBtn) lessBtn.addEventListener('click', () => collapsePaged(key));
     if (left > 0 && _isTouchLayout() && typeof IntersectionObserver === 'function') {
+      // 真正的滚动容器是 .main-scroll，不是 window：root 要给对，rootMargin 的提前量才生效
+      const scroller = st.host.closest('.main-scroll') || null;
       st.obs = new IntersectionObserver(entries => {
         if (!entries.some(e => e.isIntersecting)) return;
         // 一次进入只放一批，防止布局抖动时连锁加载把剩余全放出来
@@ -399,7 +401,7 @@ function renderPagedNext(key) {
         st.firing = true;
         setTimeout(() => { st.firing = false; }, 350);
         renderPagedNext(key);
-      }, { rootMargin: '240px 0px' });
+      }, { root: scroller, rootMargin: '240px 0px' });
       st.obs.observe(moreEl);
     }
   } else {
@@ -943,9 +945,9 @@ async function renderWarnings(){
     };
 
     if(list.length){
-      // 异常监控同样分块：先出前 10 条，其余点「查看更多」
+      // 异常监控：一次 20 条，手机端滚到距底部按钮 240px 自动追加下一批 20 条
       warnBox.innerHTML = '<div id="warnHost"></div>';
-      mountPaged('warn', warnBox.querySelector('#warnHost'), list.map(warnCardOf), 10);
+      mountPaged('warn', warnBox.querySelector('#warnHost'), list.map(warnCardOf), 20);
     } else {
       delete _pagedState.warn;
       warnBox.innerHTML = '<div class="empty-state"><div class="empty-text">暂无异常提醒</div></div>';
