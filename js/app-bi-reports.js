@@ -403,6 +403,32 @@ function aggregateCommission(rows){
 
 
 /**
+ * 旧料回收提成分摊拆解：一张单拆成「谁拿多少钱」。
+ * 口径与 app-recycle.js 的 _rcSplitComm 完全一致：
+ *  - 没有 commission_shares（老单 / 单人）= 全额给经办人
+ *  - 有分摊则按比例拆，**零头一律归经办人**（不是给最后一行），
+ *    这样「三人平分 33.34/33.33/33.33」多出来的 1 分钱落在收料的人身上
+ * 返回 [{ staff_user_id, ratio, comm }]
+ */
+function _splitRecycleComm(r) {
+  const total = Number(r.commission_amount) || 0;
+  const arr = (r && Array.isArray(r.commission_shares)) ? r.commission_shares : [];
+  if (!arr.length) return [{ staff_user_id: r.staff_user_id, ratio: 100, comm: total }];
+  const ownerId = String(r.staff_user_id || '');
+  let ownerIdx = arr.findIndex(x => String(x.staff_user_id || '') === ownerId);
+  if (ownerIdx < 0) ownerIdx = 0;
+  const out = arr.map(x => ({ staff_user_id: x.staff_user_id, ratio: Number(x.ratio) || 0, comm: 0 }));
+  let acc = 0;
+  out.forEach((x, i) => {
+    if (i === ownerIdx) return;
+    x.comm = Math.round(total * x.ratio / 100 * 100) / 100;
+    acc = Math.round((acc + x.comm) * 100) / 100;
+  });
+  out[ownerIdx].comm = Math.round((total - acc) * 100) / 100;
+  return out;
+}
+
+/**
  * 旧料回收提成：取当月独立回收单（gold_recycle_orders）并按顾问汇总。
  * 走的是基表而不是视图，这样 RLS 才会生效——销售只能看到自己经办的回收单。
  * 失败时返回 null（多半是没读到该表的权限），由界面给出提示，不影响主报表。
@@ -423,20 +449,11 @@ async function _loadRecycleComm(month) {
     const map = {};
     (data || []).forEach(r => {
       // 提成按分摊比例拆给每个人；克重/金额仍只算经办人（纯收购不产生销售业绩）
-      const shares = (Array.isArray(r.commission_shares) && r.commission_shares.length)
-        ? r.commission_shares
-        : [{ staff_user_id: r.staff_user_id, ratio: 100 }];
-      const total = Number(r.commission_amount || 0);
-      let acc = 0;
-      shares.forEach((x, i) => {
+      _splitRecycleComm(r).forEach(x => {
         const k = String(x.staff_user_id || '');
         if (!k) return;
-        const c = (i === shares.length - 1)
-          ? Math.round((total - acc) * 100) / 100
-          : Math.round(total * (Number(x.ratio) || 0) / 100 * 100) / 100;
-        acc = Math.round((acc + c) * 100) / 100;
         const o = map[k] || (map[k] = { comm: 0, cnt: 0, weight: 0 });
-        o.comm += c;
+        o.comm += x.comm;
       });
       const ko = String(r.staff_user_id || '');
       if (ko) {
@@ -540,22 +557,14 @@ window.showRecycleDrilldown = async function (staffUid, month) {
     return;
   }
 
-  // 分摊单只算这个人那一份：拆法与总表完全一致，末位取差额
+  // 分摊单只算这个人那一份：拆法与总表完全一致（_splitRecycleComm），零头归经办人
   const shareOf = r => {
     const arr = Array.isArray(r.commission_shares) ? r.commission_shares : [];
     const total = Number(r.commission_amount) || 0;
     if (!arr.length) return { comm: total, ratio: 100, shared: false };
-    const idx = arr.findIndex(x => String(x.staff_user_id) === String(staffUid));
-    if (idx < 0) return { comm: 0, ratio: 0, shared: true };
-    let acc = 0;
-    for (let i = 0; i < arr.length; i++) {
-      const c = (i === arr.length - 1)
-        ? Math.round((total - acc) * 100) / 100
-        : Math.round(total * (Number(arr[i].ratio) || 0) / 100 * 100) / 100;
-      acc = Math.round((acc + c) * 100) / 100;
-      if (i === idx) return { comm: c, ratio: Number(arr[i].ratio) || 0, shared: true };
-    }
-    return { comm: 0, ratio: 0, shared: true };
+    const one = _splitRecycleComm(r).find(x => String(x.staff_user_id) === String(staffUid));
+    if (!one) return { comm: 0, ratio: 0, shared: true };
+    return { comm: one.comm, ratio: one.ratio, shared: true };
   };
 
   const tot = rows.reduce((a, r) => ({

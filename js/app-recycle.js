@@ -208,19 +208,28 @@ function clearRecyclePurityFilter() {
 }
 
 /* 提成分摊拆解：没有 shares 的老单 = 全额归经办人。
-   末位取差额，保证各人合计与整单提成分毫不差。 */
+   尾差一律归经办人（不是给最后一行），保证各人合计与整单提成分毫不差，
+   也保证「平分后多出来的 0.01 落在收旧料的那个人身上」。 */
 function _rcSplitComm(r) {
   const total = Number(r.commission_amount) || 0;
   const arr = (r && Array.isArray(r.commission_shares)) ? r.commission_shares : [];
   if (!arr.length) return [{ staff_user_id: r.staff_user_id, comm: total, ratio: 100 }];
+  const ownerId = String(r.staff_user_id || '');
+  let ownerIdx = arr.findIndex(x => String(x.staff_user_id || '') === ownerId);
+  if (ownerIdx < 0) ownerIdx = 0;
+  const out = arr.map(x => ({
+    staff_user_id: x.staff_user_id,
+    ratio: Number(x.ratio) || 0,
+    comm: 0
+  }));
   let acc = 0;
-  return arr.map((x, i) => {
-    const c = (i === arr.length - 1)
-      ? Math.round((total - acc) * 100) / 100
-      : Math.round(total * (Number(x.ratio) || 0) / 100 * 100) / 100;
-    acc = Math.round((acc + c) * 100) / 100;
-    return { staff_user_id: x.staff_user_id, comm: c, ratio: Number(x.ratio) || 0 };
+  out.forEach((x, i) => {
+    if (i === ownerIdx) return;
+    x.comm = Math.round(total * x.ratio / 100 * 100) / 100;
+    acc = Math.round((acc + x.comm) * 100) / 100;
   });
+  out[ownerIdx].comm = Math.round((total - acc) * 100) / 100;
+  return out;
 }
 
 /**
@@ -605,7 +614,7 @@ window.openAddRecycle = async function () {
         <div class="fg"><label>提成（元，按克自动算）</label><input id="rcCommission" readonly value="0.00" style="background:#f9f9f9;color:var(--success);font-weight:600;"></div>
       </div>
       <div class="fg">
-        <label>提成分摊 <span style="font-size:11px;color:var(--text-5);font-weight:400;">（两人以上合作收的旧料，默认平分，可手改比例）</span></label>
+        <label>提成分摊 <span style="font-size:11px;color:var(--text-5);font-weight:400;">（默认经办人 100%；加人自动平分、零头归经办人；比例可手改，合计不能超 100%，没填满的算给经办人）</span></label>
         <div id="rcShareBox"></div>
         <button type="button" class="link-btn blue" onclick="addRcSharer()" style="font-size:12px;">＋ 添加分摊人</button>
         <div id="rcShareTip" style="font-size:11px;color:var(--text-5);margin-top:6px;line-height:1.5;"></div>
@@ -640,18 +649,28 @@ function _rcShareRows() {
   return box ? Array.from(box.querySelectorAll('.rc-share-row')) : [];
 }
 
+/* 经办人：以「经办人」下拉为准，没取到就退回当前登录人 */
+function _rcOwnerUid() {
+  return String((document.getElementById('rcStaff') || {}).value || (me && me.id) || '');
+}
+
+/* 平分：n 人各占 floor(100/n)，除不尽的零头全部加到经办人那一行。
+   2 人 = 50/50，3 人 = 33.34 / 33.33 / 33.33（0.01 归经办人），4 人 = 25.03 / 25.01×3 ... */
 function _rcShareSplitEqual() {
   const rows = _rcShareRows();
   if (!rows.length) return;
+  const ownerId = _rcOwnerUid();
   const base = Math.floor((100 / rows.length) * 100) / 100;
-  let acc = 0;
-  rows.forEach((row, i) => {
+  const ownerRow = rows.find(r => String((r.querySelector('.rc-share-staff') || {}).value || '') === ownerId) || rows[0];
+  rows.forEach(row => {
     const inp = row.querySelector('.rc-share-ratio');
-    if (!inp) return;
-    const v = (i === rows.length - 1) ? Math.round((100 - acc) * 100) / 100 : base;
-    inp.value = v;
-    acc = Math.round((acc + v) * 100) / 100;
+    if (inp) inp.value = base;
   });
+  const ownerInp = ownerRow.querySelector('.rc-share-ratio');
+  if (ownerInp) {
+    const diff = Math.round((100 - base * rows.length) * 100) / 100;
+    ownerInp.value = Math.round((base + diff) * 100) / 100;
+  }
   syncRcSharePreview();
 }
 
@@ -659,14 +678,27 @@ function _rcSharePreviewBody() {
   const rows = _rcShareRows();
   if (!rows.length) return '';
   const totalComm = Number((document.getElementById('rcCommission') || {}).value) || 0;
-  const parts = rows.map(row => {
+  const ownerId = _rcOwnerUid();
+  const entered = rows.map(row => {
     const sel = row.querySelector('.rc-share-staff');
     const inp = row.querySelector('.rc-share-ratio');
-    const nm = sel ? (sel.options[sel.selectedIndex] || {}).text || '' : '';
-    const r = Number(inp ? inp.value : 0) || 0;
-    return `${esc(nm)} ${r}%`;
+    return {
+      uid: String((sel || {}).value || ''),
+      nm: sel ? ((sel.options[sel.selectedIndex] || {}).text || '') : '',
+      r: Number((inp || {}).value) || 0
+    };
   });
-  return parts.join(' · ') + `（提成 ¥${fmt(totalComm)} 按上面的比例分）`;
+  const sum = Math.round(entered.reduce((s, x) => s + x.r, 0) * 100) / 100;
+  const rest = Math.round((100 - sum) * 100) / 100;
+  let ownerMarked = false;
+  const parts = entered.map(x => {
+    let r = x.r;
+    // 不足 100% 的零头补给经办人；超过 100% 时照原样显示（保存会被拦）
+    if (rest > 0.05 && x.uid === ownerId && !ownerMarked) { r = Math.round((r + rest) * 100) / 100; ownerMarked = true; }
+    const money = Math.round(totalComm * r / 100 * 100) / 100;
+    return `${esc(x.nm)} ${r}%（¥${fmt(money)}）`;
+  });
+  return parts.join(' · ');
 }
 
 window.syncRcSharePreview = function () {
@@ -676,11 +708,24 @@ window.syncRcSharePreview = function () {
   if (!rows.length) { tip.textContent = ''; return; }
   const sum = rows.reduce((s, row) => s + (Number((row.querySelector('.rc-share-ratio') || {}).value) || 0), 0);
   const sumTxt = Math.round(sum * 100) / 100;
-  const bad = Math.abs(sumTxt - 100) > 0.05;
-  tip.innerHTML = (bad
-    ? `<span style="color:var(--danger);font-weight:600;">比例合计 ${sumTxt}%，应为 100%</span>`
-    : `<span style="color:var(--success);">比例合计 100%</span>`)
-    + `<span style="color:var(--text-5);">　${_rcSharePreviewBody()}</span>`;
+  const rest = Math.round((100 - sumTxt) * 100) / 100;
+  const ownerUid = _rcOwnerUid();
+  const ownerRow = rows.find(r => String((r.querySelector('.rc-share-staff') || {}).value || '') === ownerUid);
+  const ownerName = (() => {
+    const sel = ownerRow && ownerRow.querySelector('.rc-share-staff');
+    return sel ? ((sel.options[sel.selectedIndex] || {}).text || '经办人') : '经办人';
+  })();
+  let head;
+  if (sumTxt > 100.05) {
+    head = `<span style="color:var(--danger);font-weight:600;">比例合计 ${sumTxt}%，不能超过 100%</span>`;
+  } else if (rest > 0.05 && !ownerRow) {
+    head = `<span style="color:var(--danger);font-weight:600;">合计 ${sumTxt}%，还差 ${rest}% 但名单里没有经办人，请把他加进来</span>`;
+  } else if (rest > 0.05) {
+    head = `<span style="color:var(--text-5);">比例合计 ${sumTxt}%，剩下 ${rest}% 自动计给经办人 ${esc(ownerName)}</span>`;
+  } else {
+    head = `<span style="color:var(--success);">比例合计 100%</span>`;
+  }
+  tip.innerHTML = head + `<span style="color:var(--text-5);">　${_rcSharePreviewBody()}</span>`;
 };
 
 window.addRcSharer = function () {
@@ -735,10 +780,13 @@ function initRcShares() {
   syncRcSharePreview();
 }
 
-/** 收集分摊：返回 {ok, shares|null, msg} */
+/** 收集分摊：返回 {ok, shares|null, msg}
+ *  规则：默认经办人 100%（不写库，等同于全额）；
+ *        加人后平分、零头归经办人；合计不能超 100%，不足的部分自动补到经办人。 */
 function _rcSharesCollect() {
   const rows = _rcShareRows();
   if (!rows.length) return { ok: true, shares: null };
+  const ownerId = _rcOwnerUid();
   const shares = [];
   const seen = new Set();
   for (const row of rows) {
@@ -747,11 +795,24 @@ function _rcSharesCollect() {
     if (!id) return { ok: false, msg: '分摊人不能留空' };
     if (seen.has(String(id))) return { ok: false, msg: '同一个人不能重复分摊' };
     seen.add(String(id));
-    if (r <= 0) return { ok: false, msg: '分摊比例要大于 0，不想给他就直接移除这一行' };
+    if (r < 0) return { ok: false, msg: '分摊比例不能是负数' };
     shares.push({ staff_user_id: id, ratio: Math.round(r * 100) / 100 });
   }
   const sum = Math.round(shares.reduce((s, x) => s + x.ratio, 0) * 100) / 100;
-  if (Math.abs(sum - 100) > 0.05) return { ok: false, msg: `分摊比例合计 ${sum}%，应为 100%` };
+  if (sum > 100.05) return { ok: false, msg: `分摊比例合计 ${sum}%，不能超过 100%` };
+
+  // 只有经办人一行、且 100%：按没分摊处理，库里存 NULL，报表直接全额给经办人
+  if (shares.length === 1 && String(shares[0].staff_user_id) === ownerId && sum >= 99.95) {
+    return { ok: true, shares: null };
+  }
+
+  // 不足 100% 的零头补到经办人；如果他不在名单里，就得让用户自己调整
+  const rest = Math.round((100 - sum) * 100) / 100;
+  if (rest > 0.05) {
+    const oi = shares.findIndex(x => String(x.staff_user_id) === ownerId);
+    if (oi < 0) return { ok: false, msg: `还差 ${rest}% 才满 100%，而名单里没有经办人，请手动补足` };
+    shares[oi].ratio = Math.round((shares[oi].ratio + rest) * 100) / 100;
+  }
   return { ok: true, shares };
 }
 
