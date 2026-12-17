@@ -637,6 +637,10 @@ async function renderSOPTasks() {
 
       const profileCustId = rec ? rec.id : t.customer_id;
       const assignBtn = !isSales() ? `<button class="btn-sop-ghost" style="border-color:var(--purple);color:var(--purple);" onclick="openAssignSopTask(${t.id})">🎯 指派跟进</button>` : '';
+      // 销售看到「别人名下客户」的任务时说明白：这是代跟进，跟进记录记你名下，归属不变
+      const actingHint = (isSales() && ownerId && String(ownerId) !== String(me.id))
+        ? `<div style="font-size:10px;color:var(--text-4);margin-top:2px;line-height:1.4;">代跟进：归属 ${esc(lookupStaffName(ownerId) || '其他顾问')}，本次跟进与接待记录记在你名下，客户归属不变</div>`
+        : '';
 
       const _overdueH = (t.status === '待完成') ? _sopOverdueHours(t) : 0;
       // 与异常监控同一口径：超 1 天（24h）标红，超 3 天（72h）升级为重点
@@ -652,6 +656,7 @@ async function renderSOPTasks() {
               ${getTaskBadge(t.task_name)}
               <span class="sop-meta" style="font-size:10px;color:var(--text-2);white-space:nowrap;">目标客户：<span class="sop-cust-link"${custIdForProfile ? ` onclick="event.stopPropagation();openProfile('${custIdForProfile}')" title="查看 360 画像"` : ''} style="${custIdForProfile ? '' : 'font-size:12px;color:var(--text);cursor:default;text-decoration:none;'}">${esc(custName)}</span></span>
               ${ownerBadge}
+              ${actingHint}
             </div>
             <span class="sop-head-side" style="display:flex;align-items:center;gap:8px;white-space:nowrap;">${_overdueBadge}<span class="sop-created" style="font-size:9px;color:var(--text-4);">创建时间：${formatDate(t.created_at)}</span></span>
           </div>
@@ -1279,18 +1284,45 @@ async function adoptSopScript(taskId, key){
 async function openAssignSopTask(taskId){
   if(!isAdmin()){ toast('无权限指派', 'error'); return; }
   if(!_staffRows || !_staffRows.length) await loadStaffCache();
-  const { data: task, error } = await db.from('sop_tasks').select('id,customer_name,task_name,assignee_email,assignee_user_id').eq('id', taskId).maybeSingle();
+  const { data: task, error } = await db.from('sop_tasks').select('id,customer_id,customer_name,task_name,assignee_email,assignee_user_id').eq('id', taskId).maybeSingle();
   if(error || !task){ toast('任务不存在或已完成', 'error'); return; }
+  // 归属 vs 最近接待：这条单该给谁，由店长/超管拍板，弹窗里把两个人都标出来
+  let ownerId = '', recentId = '';
+  if (task.customer_id) {
+    const { data: cu } = await db.from(S.cust).select('owner_id, last_visit_staff_id').eq('id', task.customer_id).maybeSingle();
+    if (cu) { ownerId = String(cu.owner_id || ''); recentId = String(cu.last_visit_staff_id || ''); }
+  }
   const salesRows = (_staffRows||[]).filter(s => s[S.sUserId] && (s[S.sRole]||'') === '销售顾问');
-  const staffOpts = salesRows.map(s => {
-    const sel = (task.assignee_user_id && String(task.assignee_user_id) === String(s[S.sUserId])) || (!task.assignee_user_id && task.assignee_email === s[S.sEmail]) ? 'selected' : '';
-    return `<option value="${s[S.sUserId]}" ${sel}>${esc(s[S.sName])}（销售顾问）</option>`;
+  const tagOf = s => {
+    const uid = String(s[S.sUserId]);
+    const tags = [];
+    if (uid === ownerId) tags.push('归属');
+    if (uid === recentId) tags.push('最近接待');
+    return tags.length ? `（销售顾问·${tags.join('/')}）` : '（销售顾问）';
+  };
+  // 排序：最近接待置顶（多数情况下就是他接待的客户），其次归属人，再其他人
+  const ranked = [...salesRows].sort((a, b) => {
+    const rank = s => { const uid = String(s[S.sUserId]); return uid === recentId ? 0 : uid === ownerId ? 1 : 2; };
+    return rank(a) - rank(b);
+  });
+  // 默认选中：任务原本指派的人 → 否则最近接待 → 否则归属人
+  const defUid = task.assignee_user_id ? String(task.assignee_user_id) : (recentId || ownerId);
+  const staffOpts = ranked.map(s => {
+    const sel = defUid && String(s[S.sUserId]) === defUid ? 'selected' : '';
+    return `<option value="${s[S.sUserId]}" ${sel}>${esc(s[S.sName])}${tagOf(s)}</option>`;
   }).join('');
+  const ownerName = lookupStaffName(ownerId) || '未归属';
+  const recentName = lookupStaffName(recentId) || '无记录';
+  const diffHint = (ownerId && recentId && ownerId !== recentId)
+    ? `<div style="font-size:12px;color:var(--warn);line-height:1.6;margin-top:6px;">⚠️ 归属和最近接待不是同一个人，系统默认派给了归属人。请确认这张单由谁跟进。</div>` : '';
   openFormDrawer({ title:'🎯 指派顾问跟进', submitText:'确认指派并通知', accent:'#9334e6', onConfirm: () => confirmAssignSopTask(taskId), body: `
   <div style="margin-bottom:14px;padding:12px;background:var(--bg);border-radius:8px;border-left:4px solid var(--purple);">
     <div style="display:flex;justify-content:space-between;margin-bottom:6px;"><span style="color:var(--text-7);">SOP 任务</span><span style="font-weight:600;">${esc(task.task_name||'')}</span></div>
     <div style="display:flex;justify-content:space-between;margin-bottom:6px;"><span style="color:var(--text-7);">目标客户</span><span style="font-weight:600;">${esc(task.customer_name||'')}</span></div>
-    <div style="font-size:12px;color:var(--purple);line-height:1.5;">指派后将通过站内消息通知该顾问尽快跟进；客户归属顾问不变。</div>
+    <div style="display:flex;justify-content:space-between;margin-bottom:6px;"><span style="color:var(--text-7);">归属顾问</span><span style="font-weight:600;color:var(--primary);">${esc(ownerName)}</span></div>
+    <div style="display:flex;justify-content:space-between;"><span style="color:var(--text-7);">最近接待</span><span style="font-weight:600;color:var(--purple);">${esc(recentName)}</span></div>
+    ${diffHint}
+    <div style="font-size:12px;color:var(--purple);line-height:1.5;margin-top:8px;">指派后站内消息通知该顾问尽快跟进；客户归属顾问不变。</div>
   </div>
   <div class="fg"><label>指派给顾问 *</label><select id="assignStaffSel">${staffOpts||'<option value="">暂无可用员工</option>'}</select></div>
   <div class="fg"><label>催办备注（随站内消息发送，可选）</label><input id="assignRemark" placeholder="例如：请今日内联系客户并反馈进展"></div>` });

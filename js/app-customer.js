@@ -989,9 +989,23 @@ async function openProfileVisitRecord(custId, preset){
 
 async function saveTempVisitRecord(custId){
   const visitorId = me.id; const visitDate = document.getElementById('tmpvDate').value || todayLocal();
-  const payload = { customer_id: Number(custId), created_by: visitorId, created_at: new Date().toISOString(), visit_date: visitDate, type: document.getElementById('tmpvType').value, content: document.getElementById('tmpvContent').value.trim() };
-  const { error } = await db.from(S.visit).insert([payload]); if(error){ toast('保存失败：'+error.message, 'error'); return; }
-  await db.from(S.cust).update({ last_visit_staff_id: visitorId, [S.cLast]: visitDate }).eq('id', Number(custId)); closeModal(); toast('接待记录已保存（归属不变）', 'success'); openProfile(custId, true);
+  const type = document.getElementById('tmpvType').value; const content = document.getElementById('tmpvContent').value.trim();
+  // 与 saveVisitRecord 同一条通道：归属不是自己时，只有函数能安全地改「最近接待」
+  const { error: rpcErr } = await db.rpc('fn_save_followup', {
+    p_customer_id: Number(custId), p_visit_date: visitDate, p_type: type, p_content: content
+  });
+  if (rpcErr) {
+    if (rpcErr.code === '42883' || /fn_save_followup/.test(rpcErr.message || '')) {
+      const payload = { customer_id: Number(custId), created_by: visitorId, created_at: new Date().toISOString(), visit_date: visitDate, type, content };
+      const { error } = await db.from(S.visit).insert([payload]);
+      if(error){ toast('保存失败：'+error.message, 'error'); return; }
+      const { error: upErr } = await db.from(S.cust).update({ last_visit_staff_id: visitorId, [S.cLast]: visitDate }).eq('id', Number(custId));
+      if (upErr) console.warn('最近接待更新失败，接待记录已保存：', upErr.message);
+    } else {
+      toast('保存失败：' + rpcErr.message, 'error'); return;
+    }
+  }
+  closeModal(); toast('接待记录已保存（归属不变）', 'success'); openProfile(custId, true);
 }
 
 function getProfileActionButtons(c) {
@@ -1533,12 +1547,25 @@ async function saveVisitRecord(cid) {
 
     if (!visitorId) { toast('接待顾问异常', 'error'); return; }
 
-    const payload = { customer_id: Number(cid), created_by: visitorId, created_at: new Date().toISOString(), visit_date: vDate, type, demand, expect_budget: expectBudget, content, next_plan, remind_date };
-    const { error } = await db.from(S.visit).insert([payload]);
-    if (error) throw error;
-
-    const { error: _upErr } = await db.from(S.cust).update({ last_visit_staff_id: visitorId, last_visit: vDate }).eq('id', Number(cid));
-    if (_upErr) console.warn('最近接待更新失败，跟进记录已保存：', _upErr.message);
+    /* 走统一写入函数：一次搞定「记跟进 + 更新最近接待」。
+       原因：客户归属是 A、最近接待是 B 时，B 直接 update customers 会被 RLS 挡，
+       表现就是跟进存不上 / 最近接待不变。函数内部按业务规则放行，见 db/fn_save_followup_20261217.sql */
+    const { error: rpcErr } = await db.rpc('fn_save_followup', {
+      p_customer_id: Number(cid), p_visit_date: vDate, p_type: type, p_content: content,
+      p_demand: demand, p_expect_budget: expectBudget, p_next_plan: next_plan, p_remind_date: remind_date
+    });
+    if (rpcErr) {
+      // 函数还没建（42883）时退回旧路径，别让线上直接断掉
+      if (rpcErr.code === '42883' || /fn_save_followup/.test(rpcErr.message || '')) {
+        const payload = { customer_id: Number(cid), created_by: visitorId, created_at: new Date().toISOString(), visit_date: vDate, type, demand, expect_budget: expectBudget, content, next_plan, remind_date };
+        const { error } = await db.from(S.visit).insert([payload]);
+        if (error) throw error;
+        const { error: _upErr } = await db.from(S.cust).update({ last_visit_staff_id: visitorId, last_visit: vDate }).eq('id', Number(cid));
+        if (_upErr) console.warn('最近接待更新失败，跟进记录已保存：', _upErr.message);
+      } else {
+        throw rpcErr;
+      }
+    }
 
     [_custRows, window._customers].forEach(arr => {
       if (!Array.isArray(arr)) return;
