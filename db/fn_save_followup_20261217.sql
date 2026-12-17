@@ -98,10 +98,24 @@ revoke all on function public.fn_save_followup(bigint, date, text, text, text, n
 grant execute on function public.fn_save_followup(bigint, date, text, text, text, numeric, text, date) to authenticated;
 
 -- ============================================================
--- 执行后自检（预期：能返回一行 jsonb，且 role 是你的角色）
--- 把 4114 换成你手上真实客户的 id 再跑
+-- 执行后自检
+--
+-- ⚠️ 注意：不要在 SQL Editor 里直接调用这个函数测。
+--    SQL Editor 跑的是 postgres 连接，auth.uid() 为 null，
+--    函数一定会抛「未登录，请重新登录后再保存」，那是正常的，不代表没建好。
+--
+-- 正确验证方式（二选一）：
+--   A. 应用里测：用石菊红登录 → 打开王流芳名下客户 → 记一条跟进
+--   B. SQL Editor 里模拟某个员工调用（把 <员工user_id> 换成真实 uuid）：
+--
+--      select set_config('request.jwt.claims',
+--             json_build_object('sub','<员工user_id>','role','authenticated')::text, true);
+--      select public.fn_save_followup(4114, current_date, '到店接待', '权限自测，可删');
+--
+--   预期返回 {"followup_id":..., "is_recent":true/false, "is_owner":..., "role":"销售顾问"}
+--   看完记得删掉这条测试记录：
+--      delete from public.followups where content = '权限自测，可删';
 -- ============================================================
--- select public.fn_save_followup(4114, current_date, '到店接待', '权限自测，可删');
 
 -- ============================================================
 -- 附带诊断：看清现在的策略到底挡在哪一张表
