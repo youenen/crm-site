@@ -138,6 +138,8 @@ button:active{transform:scale(.97)}
 .msg-header button:hover{background:var(--bg);border-color:#d7dbe0}
 .msg-header button:disabled{opacity:.55;cursor:default}
 .msg-header button.msg-btn-warn{color:#b45309;background:#fff8ed;border-color:#fde3bd}
+.msg-header button.msg-btn-primary{color:#fff;background:var(--brand);border-color:var(--brand);font-weight:600}
+.msg-header button.msg-btn-primary:hover{background:var(--brand-dark,#1558b0);border-color:var(--brand-dark,#1558b0)}
 .msg-header button.msg-btn-danger{color:var(--danger);background:#fff5f5;border-color:#fbd5d5}
 @media(max-width:480px){
   .msg-header .msg-actions{gap:4px}

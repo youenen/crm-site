@@ -91,7 +91,7 @@
 <div class="msg-head-title">内部消息<span id="msgUnreadCount" class="msg-unread-pill empty">0</span></div>
 <div class="msg-hint" id="msgRefreshHint">最近更新 --:--:--</div>
 </div>
-<div class="msg-actions"><button id="msgSendBtn" onclick="openSendDirectMsg()" style="display:none;" title="给同事单独发一条消息">✉️ 发消息</button><button id="msgBugBtn" class="msg-btn-warn" onclick="openBugReport()" style="display:none;" title="反馈系统问题给超管和店长">🐞 反馈</button><button id="msgRefreshBtn" onclick="refreshMessages(this)" title="重新拉取最新消息">🔄 刷新</button><button onclick="markAllRead()" title="全部标为已读">✓ 全部已读</button><button class="msg-btn-danger" onclick="clearMyMessages()" title="清空收件箱">清空</button></div>
+<div class="msg-actions"><button id="msgSendBtn" class="msg-btn-primary" onclick="openSendDirectMsg()" style="display:none;" title="给同事单独发一条消息">发消息</button><button id="msgBugBtn" class="msg-btn-warn" onclick="openBugReport()" style="display:none;" title="反馈系统问题给超管和店长">🐞 反馈问题</button><button id="msgRefreshBtn" onclick="refreshMessages(this)" title="重新拉取最新消息">刷新</button><button onclick="markAllRead()" title="全部标为已读">✓ 全部已读</button><button class="msg-btn-danger" onclick="clearMyMessages()" title="清空收件箱">清空</button></div>
 </div>
 <div class="msg-list" id="msgList"><div class="msg-empty">暂无消息</div></div>
 </div>
