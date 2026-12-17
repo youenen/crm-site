@@ -530,7 +530,7 @@ async function renderSOPTasks() {
     const getTaskBadge = name => {
       if (!name) return '';
       const color = getTaskColor(name);
-      return `<span style="background:${color}1a;color:${color};font-size:11px;font-weight:bold;padding:3px 8px;border-radius:12px;">${esc(name)}</span>`;
+      return `<span class="sop-task-badge" style="background:${color}1a;color:${color};font-size:11px;font-weight:bold;padding:3px 8px;border-radius:12px;">${esc(name)}</span>`;
     };
 
     const formatDate = dateString => {
@@ -647,16 +647,16 @@ async function renderSOPTasks() {
 
       return `
         <div class="sop-card advanced" id="sopTask-${t.id}" data-task-id="${t.id}" style="--task-color:${taskColor}${_overdueH >= 24 ? `;box-shadow:0 0 0 ${_isKeyOverdue ? 2 : 1}px var(--danger-line) inset;` : ''}">
-          <div style="display:flex;justify-content:space-between;align-items:flex-start;margin-bottom:12px;gap:12px;">
-            <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap;flex:1;min-width:0;">
+          <div class="sop-head" style="display:flex;justify-content:space-between;align-items:flex-start;margin-bottom:12px;gap:12px;">
+            <div class="sop-head-main" style="display:flex;align-items:center;gap:6px;flex-wrap:wrap;flex:1;min-width:0;">
               ${getTaskBadge(t.task_name)}
-              <span style="font-size:10px;color:var(--text-2);white-space:nowrap;">目标客户：<span class="sop-cust-link"${custIdForProfile ? ` onclick="event.stopPropagation();openProfile('${custIdForProfile}')" title="查看 360 画像"` : ''} style="${custIdForProfile ? '' : 'font-size:12px;color:var(--text);cursor:default;text-decoration:none;'}">${esc(custName)}</span></span>
+              <span class="sop-meta" style="font-size:10px;color:var(--text-2);white-space:nowrap;">目标客户：<span class="sop-cust-link"${custIdForProfile ? ` onclick="event.stopPropagation();openProfile('${custIdForProfile}')" title="查看 360 画像"` : ''} style="${custIdForProfile ? '' : 'font-size:12px;color:var(--text);cursor:default;text-decoration:none;'}">${esc(custName)}</span></span>
               ${ownerBadge}
             </div>
-            <span style="display:flex;align-items:center;gap:8px;white-space:nowrap;">${_overdueBadge}<span style="font-size:9px;color:var(--text-4);">创建时间：${formatDate(t.created_at)}</span></span>
+            <span class="sop-head-side" style="display:flex;align-items:center;gap:8px;white-space:nowrap;">${_overdueBadge}<span class="sop-created" style="font-size:9px;color:var(--text-4);">创建时间：${formatDate(t.created_at)}</span></span>
           </div>
-          <div id="sopScript-${t.id}" style="background:var(--white);padding:14px 16px;border-radius:8px;font-size:13px;color:var(--text-8);line-height:1.7;margin-bottom:14px;border-left:4px solid ${taskColor};max-height:120px;overflow-y:auto;white-space:pre-wrap;word-break:break-all;box-shadow:0 1px 2px rgba(0,0,0,.04);">${esc(previewScript)}</div>
-          <div style="display:flex;justify-content:flex-end;gap:8px;flex-wrap:wrap;">
+          <div class="sop-script" id="sopScript-${t.id}" style="background:var(--white);padding:14px 16px;border-radius:8px;font-size:13px;color:var(--text-8);line-height:1.7;margin-bottom:14px;border-left:4px solid ${taskColor};max-height:120px;overflow-y:auto;white-space:pre-wrap;word-break:break-all;box-shadow:0 1px 2px rgba(0,0,0,.04);">${esc(previewScript)}</div>
+          <div class="sop-acts" style="display:flex;justify-content:flex-end;gap:8px;flex-wrap:wrap;">
             <button class="btn-sop-ghost" onclick="openProfile('${profileCustId}')">👤 查看画像</button>
             <button class="btn-sop-ghost" style="border-color:var(--purple);color:var(--purple);" onclick="rewordSopScript(${t.id}, this)">✨ 换个说法</button>
             ${assignBtn}

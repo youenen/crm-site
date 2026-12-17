@@ -551,3 +551,23 @@ body.app-booting #loginPage{display:flex!important}
   /* 手机上扩大点击热区，避免指头点不准 */
   .sop-cust-link{padding:3px 2px;margin:-3px -2px;}
 }
+
+/* ===== SOP 任务卡手机端排版：一行一件事，按钮两列铺满 ===== */
+@media (max-width:768px){
+  .sop-card.advanced{padding:13px 13px 12px!important;border-radius:14px!important;margin-bottom:10px!important;box-shadow:0 1px 3px rgba(0,0,0,.05);}
+  /* 头部纵向：先「超时/创建时间」，再任务名（整行），再客户与顾问 */
+  .sop-head{flex-direction:column!important;align-items:stretch!important;gap:7px!important;margin-bottom:10px!important;}
+  .sop-head-side{order:-1;flex-wrap:wrap;gap:6px!important;white-space:normal!important;}
+  .sop-head-side .sop-created{margin-left:auto;font-size:10px!important;}
+  .sop-head-main{gap:6px 8px!important;align-items:flex-start!important;}
+  /* 任务名占满一整行自然换行，不再被右侧徽章挤成一列竖排字 */
+  .sop-task-badge{display:block;width:100%;white-space:normal!important;word-break:normal!important;line-height:1.45;font-size:12px!important;padding:5px 9px!important;border-radius:8px!important;}
+  .sop-head-main .sop-meta{font-size:11px!important;white-space:normal!important;display:inline-flex;align-items:center;gap:2px;}
+  .sop-head-main .sop-cust-link{font-size:13px!important;padding:2px 0!important;}
+  /* 话术盒限高收紧，少占一屏 */
+  .sop-script{max-height:104px!important;padding:11px 12px!important;font-size:12.5px!important;line-height:1.65!important;margin-bottom:11px!important;}
+  /* 按钮两列铺满，主按钮独占一行 */
+  .sop-acts{gap:8px!important;justify-content:stretch!important;}
+  .sop-acts .btn-sop-ghost{flex:1 1 calc(50% - 4px);padding:10px 6px!important;font-size:13px!important;border-radius:8px!important;white-space:nowrap;}
+  .sop-acts .btn-sop-primary{flex:1 1 100%;padding:12px!important;font-size:13.5px!important;border-radius:8px!important;font-weight:700;}
+}
