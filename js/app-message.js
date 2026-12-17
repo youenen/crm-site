@@ -177,7 +177,7 @@ function toggleMsg(){
   const willOpen = d.style.display !== 'block';
   d.style.display = willOpen ? 'block' : 'none';
   // 每次打开都拉一次最新消息，避免看到的是上次打开时的旧列表
-  if (willOpen) loadMessages();
+  if (willOpen) { initMsgActions(); loadMessages(); }
 }
 /** 手动刷新消息（🔔 面板里的「🔄 刷新」按钮） */
 async function refreshMessages(btn){
@@ -243,6 +243,133 @@ async function sendRemind(){
   if(error){ toast('发送失败：'+error.message, 'error'); return; }
   document.getElementById('remindContent').value = ''; toast('已发送给 '+targets.length+' 人');
 }
+// ------------------------------
+// 【单发消息】销售也能用，但只能一对一，不能群发
+// ------------------------------
+/** 🔔 面板里按角色显示「发消息 / 反馈问题」按钮 */
+function initMsgActions(){
+  const sendBtn = document.getElementById('msgSendBtn');
+  const bugBtn = document.getElementById('msgBugBtn');
+  const role = me && me.role ? me.role : '';
+  if(sendBtn) sendBtn.style.display = (me && role && role !== '财务') ? 'inline-block' : 'none';
+  if(bugBtn) bugBtn.style.display = (['店长','销售顾问','超级管理员'].includes(role)) ? 'inline-block' : 'none';
+}
+
+/** 可收到的同事：在职、有邮箱、排除超管与财务、排除自己 */
+function _dmCandidates(){
+  const myEmail = String((me && me.email) || '').toLowerCase();
+  return (_staffRows || []).filter(s => {
+    const role = String(s[S.sRole] || '');
+    const email = String(s[S.sEmail] || '');
+    if(!email) return false;
+    if(s.is_active === false) return false;
+    if(role === '超级管理员' || role === '财务') return false;
+    if(email.toLowerCase() === myEmail) return false;
+    return true;
+  });
+}
+
+/** ✉️ 发消息：一次只能选一个人 */
+async function openSendDirectMsg(){
+  if(!me){ toast('请先登录','error'); return; }
+  if(!_staffRows || !_staffRows.length){
+    try { await loadStaffCache(); } catch(e){ console.warn('加载员工失败', e && e.message); }
+  }
+  const cands = _dmCandidates();
+  if(!cands.length){ toast('没有可发送的同事（超管与财务不在名单内）','warning'); return; }
+  const opts = cands.map(s =>
+    `<option value="${esc(s[S.sEmail])}">${esc(s[S.sName] || '无姓名')}（${esc(s[S.sRole] || '')}）</option>`
+  ).join('');
+  const d = document.getElementById('msgDropdown');
+  if(d) d.style.display = 'none';
+  openFormDrawer({
+    title: '✉️ 发消息',
+    submitText: '发送',
+    accent: '#1a73e8',
+    onConfirm: () => confirmSendDirectMsg(),
+    body: `
+      <div style="font-size:12px;line-height:1.7;color:var(--text-3);background:var(--brand-bg);border-radius:8px;padding:8px 10px;margin-bottom:10px;">
+        一次只能发给一个人，不能群发；名单里没有超管和财务。群发通知只有店长及以上能发。
+      </div>
+      <div class="fg"><label>收件人 *</label><select id="dmTo">${opts}</select></div>
+      <div class="fg"><label>内容 *</label><textarea id="dmContent" rows="5" maxlength="500" placeholder="要跟同事说的话，比如：XX 客户的旧料单据麻烦补一下克重"></textarea></div>`
+  });
+}
+
+async function confirmSendDirectMsg(){
+  const to = (document.getElementById('dmTo') || {}).value || '';
+  const content = ((document.getElementById('dmContent') || {}).value || '').trim();
+  if(!to){ toast('请选择收件人','warning'); return; }
+  if(!content){ toast('请输入消息内容','warning'); return; }
+  const fromName = me[S.sName] || me.email || '同事';
+  const { error } = await db.from(S.msg).insert({ to_email: to, from_name: fromName, content, is_read: false });
+  if(error){ toast('发送失败：' + error.message, 'error'); return; }
+  closeFormDrawer();
+  toast('已发送','success');
+}
+
+// ------------------------------
+// 【反馈系统问题】店长 / 销售顾问 / 超管可用，直接发给超管和店长
+// ------------------------------
+async function openBugReport(){
+  const role = me && me.role ? me.role : '';
+  if(!['店长','销售顾问','超级管理员'].includes(role)){ toast('当前角色没有反馈入口','error'); return; }
+  if(!_staffRows || !_staffRows.length){
+    try { await loadStaffCache(); } catch(e){ console.warn('加载员工失败', e && e.message); }
+  }
+  const d = document.getElementById('msgDropdown');
+  if(d) d.style.display = 'none';
+  openFormDrawer({
+    title: '🐞 反馈系统问题',
+    submitText: '提交反馈',
+    accent: '#d97706',
+    onConfirm: () => confirmBugReport(),
+    body: `
+      <div style="font-size:12px;line-height:1.7;color:var(--text-3);background:#fff7ed;border:1px solid #fed7aa;border-radius:8px;padding:8px 10px;margin-bottom:10px;">
+        反馈会直接发给超级管理员和店长。请写清楚：在哪个页面、点了什么、看到什么（有报错文字就原样贴上）。
+      </div>
+      <div class="fg"><label>问题类型</label><select id="bugType">
+        <option value="功能点不动/没反应">功能点不动/没反应</option>
+        <option value="数据不对">数据不对（金额/提成/业绩/克重）</option>
+        <option value="页面打不开/白屏">页面打不开/白屏</option>
+        <option value="保存失败">保存失败</option>
+        <option value="速度太慢">速度太慢</option>
+        <option value="其他">其他</option>
+      </select></div>
+      <div class="fg"><label>发生页面</label><select id="bugPage">
+        <option>当前页面</option><option>驾驶舱/我的待办</option><option>会员管理</option><option>开单/订单</option>
+        <option>旧料回收</option><option>话术/SOP</option><option>报表</option><option>系统设置</option>
+      </select></div>
+      <div class="fg"><label>问题描述 *</label><textarea id="bugDesc" rows="5" maxlength="800" placeholder="例：旧料回收点『保存』没反应，控制台报 42501"></textarea></div>`
+  });
+}
+
+async function confirmBugReport(){
+  const type = (document.getElementById('bugType') || {}).value || '其他';
+  const page = (document.getElementById('bugPage') || {}).value || '当前页面';
+  const desc = ((document.getElementById('bugDesc') || {}).value || '').trim();
+  if(!desc){ toast('请把问题描述写清楚','warning'); return; }
+  const myEmail = String((me && me.email) || '').toLowerCase();
+  const recips = (_staffRows || []).filter(s => {
+    const r = String(s[S.sRole] || '');
+    const email = String(s[S.sEmail] || '');
+    if(!email || s.is_active === false) return false;
+    if(!['超级管理员','店长'].includes(r)) return false;
+    return email.toLowerCase() !== myEmail;
+  }).map(s => s[S.sEmail]);
+  // 没有别人可发（比如本来就只有一个超管）时，发给自己留个记录
+  const targets = recips.length ? Array.from(new Set(recips)) : [me.email];
+  const content =
+    `【系统问题反馈】${type} · 页面：${page}\n` +
+    `提交人：${me[S.sName] || me.email}（${me.role || '未知角色'}）\n` +
+    `---\n${desc}`;
+  const rows = targets.map(to => ({ to_email: to, from_name: me[S.sName] || me.email, content, is_read: false }));
+  const { error } = await db.from(S.msg).insert(rows);
+  if(error){ toast('提交失败：' + error.message, 'error'); return; }
+  closeFormDrawer();
+  toast('反馈已提交，超管和店长会在 🔔 里看到','success');
+}
+
 async function saveMyMsgAutoClean(){
   if(!me || !me.id) return;
   const val = document.getElementById('msgAutoCleanInput').value.trim(); const days = val ? Number(val) : null;
