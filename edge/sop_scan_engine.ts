@@ -453,11 +453,8 @@ async function loadCooldownDays(): Promise<number> {
   return 30;
 }
 
-// 超期待办自动清掉（默认 14 天）
-// 系统原本没有"过期"概念：任务不点完成就永远挂在待办里，前端只标红不隐藏，
-// 结果一轮一轮叠——实测堆到 2363 条。旧任务还会反向阻塞新任务
-// （查重逻辑是"该客户还有同名未完成就不建"），所以它不只是碍眼。
-// 待办是派生数据，删掉下一轮会按当时的规则重新算，不会丢客户/丢跟进。
+// 超期待办：先打「过期」标记，满 keepDays 天才物理删除（默认 14 天过期 / 180 天删除）
+// 以前是直接 delete，删了就查不到，店长想复盘「这条到底有没有人跟」没有痕迹。
 async function loadStaleDays(): Promise<number> {
   try {
     const { data } = await supabase
@@ -468,6 +465,87 @@ async function loadStaleDays(): Promise<number> {
     console.warn('[过期] 读取 sop_stale_days 失败，按 14 天处理', (e as Error).message);
   }
   return 14;
+}
+
+// 过期后还留多少天才物理删除（默认 180 天）
+async function loadKeepDays(): Promise<number> {
+  try {
+    const { data } = await supabase
+      .from('system_settings').select('value').eq('key', 'sop_stale_keep_days').maybeSingle();
+    const v = Number(data?.value);
+    if (Number.isFinite(v) && v >= 0) return Math.floor(v);
+  } catch (e) {
+    console.warn('[保留] 读取 sop_stale_keep_days 失败，按 180 天处理', (e as Error).message);
+  }
+  return 180;
+}
+
+// 触达频控：同一客户多少天内最多被打扰一次（生日/节日/纪念日不受限，默认 7 天）
+async function loadTouchGapDays(): Promise<number> {
+  try {
+    const { data } = await supabase
+      .from('system_settings').select('value').eq('key', 'sop_touch_gap_days').maybeSingle();
+    const v = Number(data?.value);
+    if (Number.isFinite(v) && v >= 0) return Math.floor(v);
+  } catch (e) {
+    console.warn('[频控] 读取 sop_touch_gap_days 失败，按 7 天处理', (e as Error).message);
+  }
+  return 7;
+}
+
+// 效果回写：任务完成满 30 天的，查该客户这 30 天内有没有成交 → 有效 / 无效
+// 有了这个字段，「哪种任务真的带来成交」才有数据，不再只按天数拍脑袋排序。
+async function backfillOutcome(): Promise<number> {
+  try {
+    const since = new Date(Date.now() - 30 * 86400000).toISOString();
+    const { data: done, error } = await supabase
+      .from('sop_tasks')
+      .select('id, customer_id, completed_at')
+      .eq('status', '已完成')
+      .is('outcome', null)
+      .gte('completed_at', since)
+      .not('completed_at', 'is', null)
+      .limit(200);
+    if (error) { console.warn('[闭环] 查询待回写任务失败（字段可能还没加）:', error.message); return 0; }
+    if (!done || !done.length) return 0;
+
+    const cids = [...new Set(done.map((t: any) => Number(t.customer_id)).filter((n: number) => Number.isFinite(n) && n > 0))];
+    const hits = new Set<string>();
+    for (const part of chunkArr(cids, 200)) {
+      const { data: orders } = await supabase
+        .from('orders')
+        .select('customer_id, order_date')
+        .in('customer_id', part)
+        .eq('status', '已完成')
+        .or('is_deleted.is.null,is_deleted.eq.false');
+      (orders || []).forEach((o: any) => {
+        const d = String(o.order_date || '').slice(0, 10);
+        if (d) hits.add(`${String(o.customer_id)}|${d}`);
+      });
+    }
+
+    let filled = 0;
+    for (const t of done as any[]) {
+      const cid = String(t.customer_id);
+      const from = String(t.completed_at).slice(0, 10);
+      const to = new Date(new Date(t.completed_at).getTime() + 30 * 86400000).toISOString().slice(0, 10);
+      let ok = false;
+      for (const k of hits) {
+        const [c, d] = k.split('|');
+        if (c === cid && d >= from && d <= to) { ok = true; break; }
+      }
+      const { error: upErr } = await supabase
+        .from('sop_tasks')
+        .update({ outcome: ok ? '有效' : '无效', outcome_checked_at: new Date().toISOString() })
+        .eq('id', t.id);
+      if (!upErr) filled++;
+    }
+    if (filled) console.log(`📈 效果回写：${filled} 条任务已标记 有效/无效`);
+    return filled;
+  } catch (e) {
+    console.warn('[闭环] 效果回写异常:', (e as Error).message);
+    return 0;
+  }
 }
 
 // 打分量：只决定「今天先打给谁」，不写进任何字段，可以随时调
@@ -679,23 +757,47 @@ serve(async (req) => {
     const noOrderCutoff = await loadNoOrderCutoff();
     const cooldownDays = await loadCooldownDays();
 
-    // 开扫前先清超期待办：不点完成的任务不会自己走，不清就永久占用待办并阻塞新任务
+    // 开扫前先处理超期待办：先打「过期」标记（前端不再显示，但记录留着），
+    // 满了 keepDays 天才真正物理删除。不点完成的任务不会自己走，不清会永久占用待办并阻塞新任务。
     let staleRemoved = 0;
+    let stalePurged = 0;
     const staleDays = await loadStaleDays();
+    const keepDays = await loadKeepDays();
+    const outcomeFilled = await backfillOutcome();
     if (staleDays > 0) {
       const staleBefore = getCnDate(new Date(Date.now() - staleDays * 86400000));
-      const { count: staleCount, error: staleErr } = await supabase
+      const { data: markedRows, error: markErr } = await supabase
         .from('sop_tasks')
-        .delete({ count: 'exact' })
+        .update({ expired_at: new Date().toISOString() })
         .eq('status', '待完成')
-        .lt('task_date', staleBefore);
-      if (staleErr) {
-        console.warn('[过期] 清理超期待办失败（不影响本轮扫描）', staleErr.code, staleErr.message);
+        .lt('task_date', staleBefore)
+        .is('expired_at', null)
+        .select('id');
+      if (markErr) {
+        // expired_at 还没加（用户没跑迁移）→ 退回老行为，直接删，别让整轮扫描挂掉
+        console.warn('[过期] 标记失败，退回物理删除:', markErr.code, markErr.message);
+        const { count: delCount } = await supabase
+          .from('sop_tasks')
+          .delete({ count: 'exact' })
+          .eq('status', '待完成')
+          .lt('task_date', staleBefore);
+        staleRemoved = delCount || 0;
       } else {
-        staleRemoved = staleCount || 0;
+        staleRemoved = (markedRows || []).length;
         if (staleRemoved > 0) {
-          console.log(`🧹 清掉 ${staleRemoved} 条超过 ${staleDays} 天未完成的待办（task_date < ${staleBefore}）`);
+          console.log(`🗂️ 标记 ${staleRemoved} 条超过 ${staleDays} 天未完成的待办为「已过期」（task_date < ${staleBefore}）`);
         }
+      }
+      // 过期满 keepDays 天才物理删除
+      if (keepDays > 0) {
+        const purgeBefore = new Date(Date.now() - keepDays * 86400000).toISOString();
+        const { count: purgeCount, error: purgeErr } = await supabase
+          .from('sop_tasks')
+          .delete({ count: 'exact' })
+          .not('expired_at', 'is', null)
+          .lt('expired_at', purgeBefore);
+        if (!purgeErr) stalePurged = purgeCount || 0;
+        if (stalePurged > 0) console.log(`🧹 物理删除 ${stalePurged} 条过期满 ${keepDays} 天的待办`);
       }
     }
     const pending: Cand[] = [];
@@ -1077,8 +1179,35 @@ serve(async (req) => {
       // 注意：这里不再直接 insert，统一在规则循环结束后按配额落库（见 flushPending）
     }
 
+    // ---------- 触达频控：同一客户 N 天内只打扰一次 ----------
+    // 事件型（生日/纪念日/节日）不占这个闸门：那几天不能不祝福。
+    const gapDays = await loadTouchGapDays();
+    let totalGapped = 0;
+    let pendingFinal = pending;
+    if (gapDays > 0 && pending.length) {
+      const gapStart = getCnDate(new Date(Date.now() - gapDays * 86400000));
+      const gapCust = [...new Set(pending.filter(p => !p.isEvent).map(p => p.custKey))];
+      const touched = new Set<string>();
+      for (const part of chunkArr(gapCust, 200)) {
+        const idsPart = part.map((x: any) => Number(x)).filter((n: number) => Number.isFinite(n) && n > 0);
+        if (!idsPart.length) continue;
+        const { data, error } = await supabase
+          .from('sop_tasks')
+          .select('customer_id')
+          .in('customer_id', idsPart)
+          .gte('task_date', gapStart);
+        if (error) { console.warn('[频控] 查近期任务失败，本轮不拦截:', error.message); continue; }
+        (data || []).forEach((r: any) => touched.add(String(r.customer_id)));
+      }
+      pendingFinal = pending.filter(p => p.isEvent || !touched.has(p.custKey));
+      totalGapped = pending.length - pendingFinal.length;
+      if (totalGapped > 0) {
+        console.log(`⏳ 触达频控：${totalGapped} 条候选因客户 ${gapDays} 天内已被安排过任务而跳过`);
+      }
+    }
+
     // 统一落库：同客户去重 + 每顾问每日配额
-    const flushed = await flushPending(pending, dailyCap, alreadyToday);
+    const flushed = await flushPending(pendingFinal, dailyCap, alreadyToday);
     totalGenerated = flushed.inserted;
     totalDeduped = flushed.deduped;
     totalCapped = flushed.capped;
@@ -1095,7 +1224,12 @@ serve(async (req) => {
       capped_by_quota: totalCapped,
       parked_to_calllist: totalParked,
       stale_removed: staleRemoved,
+      stale_purged: stalePurged,
+      outcome_filled: outcomeFilled,
+      touch_gapped: totalGapped,
+      touch_gap_days: gapDays,
       stale_days: staleDays,
+      stale_keep_days: keepDays,
       daily_cap: dailyCap,
       cooldown_days: cooldownDays,
       no_order_cutoff: noOrderCutoff,

@@ -1418,6 +1418,12 @@ function renderProfile(){
     if(x.demand) rows.push(`<div class="timeline-row"><span class="tl-label">需求</span><span class="tl-value">${esc(x.demand)}</span></div>`); 
     if(x.expect_budget) rows.push(`<div class="timeline-row"><span class="tl-label">本轮预算</span><span class="tl-value" style="color:var(--warn);">¥${fmt(x.expect_budget)}</span></div>`); 
     if(x.content) rows.push(`<div class="timeline-row"><span class="tl-label">沟通</span><span class="tl-value">${esc(x.content)}</span></div>`); 
+    if(x.result) {
+      const _bad = ['未接通','客户拒绝','无需再跟进'].includes(x.result);
+      const _good = ['已到店','已接通未定','已联系未到店'].includes(x.result);
+      const _c = _bad ? { bg:'#fef2f2', fg:'#b91c1c', bd:'#fecaca' } : _good ? { bg:'#ecfdf5', fg:'#047857', bd:'#a7f3d0' } : { bg:'#f1f5f9', fg:'#475569', bd:'#e2e8f0' };
+      rows.push(`<div class="timeline-row"><span class="tl-label">本次结果</span><span class="tl-value"><span style="background:${_c.bg};color:${_c.fg};border:1px solid ${_c.bd};border-radius:999px;padding:1px 8px;font-size:11px;font-weight:600;">${esc(x.result)}</span></span></div>`);
+    }
     if(x.next_plan) rows.push(`<div class="timeline-row" style="background:var(--success-bg);padding:4px 8px;border-radius:4px;margin-top:4px;"><span class="tl-label">📌 下一步</span><span class="tl-value" style="color:var(--success);font-weight:600;">${esc(x.next_plan)}</span></div>`); 
     if(x.remind_date) rows.push(`<div class="timeline-reminder">🔔 提醒时间：${dateStr(x.remind_date)}</div>`); 
     if(!rows.length) rows.push(`<div style="color:#aaa;font-size:12px;">（本条跟进未填写内容）</div>`);
@@ -1475,8 +1481,19 @@ function renderProfile(){
         ${visitorSelectHtml}
         <div class="fg"><label>客户需求</label><input id="vDemand" placeholder="如：婚戒 / 对戒"></div>
         <div class="fg-row">
-          <div class="fg"><label>本次意向预算(元)</label><input id="vExpectBudget" type="number" placeholder="本轮新需求预算，选填"></div>
+          <div class="fg"><label>本次结果</label><select id="vResult">
+            <option value="">未填写</option>
+            <option>已到店</option>
+            <option>已联系未到店</option>
+            <option>已接通未定</option>
+            <option>未接通</option>
+            <option>客户拒绝</option>
+            <option>无需再跟进</option>
+          </select></div>
           <div class="fg"><label>下次提醒</label><input id="vRemind" type="date"></div>
+        </div>
+        <div class="fg-row">
+          <div class="fg"><label>本次意向预算(元)</label><input id="vExpectBudget" type="number" placeholder="本轮新需求预算，选填"></div>
         </div>
         <div class="fg">
           <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:6px;gap:8px;flex-wrap:wrap;">
@@ -1544,20 +1561,31 @@ async function saveVisitRecord(cid) {
     const content = document.getElementById('vContent')?.value.trim();
     const next_plan = document.getElementById('vNext')?.value.trim();
     const remind_date = document.getElementById('vRemind')?.value || null;
+    const result = (document.getElementById('vResult')?.value || '').trim() || null;
 
     if (!visitorId) { toast('接待顾问异常', 'error'); return; }
 
     /* 走统一写入函数：一次搞定「记跟进 + 更新最近接待」。
        原因：客户归属是 A、最近接待是 B 时，B 直接 update customers 会被 RLS 挡，
        表现就是跟进存不上 / 最近接待不变。函数内部按业务规则放行，见 db/fn_save_followup_20261217.sql */
-    const { error: rpcErr } = await db.rpc('fn_save_followup', {
+    let { error: rpcErr } = await db.rpc('fn_save_followup', {
       p_customer_id: Number(cid), p_visit_date: vDate, p_type: type, p_content: content,
-      p_demand: demand, p_expect_budget: expectBudget, p_next_plan: next_plan, p_remind_date: remind_date
+      p_demand: demand, p_expect_budget: expectBudget, p_next_plan: next_plan, p_remind_date: remind_date,
+      p_result: result
     });
+    // 迁移之前的老函数只有 8 个参数，多传 p_result 会报「函数不存在」→ 去掉该参数重试一次
+    if (rpcErr && /p_result|function .*fn_save_followup/i.test(rpcErr.message || '')) {
+      const retry = await db.rpc('fn_save_followup', {
+        p_customer_id: Number(cid), p_visit_date: vDate, p_type: type, p_content: content,
+        p_demand: demand, p_expect_budget: expectBudget, p_next_plan: next_plan, p_remind_date: remind_date
+      });
+      rpcErr = retry.error;
+    }
     if (rpcErr) {
       // 函数还没建（42883）时退回旧路径，别让线上直接断掉
       if (rpcErr.code === '42883' || /fn_save_followup/.test(rpcErr.message || '')) {
         const payload = { customer_id: Number(cid), created_by: visitorId, created_at: new Date().toISOString(), visit_date: vDate, type, demand, expect_budget: expectBudget, content, next_plan, remind_date };
+        if (result) payload.result = result;
         const { error } = await db.from(S.visit).insert([payload]);
         if (error) throw error;
         const { error: _upErr } = await db.from(S.cust).update({ last_visit_staff_id: visitorId, last_visit: vDate }).eq('id', Number(cid));

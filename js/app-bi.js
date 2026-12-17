@@ -352,6 +352,12 @@ function _sopOverdueText(h) {
    真正紧急的那几条被埋在中间。默认 10 条，其余按需展开。 */
 const _pagedState = {};
 
+/* SOP 待办「已过期」过滤（2026-12-17）
+   过期不再物理删除，而是打 expired_at 标记；前端只显示没标记的。
+   迁移 SQL 还没跑时列不存在，这里自动降级为不过滤，不让驾驶舱白屏。 */
+let _sopExpiredColOk = true;
+const _sopActiveOnly = (q) => (_sopExpiredColOk ? q.is('expired_at', null) : q);
+
 function mountPaged(key, host, cards, step) {
   if (!host) return;
   _unbindPagedAuto(key);
@@ -436,12 +442,12 @@ async function renderSOPTasks() {
     if (isSales()) {
       const meId = String(me.id);
       const myEmail = (me.email || '').trim();
-      let q1 = db.from('sop_tasks').select('id, task_name, customer_id, customer_name, created_at, task_date, status, script_snippet, assignee_email, assignee_user_id').eq('status', '待完成');
+      let q1 = _sopActiveOnly(db.from('sop_tasks').select('id, task_name, customer_id, customer_name, created_at, task_date, status, script_snippet, assignee_email, assignee_user_id').eq('status', '待完成'));
       const or1Parts = [`assignee_user_id.eq.${meId}`];
       if (myEmail) or1Parts.push(`assignee_email.eq."${myEmail}"`);
       q1 = q1.or(or1Parts.join(','));
 
-      let q2 = db.from('sop_tasks').select('id, task_name, customer_id, customer_name, created_at, task_date, status, script_snippet, assignee_email, assignee_user_id').eq('status', '待完成');
+      let q2 = _sopActiveOnly(db.from('sop_tasks').select('id, task_name, customer_id, customer_name, created_at, task_date, status, script_snippet, assignee_email, assignee_user_id').eq('status', '待完成'));
 
       const [res1, res2] = await Promise.all([ q1.order('task_date', { ascending: false }).limit(800), q2.order('task_date', { ascending: false }).limit(800) ]);
       if (res1.error) throw new Error(res1.error.message);
@@ -452,7 +458,7 @@ async function renderSOPTasks() {
       rawSopList = all.filter(x => { if (seen.has(x.id)) return false; seen.add(x.id); return true; });
       rawSopList.sort((a, b) => new Date(b.task_date) - new Date(a.task_date));
     } else {
-      const { data, error } = await db.from('sop_tasks').select('id, task_name, customer_id, customer_name, created_at, task_date, status, script_snippet, assignee_email, assignee_user_id').eq('status', '待完成').order('task_date', { ascending: false }).limit(1500);
+      const { data, error } = await _sopActiveOnly(db.from('sop_tasks').select('id, task_name, customer_id, customer_name, created_at, task_date, status, script_snippet, assignee_email, assignee_user_id').eq('status', '待完成')).order('task_date', { ascending: false }).limit(1500);
       if (error) throw new Error(error.message);
       rawSopList = data || [];
     }
@@ -703,7 +709,19 @@ async function renderSOPTasks() {
         ? `<div style="font-size:11px;color:var(--text-3);margin:0 0 8px 2px;">待派 ${todoList.length} 条（挂在你名下或未归属的），派完再折起来</div>`
         : '';
 
-      sopBox.innerHTML = sopNotice + todoHint + '<div id="sopTodoHost"></div>' + assignedBlock;
+      // 按顾问积压合计：谁手上堆得最多，一眼看出来（含已派出还没做的）
+      const loadMap = {};
+      rawData.forEach(t => {
+        const n = assigneeNameOf(t) || '未分配';
+        loadMap[n] = (loadMap[n] || 0) + 1;
+      });
+      const loadText = Object.entries(loadMap).sort((a, b) => b[1] - a[1])
+        .slice(0, 8).map(([n, c]) => `${esc(n)} ${c}`).join(' · ');
+      const loadBar = loadText
+        ? `<div style="font-size:11px;color:var(--text-2);margin:0 0 8px 2px;padding:6px 10px;background:#f8fafc;border:1px solid #eef1f5;border-radius:8px;">👥 积压合计（共 ${rawData.length} 条）：${loadText}</div>`
+        : '';
+
+      sopBox.innerHTML = sopNotice + loadBar + todoHint + '<div id="sopTodoHost"></div>' + assignedBlock;
       mountPaged('sopTodo', sopBox.querySelector('#sopTodoHost'), todoList.map(cardOf), 10);
       if (assignedList.length) {
         mountPaged('sopAssigned', sopBox.querySelector('#sopAssignedHost'), assignedList.map(cardOf), 10);
@@ -714,6 +732,11 @@ async function renderSOPTasks() {
 
   } catch (err) {
     console.error('SOP 模块异常:', err);
+    // 迁移还没跑（expired_at 列不存在）时，自动去掉该过滤再试一次
+    if (_sopExpiredColOk && /expired_at/i.test(err.message || '')) {
+      _sopExpiredColOk = false;
+      return renderSOPTasks();
+    }
     sopBox.innerHTML = `<div class="empty-state"><div class="empty-text">SOP 模块加载失败：${esc(err.message)}</div></div>`;
   }
 }
@@ -779,17 +802,27 @@ async function renderWarnings(){
     // 所以 task_date 是昨天的任务，今天 23:59 才算满 1 天，别在这里另算一套时间。
     const _d1 = new Date(Date.now() - 1 * 86400000);
     const oneDayAgoStr = `${_d1.getFullYear()}-${String(_d1.getMonth()+1).padStart(2,'0')}-${String(_d1.getDate()).padStart(2,'0')}`;
-    const { data: overdueSops } = await db.from('sop_tasks')
+    let _ovRes = await _sopActiveOnly(db.from('sop_tasks')
       .select('id, task_name, customer_id, customer_name, created_at, task_date, assignee_email, assignee_user_id')
-      .eq('status', '待完成').lte('task_date', oneDayAgoStr)
+      .eq('status', '待完成').lte('task_date', oneDayAgoStr))
       .order('task_date', { ascending: true }).limit(200);
+    if (_ovRes.error && _sopExpiredColOk && /expired_at/i.test(_ovRes.error.message || '')) {
+      _sopExpiredColOk = false;   // 迁移没跑：降级重查，不影响其它监控项
+      _ovRes = await db.from('sop_tasks')
+        .select('id, task_name, customer_id, customer_name, created_at, task_date, assignee_email, assignee_user_id')
+        .eq('status', '待完成').lte('task_date', oneDayAgoStr)
+        .order('task_date', { ascending: true }).limit(200);
+    }
+    const overdueSops = _ovRes.data;
 
     if(overdueSops && overdueSops.length) {
       overdueSops.forEach(sop => {
         const _h = _sopOverdueHours(sop);
-        if (_h < 24) return;                       // 不满 1 天不进异常监控
+        if (_h < 1) return;                        // 还没到期不报
+        // 当天到期、已过 18 点还没完成 → 当天就进监控（以前要等满 24 小时）
+        if (_h < 24 && new Date().getHours() < 18) return;
         const _lv = _h >= 72 ? 2 : 1;              // 3 天 = 重点
-        const _lvText = _lv === 2 ? '🔥 任务超 3 天未处理' : '⚠️ 任务超 1 天未处理';
+        const _lvText = _lv === 2 ? '🔥 任务超 3 天未处理' : (_h >= 24 ? '⚠️ 任务超 1 天未处理' : '⏰ 今天到期还没完成');
         list.push({
           id: 'sop_' + sop.id,
           title: _lvText,
@@ -915,18 +948,26 @@ async function renderWarnings(){
         }
         const rec = w._rec;
         let snippet = '';
-        if(w._kind === 'birthday') snippet = typeof BIRTHDAY_DAY_SCRIPT !== 'undefined' ? BIRTHDAY_DAY_SCRIPT : '';
+        if(w._kind === 'birthday') snippet = (typeof buildBlessingScript === 'function')
+          ? buildBlessingScript(rec || {}, { days: w._diff, lastItem: w._lastItem })
+          : (typeof BIRTHDAY_DAY_SCRIPT !== 'undefined' ? BIRTHDAY_DAY_SCRIPT : '');
         else if(w._kind === 'anniversary') snippet = typeof ANNIV_DAY_SCRIPT !== 'undefined' ? ANNIV_DAY_SCRIPT : '';
         else if(w._kind === 'sleep') snippet = typeof SLEEP_WAKE_SCRIPT !== 'undefined' ? SLEEP_WAKE_SCRIPT : '';
 
         const custName = rec ? rec[S.cName] : '';
         const previewScript = snippet ? `【${custName}】${snippet}` : '';
         const scriptB64 = previewScript ? btoa(unescape(encodeURIComponent(previewScript))) : '';
+        // 生日/纪念日倒计时标签：今天 / 还有 N 天
+        const _dayTag = (w._diff != null && (w._kind === 'birthday' || w._kind === 'anniversary'))
+          ? (w._diff === 0
+              ? '<span style="background:#dc2626;color:#fff;font-size:10px;font-weight:bold;padding:1px 7px;border-radius:10px;margin-left:6px;">今天</span>'
+              : `<span style="background:#fff7ed;color:#b45309;border:1px solid #fde3bd;font-size:10px;font-weight:bold;padding:1px 7px;border-radius:10px;margin-left:6px;">还有 ${w._diff} 天</span>`)
+          : '';
 
         return `<div class="sop-card danger" style="border:1px solid var(--line-3);background:var(--white);border-radius:12px;padding:16px;margin-bottom:12px;">
           <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:8px;gap:8px;">
              <div style="flex:1;min-width:0;">
-               <div style="font-weight:bold;font-size:13px;">⚠️ ${esc(w.title)}</div>
+               <div style="font-weight:bold;font-size:13px;">⚠️ ${esc(w.title)}${_dayTag}</div>
                ${custName ? `<div style="font-size:10px;color:var(--text-3);margin-top:2px;font-weight:normal;">客户：<span class="sop-cust-link"${w.customer_id ? ` onclick="event.stopPropagation();openProfile('${w.customer_id}')" title="查看 360 画像"` : ''} style="${w.customer_id ? '' : 'font-size:12px;color:var(--text);cursor:default;text-decoration:none;'}">${esc(custName)}</span></div>` : ''}
              </div>
              ${w.customer_id && rec ? `<button class="link-btn danger btn-small" onclick="openProfile(${w.customer_id})">查看画像</button>` : ''}
@@ -940,21 +981,51 @@ async function renderWarnings(){
         </div>`;
     };
 
+    /* ---------- 今日寿星 / 近期生日 横条 ----------
+       生日卡片混在几十条异常里容易被滑过去，单独提到最上面一行，
+       点名字直接复制写好的祝福，点进画像就能看上次买了什么。 */
+    window._bdRecMap = {};
+    list.forEach(w => { if (w._kind === 'birthday' || w._kind === 'anniversary') window._bdRecMap[String(w.customer_id)] = w._rec; });
+    const _bdToday = list.filter(w => w._kind === 'birthday' && w._diff === 0);
+    const _bdSoon  = list.filter(w => w._kind === 'birthday' && w._diff != null && w._diff > 0 && w._diff <= 3)
+                         .sort((a, b) => a._diff - b._diff);
+    const _bdChip = (w, today) => {
+      const nm = (w._rec && w._rec[S.cName]) || '客户';
+      return `<span onclick="copyBirthdayWish('${w.customer_id}')" title="点一下复制祝福话术"
+        style="cursor:pointer;display:inline-flex;align-items:center;gap:4px;background:${today ? '#fef2f2' : '#fff7ed'};border:1px solid ${today ? '#fecaca' : '#fde3bd'};color:${today ? '#b91c1c' : '#b45309'};border-radius:999px;padding:2px 9px;font-size:11px;font-weight:600;">
+        ${today ? '🎂' : '🗓️'} ${esc(nm)}${today ? '' : ` · ${w._diff}天后`}</span>`;
+    };
+    const _bdBanner = (_bdToday.length || _bdSoon.length) ? `
+      <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;background:linear-gradient(90deg,#fff7ed,#fffdf8);border:1px solid #fde3bd;border-radius:10px;padding:8px 10px;margin-bottom:10px;">
+        <span style="font-size:12px;font-weight:bold;color:#b45309;white-space:nowrap;">🎂 今日寿星 ${_bdToday.length} 人</span>
+        ${_bdToday.map(w => _bdChip(w, true)).join('') || '<span style="font-size:11px;color:var(--text-4);">今天没有过生日的客户</span>'}
+        ${_bdSoon.length ? `<span style="font-size:11px;color:var(--text-4);margin-left:4px;">· 3 天内：</span>${_bdSoon.map(w => _bdChip(w, false)).join('')}` : ''}
+        <span style="font-size:10px;color:var(--text-4);margin-left:auto;white-space:nowrap;">点名字复制祝福 →</span>
+      </div>` : '';
+
     if(list.length){
       // 异常监控：首次 10 条，之后每次点「查看更多」再放 10 条（不自动触发）
-      warnBox.innerHTML = '<div id="warnHost"></div>';
+      warnBox.innerHTML = _bdBanner + '<div id="warnHost"></div>';
       mountPaged('warn', warnBox.querySelector('#warnHost'), list.map(warnCardOf), 10);
     } else {
       delete _pagedState.warn;
-      warnBox.innerHTML = '<div class="empty-state"><div class="empty-text">暂无异常提醒</div></div>';
+      warnBox.innerHTML = _bdBanner + '<div class="empty-state"><div class="empty-text">暂无异常提醒</div></div>';
     }
   } catch(err) {
     warnBox.innerHTML = '<div class="empty-state"><div class="empty-text">监控模块暂不可用：'+esc(err.message)+'</div></div>';
   }
 }
 
-async function markWarningDone(wid){
-  const {error}=await updateWithAudit('sop_warnings',{status:'已处理'},
+/** 点「今日寿星」里的名字：一键复制这个客户的生日祝福 */
+function copyBirthdayWish(cid){
+  const rec = (window._bdRecMap || {})[String(cid)] || {};
+  const txt = (typeof buildBlessingScript === 'function')
+    ? buildBlessingScript(rec, { days: 0 })
+    : (typeof BIRTHDAY_DAY_SCRIPT !== 'undefined' ? BIRTHDAY_DAY_SCRIPT : '生日快乐！');
+  copyText(txt);
+}
+
+async function markWarningDone(wid){  const {error}=await updateWithAudit('sop_warnings',{status:'已处理'},
     {handled_by:(me&&me.id)||null,handled_by_name:(me&&me.name)||'',handled_at:new Date().toISOString()},
     q=>q.eq('id',wid));
   if(error){toast('操作失败：'+error.message,'error');return;}

@@ -837,6 +837,55 @@ const ANNIV_DAY_SCRIPT     = '纪念日快乐！感谢一路相伴，店里为�
 const SLEEP_WAKE_SCRIPT    = '好久不见，最近店里上了不少新款，为您留了一份专属礼遇，有空来看看呀~';
 
 /**
+ * 生日祝福话术生成器（2026-12-17）
+ * 不再是「一条文案发所有人」，按客户的性别、上次买的品类、多久没到店，
+ * 拼出三种语气的版本，销售点一下就能复制去发微信。
+ *
+ * @param {object} c     客户对象（至少要有 name，可选 gender/last_visit/birthday）
+ * @param {object} opt   { days: 距生日天数(0=今天), lastItem: 上次买的品类, storeName }
+ * @returns {string}
+ */
+function buildBlessingScript(c, opt) {
+  opt = opt || {};
+  const cust = c || {};
+  const name = String(cust[S.cName] || cust.name || '').trim();
+  const gender = String(cust.gender || '');
+  // 称呼：张姐 / 李先生；姓名不全就直接用「您」
+  let call = '您';
+  if (name) {
+    const surname = name.length <= 2 ? name.charAt(0) : name.slice(0, 1);
+    const isLady = gender === '女' || (!gender && false);
+    call = isLady ? `${surname}姐` : (gender === '男' ? `${surname}哥` : `${name}`);
+    if (gender === '男' && name.length >= 3) call = `${surname}先生`;
+  }
+  const store = opt.storeName || '周大福双塔路店';
+  const meName = (typeof me !== 'undefined' && me && isSales()) ? (me[S.sName] || '') : '';
+  const intro = meName ? `我是${store}的${meName}。` : '';
+  const lastVisit = cust[S.cLast] || cust.last_visit;
+  const daysSince = lastVisit ? Math.floor((Date.now() - new Date(lastVisit).getTime()) / 86400000) : null;
+  const item = String(opt.lastItem || '').trim();
+  const isToday = opt.days === 0 || opt.days == null;
+
+  // ① 生日当天：短、真诚、不推销
+  if (isToday) {
+    if (item) {
+      return `${call}，祝您生日快乐！${intro}上次您挑的${item}戴着还顺吗？生日月回来可以免费清洗保养，我给您留着位置。`;
+    }
+    if (daysSince != null && daysSince >= 90) {
+      return `${call}，生日快乐！${intro}好久没见您了（上次到店是${daysSince}天前），生日月回来看看新款吧，给您留了专属优惠。`;
+    }
+    return `${call}，祝您生日快乐！愿您新的一岁平安喜乐、所愿皆成。${intro}店里给寿星备了生日礼遇，您哪天方便过来坐坐，我给您留着。`;
+  }
+
+  // ② 生日前几天：邀约到店，给个理由
+  const n = opt.days || 3;
+  if (item) {
+    return `${call}，还有 ${n} 天就是您的生日啦，提前祝您生日快乐！${intro}生日月到店可以免费清洗保养${item}，也能叠加生日工费礼，您看哪天方便，我提前给您约好。`;
+  }
+  return `${call}，还有 ${n} 天就是您的生日，提前祝您生日快乐！${intro}店里给寿星准备了专属礼遇，我先帮您留一份，您哪天方便过来？`;
+}
+
+/**
  * 客户在微信里能被搜到的关键词：优先微信号/昵称，没有则退回手机号
  * @param {object} c 客户对象
  * @returns {string}
