@@ -414,7 +414,7 @@ async function _loadRecycleComm(month) {
   const end = nextD.getFullYear() + '-' + pad2(nextD.getMonth() + 1) + '-01';
   try {
     const { data, error } = await db.from('gold_recycle_orders')
-      .select('id, order_no, customer_name, staff_user_id, commission_amount, total_weight, total_amount, pay_method, recycle_date')
+      .select('id, order_no, customer_name, staff_user_id, commission_amount, commission_shares, total_weight, total_amount, pay_method, recycle_date')
       .eq('is_deleted', false)
       .gte('recycle_date', start).lt('recycle_date', end);
     if (error) throw error;
@@ -422,12 +422,28 @@ async function _loadRecycleComm(month) {
     _recCommRawMonth = month;
     const map = {};
     (data || []).forEach(r => {
-      const k = String(r.staff_user_id || '');
-      if (!k) return;
-      const o = map[k] || (map[k] = { comm: 0, cnt: 0, weight: 0 });
-      o.comm += Number(r.commission_amount || 0);
-      o.cnt += 1;
-      o.weight += Number(r.total_weight || 0);
+      // 提成按分摊比例拆给每个人；克重/金额仍只算经办人（纯收购不产生销售业绩）
+      const shares = (Array.isArray(r.commission_shares) && r.commission_shares.length)
+        ? r.commission_shares
+        : [{ staff_user_id: r.staff_user_id, ratio: 100 }];
+      const total = Number(r.commission_amount || 0);
+      let acc = 0;
+      shares.forEach((x, i) => {
+        const k = String(x.staff_user_id || '');
+        if (!k) return;
+        const c = (i === shares.length - 1)
+          ? Math.round((total - acc) * 100) / 100
+          : Math.round(total * (Number(x.ratio) || 0) / 100 * 100) / 100;
+        acc = Math.round((acc + c) * 100) / 100;
+        const o = map[k] || (map[k] = { comm: 0, cnt: 0, weight: 0 });
+        o.comm += c;
+      });
+      const ko = String(r.staff_user_id || '');
+      if (ko) {
+        const oo = map[ko] || (map[ko] = { comm: 0, cnt: 0, weight: 0 });
+        oo.cnt += 1;
+        oo.weight += Number(r.total_weight || 0);
+      }
     });
     return map;
   } catch (e) {
@@ -470,8 +486,8 @@ function _attachRecycleComm(rows, map, month, isManagement, selUid) {
 
 /* ================== 回收明细下钻 ================== */
 /**
- * 取某人某月的独立回收单明细。
- * 走基表 + staff_user_id 等值过滤：管理岗能看全部人，销售只能看自己（RLS 兜底）。
+ * 取某人某月的独立回收单明细（含他作为分摊人参与的单）。
+ * 走基表 + 客户端过滤：管理岗 RLS 放行全部，销售 RLS 放行本人经办或本人分摊的单。
  */
 async function _fetchRecycleOrdersOf(staffUid, month) {
   const [y, m] = month.split('-').map(Number);
@@ -479,13 +495,20 @@ async function _fetchRecycleOrdersOf(staffUid, month) {
   const nextD = new Date(y, m, 1);
   const end = nextD.getFullYear() + '-' + pad2(nextD.getMonth() + 1) + '-01';
   const { data, error } = await db.from('gold_recycle_orders')
-    .select('id, order_no, customer_name, staff_user_id, total_weight, total_amount, commission_amount, pay_method, recycle_date')
+    .select('id, order_no, customer_name, staff_user_id, total_weight, total_amount, commission_amount, commission_shares, pay_method, recycle_date')
     .eq('is_deleted', false)
-    .eq('staff_user_id', staffUid)
     .gte('recycle_date', start).lt('recycle_date', end)
     .order('recycle_date', { ascending: true });
   if (error) throw error;
-  return data || [];
+  return (data || []).filter(r => _isRecycleMine(r, staffUid));
+}
+
+/** 这张回收单跟某个人有没有关系：经办人 或 分摊人 */
+function _isRecycleMine(r, staffUid) {
+  const uid = String(staffUid);
+  if (String(r.staff_user_id || '') === uid) return true;
+  return Array.isArray(r.commission_shares)
+    && r.commission_shares.some(x => String(x.staff_user_id || '') === uid);
 }
 
 /** 点提成报表里的「回收提成」金额 → 弹出这个月的回收单明细 */
@@ -501,7 +524,7 @@ window.showRecycleDrilldown = async function (staffUid, month) {
   try {
     // 月份没变就直接用报表刚读过的那批，省一次请求
     if (_recCommRawMonth === month && _recCommRaw.length) {
-      rows = _recCommRaw.filter(r => String(r.staff_user_id) === String(staffUid));
+      rows = _recCommRaw.filter(r => _isRecycleMine(r, staffUid));
     } else {
       rows = await _fetchRecycleOrdersOf(staffUid, month);
     }
@@ -517,14 +540,36 @@ window.showRecycleDrilldown = async function (staffUid, month) {
     return;
   }
 
+  // 分摊单只算这个人那一份：拆法与总表完全一致，末位取差额
+  const shareOf = r => {
+    const arr = Array.isArray(r.commission_shares) ? r.commission_shares : [];
+    const total = Number(r.commission_amount) || 0;
+    if (!arr.length) return { comm: total, ratio: 100, shared: false };
+    const idx = arr.findIndex(x => String(x.staff_user_id) === String(staffUid));
+    if (idx < 0) return { comm: 0, ratio: 0, shared: true };
+    let acc = 0;
+    for (let i = 0; i < arr.length; i++) {
+      const c = (i === arr.length - 1)
+        ? Math.round((total - acc) * 100) / 100
+        : Math.round(total * (Number(arr[i].ratio) || 0) / 100 * 100) / 100;
+      acc = Math.round((acc + c) * 100) / 100;
+      if (i === idx) return { comm: c, ratio: Number(arr[i].ratio) || 0, shared: true };
+    }
+    return { comm: 0, ratio: 0, shared: true };
+  };
+
   const tot = rows.reduce((a, r) => ({
     w: a.w + (Number(r.total_weight) || 0),
     amt: a.amt + (Number(r.total_amount) || 0),
-    comm: a.comm + (Number(r.commission_amount) || 0)
+    comm: a.comm + shareOf(r).comm
   }), { w: 0, amt: 0, comm: 0 });
 
   const th = t => '<th style="padding:8px 10px;font-size:12px;color:var(--text-7);background:var(--bg);white-space:nowrap;">' + t + '</th>';
-  const body = rows.map(r => '<tr>'
+  const body = rows.map(r => {
+    const sp = shareOf(r);
+    const commCell = '¥' + fmt(sp.comm)
+      + (sp.shared ? '<div style="font-size:10px;font-weight:400;color:var(--purple);">分摊 ' + sp.ratio + '%</div>' : '');
+    return '<tr>'
     + '<td style="padding:8px 10px;font-size:12px;font-family:monospace;">'
     +   '<a href="javascript:void(0)" style="color:var(--primary);text-decoration:underline dotted;" title="跳到旧料回收页定位这张单" '
     +     'onclick="gotoRecycleOrder(' + Number(r.id) + ',\'' + esc(r.recycle_date || '') + '\')">' + esc(r.order_no || '-') + '</a>'
@@ -534,8 +579,9 @@ window.showRecycleDrilldown = async function (staffUid, month) {
     + '<td style="padding:8px 10px;font-size:12px;text-align:right;color:#b45309;font-weight:600;">' + Number(r.total_weight || 0).toFixed(2) + ' g</td>'
     + '<td style="padding:8px 10px;font-size:12px;text-align:right;color:var(--danger);font-weight:600;">¥' + fmt(r.total_amount) + '</td>'
     + '<td style="padding:8px 10px;font-size:12px;color:var(--text-7);">' + esc(r.pay_method || '-') + '</td>'
-    + '<td style="padding:8px 10px;font-size:12px;text-align:right;color:var(--success);font-weight:600;">¥' + fmt(r.commission_amount) + '</td>'
-    + '</tr>').join('');
+    + '<td style="padding:8px 10px;font-size:12px;text-align:right;color:var(--success);font-weight:600;">' + commCell + '</td>'
+    + '</tr>';
+  }).join('');
 
   document.getElementById('modalBody').innerHTML = `
     <div style="padding:4px 2px 10px;font-size:12px;color:var(--text-5);">

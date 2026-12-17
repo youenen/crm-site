@@ -207,6 +207,22 @@ function clearRecyclePurityFilter() {
   renderRecycleByPurity();
 }
 
+/* 提成分摊拆解：没有 shares 的老单 = 全额归经办人。
+   末位取差额，保证各人合计与整单提成分毫不差。 */
+function _rcSplitComm(r) {
+  const total = Number(r.commission_amount) || 0;
+  const arr = (r && Array.isArray(r.commission_shares)) ? r.commission_shares : [];
+  if (!arr.length) return [{ staff_user_id: r.staff_user_id, comm: total, ratio: 100 }];
+  let acc = 0;
+  return arr.map((x, i) => {
+    const c = (i === arr.length - 1)
+      ? Math.round((total - acc) * 100) / 100
+      : Math.round(total * (Number(x.ratio) || 0) / 100 * 100) / 100;
+    acc = Math.round((acc + c) * 100) / 100;
+    return { staff_user_id: x.staff_user_id, comm: c, ratio: Number(x.ratio) || 0 };
+  });
+}
+
 /**
  * 成色归一：把各种写法收成「足金 / 22K金 / 18K金 / 铂金 / 钯金 / 银 / 其他」
  * 抹零、进位是凑整用的 0 克伪明细，直接返回空串跳过。
@@ -387,7 +403,13 @@ function renderRecycleByStaff() {
     o.cnt += 1;
     o.weight += Number(r.total_weight) || 0;
     o.amount += Number(r.total_amount) || 0;
-    o.comm += Number(r.commission_amount) || 0;
+    // 提成按分摊比例拆，克重/金额仍算经办人（纯收购不产生销售业绩，这里只管提成归属）
+    _rcSplitComm(r).forEach(x => {
+      const kk = String(x.staff_user_id || '');
+      if (!kk) return;
+      const oo = g[kk] || (g[kk] = { cnt: 0, weight: 0, amount: 0, comm: 0 });
+      oo.comm += x.comm;
+    });
   });
   const keys = Object.keys(g);
   if (keys.length <= 1) { box.innerHTML = ''; return; }   // 只有一个人时，统计卡已经说清楚了
@@ -579,8 +601,14 @@ window.openAddRecycle = async function () {
         </div>
       </div>
       <div class="fg-row">
-        <div class="fg"><label>经办人</label><select id="rcStaff">${staffOpts}</select></div>
+        <div class="fg"><label>经办人</label><select id="rcStaff" onchange="onRcStaffChange(this.value)">${staffOpts}</select></div>
         <div class="fg"><label>提成（元，按克自动算）</label><input id="rcCommission" readonly value="0.00" style="background:#f9f9f9;color:var(--success);font-weight:600;"></div>
+      </div>
+      <div class="fg">
+        <label>提成分摊 <span style="font-size:11px;color:var(--text-5);font-weight:400;">（两人以上合作收的旧料，默认平分，可手改比例）</span></label>
+        <div id="rcShareBox"></div>
+        <button type="button" class="link-btn blue" onclick="addRcSharer()" style="font-size:12px;">＋ 添加分摊人</button>
+        <div id="rcShareTip" style="font-size:11px;color:var(--text-5);margin-top:6px;line-height:1.5;"></div>
       </div>
       <div class="fg"><label>备注</label><input id="rcRemark" placeholder="选填，如成色争议、来源说明"></div>
     `
@@ -593,7 +621,139 @@ window.openAddRecycle = async function () {
 
   addTradeInRow('calcRecycleTotal()', true, 'recycle');
   calcRecycleTotal();   // 初始化实付与抹零显示
+  initRcShares();
 };
+
+/* ================== 提成分摊 ==================
+   纯回收单可以两个人（或更多）一起收，提成默认按人数平分、比例可手改。
+   口径：只拆提成；回收克重/金额仍算经办人（业务上"这单是谁收的"不变）。 */
+function _rcShareStaffOptions(selected) {
+  return ((_staffRows || []).map(s => {
+    const id = s.user_id || s[S.sUserId];
+    const nm = s.full_name || s[S.sName] || s.name || '';
+    return `<option value="${id}" ${String(id) === String(selected) ? 'selected' : ''}>${esc(nm)}</option>`;
+  }).join('')) || `<option value="${me.id}">${esc(me[S.sName] || me.name || '本人')}</option>`;
+}
+
+function _rcShareRows() {
+  const box = document.getElementById('rcShareBox');
+  return box ? Array.from(box.querySelectorAll('.rc-share-row')) : [];
+}
+
+function _rcShareSplitEqual() {
+  const rows = _rcShareRows();
+  if (!rows.length) return;
+  const base = Math.floor((100 / rows.length) * 100) / 100;
+  let acc = 0;
+  rows.forEach((row, i) => {
+    const inp = row.querySelector('.rc-share-ratio');
+    if (!inp) return;
+    const v = (i === rows.length - 1) ? Math.round((100 - acc) * 100) / 100 : base;
+    inp.value = v;
+    acc = Math.round((acc + v) * 100) / 100;
+  });
+  syncRcSharePreview();
+}
+
+function _rcSharePreviewBody() {
+  const rows = _rcShareRows();
+  if (!rows.length) return '';
+  const totalComm = Number((document.getElementById('rcCommission') || {}).value) || 0;
+  const parts = rows.map(row => {
+    const sel = row.querySelector('.rc-share-staff');
+    const inp = row.querySelector('.rc-share-ratio');
+    const nm = sel ? (sel.options[sel.selectedIndex] || {}).text || '' : '';
+    const r = Number(inp ? inp.value : 0) || 0;
+    return `${esc(nm)} ${r}%`;
+  });
+  return parts.join(' · ') + `（提成 ¥${fmt(totalComm)} 按上面的比例分）`;
+}
+
+window.syncRcSharePreview = function () {
+  const tip = document.getElementById('rcShareTip');
+  const rows = _rcShareRows();
+  if (!tip) return;
+  if (!rows.length) { tip.textContent = ''; return; }
+  const sum = rows.reduce((s, row) => s + (Number((row.querySelector('.rc-share-ratio') || {}).value) || 0), 0);
+  const sumTxt = Math.round(sum * 100) / 100;
+  const bad = Math.abs(sumTxt - 100) > 0.05;
+  tip.innerHTML = (bad
+    ? `<span style="color:var(--danger);font-weight:600;">比例合计 ${sumTxt}%，应为 100%</span>`
+    : `<span style="color:var(--success);">比例合计 100%</span>`)
+    + `<span style="color:var(--text-5);">　${_rcSharePreviewBody()}</span>`;
+};
+
+window.addRcSharer = function () {
+  const box = document.getElementById('rcShareBox');
+  if (!box) return;
+  const rows = _rcShareRows();
+  if (rows.length >= 6) { toast('最多分给 6 个人', 'warning'); return; }
+  const used = rows.map(r => (r.querySelector('.rc-share-staff') || {}).value);
+  const next = (_staffRows || []).map(s => s.user_id || s[S.sUserId]).find(id => !used.includes(String(id)));
+  const div = document.createElement('div');
+  div.className = 'rc-share-row';
+  div.style.cssText = 'display:flex;gap:8px;align-items:center;margin-bottom:8px;';
+  div.innerHTML = `
+    <select class="rc-share-staff" onchange="syncRcSharePreview()" style="flex:1;min-width:0;padding:8px 10px;border:1px solid var(--line-2);border-radius:6px;font-size:13px;">${_rcShareStaffOptions(next || me.id)}</select>
+    <input class="rc-share-ratio" type="number" min="0" max="100" step="0.5" inputmode="decimal" oninput="syncRcSharePreview()" style="width:74px;padding:8px;border:1px solid var(--line-2);border-radius:6px;font-size:13px;text-align:right;">
+    <span style="font-size:12px;color:var(--text-6);">%</span>
+    <button type="button" class="link-btn danger" onclick="removeRcSharer(this)" title="移除" style="font-size:13px;">✕</button>`;
+  box.appendChild(div);
+  _rcShareSplitEqual();
+};
+
+window.removeRcSharer = function (btn) {
+  const rows = _rcShareRows();
+  if (rows.length <= 1) { toast('至少保留一个分摊人', 'warning'); return; }
+  const row = btn && btn.closest ? btn.closest('.rc-share-row') : null;
+  if (row && row.parentNode) row.parentNode.removeChild(row);
+  _rcShareSplitEqual();
+};
+
+// 只有一行分摊时跟着「经办人」走，避免两个下拉打架
+window.onRcStaffChange = function (val) {
+  const rows = _rcShareRows();
+  if (rows.length === 1) {
+    const sel = rows[0].querySelector('.rc-share-staff');
+    if (sel) { sel.value = val; }
+    syncRcSharePreview();
+  }
+};
+
+function initRcShares() {
+  const box = document.getElementById('rcShareBox');
+  if (!box) return;
+  box.innerHTML = '';
+  const who = (document.getElementById('rcStaff') || {}).value || me.id;
+  box.innerHTML = `
+    <div class="rc-share-row" style="display:flex;gap:8px;align-items:center;margin-bottom:8px;">
+      <select class="rc-share-staff" onchange="syncRcSharePreview()" style="flex:1;min-width:0;padding:8px 10px;border:1px solid var(--line-2);border-radius:6px;font-size:13px;">${_rcShareStaffOptions(who)}</select>
+      <input class="rc-share-ratio" type="number" min="0" max="100" step="0.5" inputmode="decimal" value="100" oninput="syncRcSharePreview()" style="width:74px;padding:8px;border:1px solid var(--line-2);border-radius:6px;font-size:13px;text-align:right;">
+      <span style="font-size:12px;color:var(--text-6);">%</span>
+      <span style="width:18px;"></span>
+    </div>`;
+  syncRcSharePreview();
+}
+
+/** 收集分摊：返回 {ok, shares|null, msg} */
+function _rcSharesCollect() {
+  const rows = _rcShareRows();
+  if (!rows.length) return { ok: true, shares: null };
+  const shares = [];
+  const seen = new Set();
+  for (const row of rows) {
+    const id = (row.querySelector('.rc-share-staff') || {}).value || '';
+    const r = Number((row.querySelector('.rc-share-ratio') || {}).value) || 0;
+    if (!id) return { ok: false, msg: '分摊人不能留空' };
+    if (seen.has(String(id))) return { ok: false, msg: '同一个人不能重复分摊' };
+    seen.add(String(id));
+    if (r <= 0) return { ok: false, msg: '分摊比例要大于 0，不想给他就直接移除这一行' };
+    shares.push({ staff_user_id: id, ratio: Math.round(r * 100) / 100 });
+  }
+  const sum = Math.round(shares.reduce((s, x) => s + x.ratio, 0) * 100) / 100;
+  if (Math.abs(sum - 100) > 0.05) return { ok: false, msg: `分摊比例合计 ${sum}%，应为 100%` };
+  return { ok: true, shares };
+}
 
 window.calcRecycleTotal = function () {
   getTradeInTotal();                                  // 刷新 _currentTradeInDetails 等缓存
@@ -642,6 +802,7 @@ window.calcRecycleTotal = function () {
   }
   const cEl = document.getElementById('rcCommission');
   if (cEl) cEl.value = fmt(_rcCommissionOf(details));
+  if (document.getElementById('rcShareTip')) syncRcSharePreview();   // 提成变了，分摊预览跟着变
 };
 
 /**
@@ -737,6 +898,16 @@ async function saveRecycleOrder() {
   await _loadRecycleRate();
   const commission = _rcCommissionOf(details);
   const avgRate = weight > 0 ? Math.round(commission / weight * 100) / 100 : 0;
+
+  // 提成分摊：默认一人 100%，加了人就是平分（可手改）
+  const shareChk = _rcSharesCollect();
+  if (!shareChk.ok) { toast(shareChk.msg, 'error'); return; }
+  const shares = shareChk.shares;
+  if (shares && shares.length > 1) {
+    const whoTxt = shares.map(x => `${_rcStaffName(x.staff_user_id) || '未知'} ${x.ratio}%`).join(' / ');
+    const okShare = await appConfirm(`这张单的提成 ¥${fmt(commission)} 将按 ${whoTxt} 分摊，确认吗？`, { title: '提成分摊', okText: '确认保存' });
+    if (!okShare) return;
+  }
   // 足金 / 非足金克重快照，便于事后核对提成怎么来的
   const goldW = Math.round(details.filter(t => t.purity === '足金')
     .reduce((s, t) => s + (Number(t.weight) || 0), 0) * 1000) / 1000;
@@ -771,6 +942,7 @@ async function saveRecycleOrder() {
     staff_user_id: staff,
     commission_rate: avgRate,
     commission_amount: commission,
+    commission_shares: shares,
     remark: remark || null,
     created_by: me.id
   };
@@ -787,7 +959,10 @@ async function saveRecycleOrder() {
 
   if (error) {
     const dup = /duplicate key/i.test(error.message || '');
-    toast(dup ? '单号连续重复，请稍后重试' : '保存失败：' + error.message, 'error');
+    const noCol = /commission_shares/i.test(error.message || '');
+    toast(noCol
+      ? '数据库还缺「提成分摊」字段：请先执行 db/gold_recycle_commission_split_20261217.sql 第 1 步'
+      : (dup ? '单号连续重复，请稍后重试' : '保存失败：' + error.message), 'error');
     return;
   }
 
@@ -886,6 +1061,9 @@ window.viewRecycleDetail = async function (id) {
     <div style="font-size:13px;margin-bottom:12px;">
       <div style="font-weight:600;">${esc(row.customer_name || '散客')} <span style="color:var(--text-5);font-weight:400;">${esc(row.customer_phone || '')}</span></div>
       <div style="color:var(--text-6);font-size:12px;margin-top:4px;">经办人：${esc(_rcStaffName(row.staff_user_id) || '-')}　｜　支付：${esc(row.pay_method || '-')}</div>
+      ${(Array.isArray(row.commission_shares) && row.commission_shares.length > 1)
+        ? `<div style="color:var(--purple);font-size:12px;margin-top:4px;">提成分摊：${row.commission_shares.map(x => `${esc(_rcStaffName(x.staff_user_id) || '-')} ${x.ratio}%`).join(' · ')}</div>`
+        : ''}
     </div>
     <div style="max-height:260px;overflow-y:auto;">${itemsHtml}</div>
     <div style="display:flex;justify-content:space-between;margin-top:12px;padding-top:10px;border-top:1px solid var(--line-3);font-size:14px;font-weight:700;">
