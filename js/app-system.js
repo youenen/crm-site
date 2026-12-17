@@ -259,6 +259,8 @@ function openProfileDrawer(){
   }
   const cdi = document.getElementById('msgAutoCleanInput');
   if(cdi && me.msg_auto_clean_days) cdi.value = me.msg_auto_clean_days;
+  const pj = document.getElementById('prefScrollJumper');
+  if(pj && typeof _jumperPrefOn === 'function') pj.checked = _jumperPrefOn();
   document.getElementById('editPwOld').value = '';
   document.getElementById('editPwNew').value = '';
   document.getElementById('editPwConfirm').value = '';

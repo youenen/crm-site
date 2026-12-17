@@ -532,10 +532,13 @@ body.app-booting #loginPage{display:flex!important}
   .empty-tip, #asPageInfo, #tkPageInfo { text-align: center; display: block; padding: 20px 0; }
 }
 /* ---------- 长页面一键到顶 / 到底（2026-12-17） ---------- */
-.scroll-jumper{position:fixed;right:14px;bottom:calc(72px + env(safe-area-inset-bottom,0px));display:flex;flex-direction:column;gap:8px;z-index:60}
-.scroll-jumper button{width:42px;height:42px;border-radius:50%;border:none;background:rgba(17,24,39,.72);color:#fff;font-size:15px;line-height:1;box-shadow:0 4px 14px rgba(0,0,0,.22);cursor:pointer;display:none;transition:transform .12s ease}
+.scroll-jumper{position:fixed;right:14px;bottom:calc(72px + env(safe-area-inset-bottom,0px));display:flex;flex-direction:column;gap:6px;z-index:60}
+.scroll-jumper button{width:32px;height:32px;padding:0;border-radius:50%;border:1px solid rgba(0,0,0,.05);background:rgba(255,255,255,.78);color:#b7bcc2;font-size:11px;line-height:1;box-shadow:0 1px 6px rgba(0,0,0,.05);cursor:pointer;display:none;transition:transform .12s ease,color .15s ease,background .15s ease;-webkit-backdrop-filter:blur(6px);backdrop-filter:blur(6px)}
+.scroll-jumper button:hover{color:#5f6368;background:rgba(255,255,255,.96);box-shadow:0 2px 10px rgba(0,0,0,.08)}
 .scroll-jumper button:active{transform:scale(.92)}
 @media(min-width:901px){.scroll-jumper{right:24px;bottom:24px}}
+/* 手机端不显示悬浮按钮，一键到顶/到底只走「双击顶部标题栏」 */
+@media (max-width:768px){.scroll-jumper{display:none!important}}
 
 /* ===== SOP 卡片：客户名可点进 360 画像 ===== */
 .sop-cust-link{

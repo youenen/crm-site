@@ -826,8 +826,40 @@ function _onMainScroll() {
   requestAnimationFrame(() => { _jumpTick = false; refreshScrollJumpers(); });
 }
 
+/* 悬浮按钮开关：个人资料里可以关（默认开）。手机端 CSS 直接隐藏，只靠双击标题栏。 */
+function _jumperPrefOn() {
+  try { return localStorage.getItem('ui_scroll_jumper') !== 'off'; } catch (e) { return true; }
+}
+
+function setScrollJumperPref(on) {
+  try { localStorage.setItem('ui_scroll_jumper', on ? 'on' : 'off'); } catch (e) { console.warn('[界面] 悬浮按钮开关没存住', e); }
+  if (on) initScrollJumpers();
+  else _removeScrollJumpers();
+}
+
+function _removeScrollJumpers() {
+  if (_jumpBox && _jumpBox.parentNode) _jumpBox.parentNode.removeChild(_jumpBox);
+  _jumpBox = null; _jumpTopBtn = null; _jumpBottomBtn = null;
+}
+
+let _topbarDblBound = false;
+
+/* 标题栏双击：手机端唯一的入口，所以无论按钮开没开都要绑 */
+function _bindTopbarDblClick() {
+  if (_topbarDblBound) return;
+  const bar = document.querySelector('.topbar');
+  if (!bar) return;
+  _topbarDblBound = true;
+  bar.addEventListener('dblclick', () => {
+    const { top } = _scrollState();
+    scrollMainTo(top > 120 ? 'top' : 'bottom');
+  });
+}
+
 function initScrollJumpers() {
-  if (document.getElementById('scrollJumper')) return;
+  _bindTopbarDblClick();
+  if (!_jumperPrefOn()) return;                       // 用户关了按钮：只留双击
+  if (document.getElementById('scrollJumper')) { refreshScrollJumpers(); return; }
   _jumpBox = document.createElement('div');
   _jumpBox.className = 'scroll-jumper';
   _jumpBox.id = 'scrollJumper';
@@ -842,15 +874,6 @@ function initScrollJumpers() {
   // 捕获阶段监听：.main-scroll 的滚动不会冒泡到 document，但捕获能收到
   document.addEventListener('scroll', _onMainScroll, true);
   window.addEventListener('resize', _onMainScroll);
-
-  // 标题栏双击：不在顶部就回顶，已经在顶部就去底部（手机上不用去找小圆钮）
-  const bar = document.querySelector('.topbar');
-  if (bar) {
-    bar.addEventListener('dblclick', () => {
-      const { top } = _scrollState();
-      scrollMainTo(top > 120 ? 'top' : 'bottom');
-    });
-  }
 
   refreshScrollJumpers();
   setTimeout(refreshScrollJumpers, 700);
