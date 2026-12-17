@@ -1304,29 +1304,44 @@ async function openAssignSopTask(taskId){
     const { data: cu } = await db.from(S.cust).select('owner_id, last_visit_staff_id').eq('id', task.customer_id).maybeSingle();
     if (cu) { ownerId = String(cu.owner_id || ''); recentId = String(cu.last_visit_staff_id || ''); }
   }
-  const salesRows = (_staffRows||[]).filter(s => s[S.sUserId] && (s[S.sRole]||'') === '销售顾问');
-  const tagOf = s => {
-    const uid = String(s[S.sUserId]);
-    const tags = [];
-    if (uid === ownerId) tags.push('归属');
-    if (uid === recentId) tags.push('最近接待');
-    return tags.length ? `（销售顾问·${tags.join('/')}）` : '（销售顾问）';
-  };
-  // 排序：最近接待置顶（多数情况下就是他接待的客户），其次归属人，再其他人
-  const ranked = [...salesRows].sort((a, b) => {
-    const rank = s => { const uid = String(s[S.sUserId]); return uid === recentId ? 0 : uid === ownerId ? 1 : 2; };
-    return rank(a) - rank(b);
-  });
-  // 默认选中：任务原本指派的人 → 否则最近接待 → 否则归属人
-  const defUid = task.assignee_user_id ? String(task.assignee_user_id) : (recentId || ownerId);
-  const staffOpts = ranked.map(s => {
-    const sel = defUid && String(s[S.sUserId]) === defUid ? 'selected' : '';
-    return `<option value="${s[S.sUserId]}" ${sel}>${esc(s[S.sName])}${tagOf(s)}</option>`;
-  }).join('');
-  const ownerName = _biStaffNameOf(ownerId) || '未归属';
+  // 可选人只有两位（公海除外）：客户归属人 + 最近接待人。
+  // 为什么不再列全部销售：其他人既不是归属也不是接待，跟进记录写不进去（RLS 会挡），
+  // 派给他等于派了个死任务。公海客户没有归属，才放开给所有在职销售抢。
+  const uidSet = []
+  if (ownerId) uidSet.push(ownerId);
+  if (recentId && recentId !== ownerId) uidSet.push(recentId);
+  const isPool = !ownerId && !!task.customer_id;
+  let cands = []
+  if (isPool) {
+    cands = (_staffRows || [])
+      .filter(s => s[S.sUserId] && s.is_active !== false && (s[S.sRole] || '') === '销售顾问')
+      .map(s => ({ uid: String(s[S.sUserId]), nm: s[S.sName] || s.full_name || '未知', tag: '销售顾问' }));
+  } else {
+    cands = uidSet.map(uid => ({
+      uid,
+      nm: _biStaffNameOf(uid) || '员工档案缺失',
+      tag: uid === ownerId
+        ? (uid === recentId ? '归属·最近接待' : '归属顾问')
+        : '最近接待'
+    }));
+  }
+  const candUids = cands.map(x => x.uid);
+  const curAssignee = task.assignee_user_id ? String(task.assignee_user_id) : '';
+  // 默认选中：原指派如果本来就在候选里就保留，否则归到归属人（公海则第一个）
+  const defUid = candUids.includes(curAssignee) ? curAssignee : (candUids[0] || '');
+  const staffOpts = cands.map(x =>
+    `<option value="${x.uid}" ${x.uid === defUid ? 'selected' : ''}>${esc(x.nm)}（${esc(x.tag)}）</option>`
+  ).join('');
+  const ownerName = _biStaffNameOf(ownerId) || (ownerId ? '员工档案缺失' : '未归属（公海）');
   const recentName = _biStaffNameOf(recentId) || '无记录';
-  const diffHint = (ownerId && recentId && ownerId !== recentId)
-    ? `<div style="font-size:12px;color:var(--warn);line-height:1.6;margin-top:6px;">⚠️ 归属和最近接待不是同一个人，系统默认派给了归属人。请确认这张单由谁跟进。</div>` : '';
+  const staleHint = (!isPool && curAssignee && !candUids.includes(curAssignee))
+    ? `<div style="font-size:12px;color:var(--danger);line-height:1.6;margin-top:6px;">⚠️ 这张单原来派给 ${esc(_biStaffNameOf(curAssignee) || '他人')}，但他既不是归属也不是最近接待，没有跟进权限。请改派给下面两位之一。</div>` : '';
+  const diffHint = (isPool
+    ? `<div style="font-size:12px;color:var(--brand);line-height:1.6;margin-top:6px;">公海客户：没有归属人，任何在职销售都可以跟进，派给谁就由谁认领。</div>`
+    : '')
+    + ((ownerId && recentId && ownerId !== recentId)
+      ? `<div style="font-size:12px;color:var(--warn);line-height:1.6;margin-top:6px;">⚠️ 归属和最近接待不是同一个人，系统默认派给了归属人。请确认这张单由谁跟进。</div>` : '')
+    + staleHint;
   openFormDrawer({ title:'🎯 指派顾问跟进', submitText:'确认指派并通知', accent:'#9334e6', onConfirm: () => confirmAssignSopTask(taskId), body: `
   <div style="margin-bottom:14px;padding:12px;background:var(--bg);border-radius:8px;border-left:4px solid var(--purple);">
     <div style="display:flex;justify-content:space-between;margin-bottom:6px;"><span style="color:var(--text-7);">SOP 任务</span><span style="font-weight:600;">${esc(task.task_name||'')}</span></div>
