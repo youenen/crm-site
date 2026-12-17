@@ -497,7 +497,7 @@ function addAsExchangeItemRow() {
       <div style="display:flex;"><input class="oi-name" placeholder="双击打开选择" style="border-radius:6px 0 0 6px;border-right:none;flex:1;" onclick="this.focus()" ondblclick="renderProductPicker(this)">
       <button type="button" onclick="renderProductPicker(this)" style="padding:0 12px;background:var(--bg-2);border:1px solid var(--line-2);border-radius:0 6px 6px 0;cursor:pointer;color:var(--text-2);font-size:12px;">▼ 选</button></div>
       <div class="product-picker-panel" style="display:none;position:absolute;z-index:9999;top:100%;left:0;background:var(--white);border:1px solid var(--line-2);border-radius:8px;box-shadow:0 4px 12px rgba(0,0,0,0.15);width:max(200px,100%);padding:10px;margin-top:4px;"></div></div>
-    <div class="fg" style="flex:1.5;min-width:120px;margin:0;"><label>商品牌仔/模号</label><input class="oi-model" placeholder="如：GZ-001"></div>
+    <div class="fg" style="flex:1.5;min-width:120px;margin:0;"><label>商品牌仔/模号</label><input class="oi-model" placeholder="如：GZ-001" oninput="autoModeFromModel(this)"></div>
     <div class="fg" style="flex:1;min-width:110px;margin:0;"><label>计价方式</label>
       <select class="oi-mode" onchange="onAsPricingModeChange(this)"><option value="piece">计件</option><option value="weight">计价(按克)</option></select></div>
     <div class="oi-piece-area" style="display:flex;gap:8px;">

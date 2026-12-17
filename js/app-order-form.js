@@ -330,7 +330,7 @@ function addOrderItemRow() {
 
     <div class="fg" style="flex:1.5;min-width:120px;margin:0;">
       <label>商品牌仔/模号</label>
-      <input class="oi-model" placeholder="如：GZ-001">
+      <input class="oi-model" placeholder="如：GZ-001" oninput="autoModeFromModel(this)">
     </div>
     <div class="fg" style="flex:1;min-width:110px;margin:0;">
       <label>计价方式</label>
@@ -369,6 +369,26 @@ function updateRemoveButtons() {
 function removeOrderItemRow(idx) {
   const r = document.getElementById(`oItem_${idx}`);
   if (r) { r.remove(); updateRemoveButtons(); calcOrderTotal(); }
+}
+
+/**
+ * 牌仔/模号（编码）里带 F 的，这一行强制按克计价。
+ * 门店实际口径：牌仔带 F 或 IF 的都是按克卖的（IF 里本身就含 F），
+ * 所以只判断有没有字母 F，不区分大小写、忽略空格与全角。
+ * 只做单向切换（切到按克），不反向把人家手动改的按克切回计件。
+ */
+function autoModeFromModel(input) {
+  if (!input) return;
+  const row = input.closest('[id^="oItem_"], [id^="asItem_"]');
+  if (!row) return;
+  const sel = row.querySelector('.oi-mode');
+  if (!sel) return;
+  const code = String(input.value || '').replace(/[Ｆｆ]/g, 'F').toUpperCase().replace(/[\s\-_/]/g, '');
+  if (code.indexOf('F') < 0) return;
+  if (sel.value === 'weight') return;
+  sel.value = 'weight';
+  sel.dispatchEvent(new Event('change'));   // 走各自原有的切换逻辑（清空数量/单价、展开克重区）
+  toast('模号/编码含 F，已自动改为「计价(按克)」');
 }
 
 function onPricingModeChange(sel) {
