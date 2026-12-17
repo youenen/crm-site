@@ -536,3 +536,16 @@ body.app-booting #loginPage{display:flex!important}
 .scroll-jumper button{width:42px;height:42px;border-radius:50%;border:none;background:rgba(17,24,39,.72);color:#fff;font-size:15px;line-height:1;box-shadow:0 4px 14px rgba(0,0,0,.22);cursor:pointer;display:none;transition:transform .12s ease}
 .scroll-jumper button:active{transform:scale(.92)}
 @media(min-width:901px){.scroll-jumper{right:24px;bottom:24px}}
+
+/* ===== SOP 卡片：客户名可点进 360 画像 ===== */
+.sop-cust-link{
+  font-size:12px;font-weight:600;color:#1a73e8;cursor:pointer;
+  text-decoration:underline;text-decoration-style:dotted;text-underline-offset:2px;
+  -webkit-tap-highlight-color:transparent;
+}
+.sop-cust-link:hover{color:#1557b0;text-decoration-style:solid;}
+.sop-cust-link:active{opacity:.65;}
+@media (max-width:768px){
+  /* 手机上扩大点击热区，避免指头点不准 */
+  .sop-cust-link{padding:3px 2px;margin:-3px -2px;}
+}

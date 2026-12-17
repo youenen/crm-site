@@ -598,6 +598,8 @@ async function renderSOPTasks() {
       const taskColor = getTaskColor(t.task_name);
 
       const rec = resolveCustomer(t);
+      // 客户名点击进 360 画像：优先用档案 id，档案缺失时退回任务自带的 customer_id
+      const custIdForProfile = (rec && rec.id) ? rec.id : (t.customer_id || null);
       const ownerId = rec ? rec.owner_id : null;
       const recentId = rec ? rec.last_visit_staff_id : null;
       const fallbackRecentId = rec ? lastVisitorMap[String(rec.id)] : null;
@@ -648,7 +650,7 @@ async function renderSOPTasks() {
           <div style="display:flex;justify-content:space-between;align-items:flex-start;margin-bottom:12px;gap:12px;">
             <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap;flex:1;min-width:0;">
               ${getTaskBadge(t.task_name)}
-              <span style="font-size:10px;color:var(--text-2);white-space:nowrap;">目标客户：<span style="font-size:12px;color:var(--text);">${esc(custName)}</span></span>
+              <span style="font-size:10px;color:var(--text-2);white-space:nowrap;">目标客户：<span class="sop-cust-link"${custIdForProfile ? ` onclick="event.stopPropagation();openProfile('${custIdForProfile}')" title="查看 360 画像"` : ''} style="${custIdForProfile ? '' : 'font-size:12px;color:var(--text);cursor:default;text-decoration:none;'}">${esc(custName)}</span></span>
               ${ownerBadge}
             </div>
             <span style="display:flex;align-items:center;gap:8px;white-space:nowrap;">${_overdueBadge}<span style="font-size:9px;color:var(--text-4);">创建时间：${formatDate(t.created_at)}</span></span>
