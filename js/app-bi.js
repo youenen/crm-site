@@ -892,10 +892,13 @@ async function renderWarnings(){
           const _border = _isKey ? '2px solid #dc2626' : '1px solid #fca5a5';
           const _bg = _isKey ? '#fef2f2' : 'var(--white)';
           const _titleColor = _isKey ? '#b91c1c' : 'var(--danger)';
+          const _custName = w._sopCustName || '';
+          const _custId = w.customer_id || '';
           return `<div class="sop-card danger" style="border:${_border};background:${_bg};border-radius:12px;padding:16px;margin-bottom:12px;">
             <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:8px;gap:8px;">
               <div style="flex:1;min-width:0;">
                 <div class="sop-name" style="color:${_titleColor};font-weight:bold;font-size:13px;margin-bottom:4px;">${_isKey ? '' : '🚨 '}${esc(w.title)}</div>
+                ${_custName ? `<div style="font-size:10px;color:var(--text-3);margin-bottom:4px;">客户：<span class="sop-cust-link"${_custId ? ` onclick="event.stopPropagation();openProfile('${_custId}')" title="查看 360 画像"` : ''} style="${_custId ? '' : 'font-size:12px;color:var(--text);cursor:default;text-decoration:none;'}">${esc(_custName)}</span></div>` : ''}
                 ${_who ? `<div style="font-size:10px;color:var(--text-3);">指派顾问：<span style="font-size:12px;color:var(--purple);font-weight:600;">${esc(_who)}</span></div>` : ''}
               </div>
               <span style="font-size:10px;font-weight:bold;padding:2px 8px;border-radius:10px;white-space:nowrap;background:${_isKey ? '#dc2626' : 'var(--danger-bg-2)'};color:${_isKey ? '#fff' : 'var(--danger)'};">${_isKey ? '重点' : '异常'}</span>
@@ -919,7 +922,10 @@ async function renderWarnings(){
 
         return `<div class="sop-card danger" style="border:1px solid var(--line-3);background:var(--white);border-radius:12px;padding:16px;margin-bottom:12px;">
           <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:8px;gap:8px;">
-             <div style="flex:1;min-width:0;font-weight:bold;font-size:13px;">⚠️ ${esc(w.title)}</div>
+             <div style="flex:1;min-width:0;">
+               <div style="font-weight:bold;font-size:13px;">⚠️ ${esc(w.title)}</div>
+               ${custName ? `<div style="font-size:10px;color:var(--text-3);margin-top:2px;font-weight:normal;">客户：<span class="sop-cust-link"${w.customer_id ? ` onclick="event.stopPropagation();openProfile('${w.customer_id}')" title="查看 360 画像"` : ''} style="${w.customer_id ? '' : 'font-size:12px;color:var(--text);cursor:default;text-decoration:none;'}">${esc(custName)}</span></div>` : ''}
+             </div>
              ${w.customer_id && rec ? `<button class="link-btn danger btn-small" onclick="openProfile(${w.customer_id})">查看画像</button>` : ''}
           </div>
           <div class="sop-desc" style="color:var(--text-2);font-size:13px;margin-bottom:10px;background:#fdf2f1;padding:10px 12px;border-radius:8px;">${esc(w.warning_desc||'')}</div>
