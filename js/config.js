@@ -7,7 +7,7 @@
 // 引用处：
 //   ACTIVE_DAYS / FOLLOW_DAYS / LOST_DAYS → app-bi.js（活跃度五档）、
 //                                           app-customer.js（列表超期标红）
-//   PAGE_SIZE  → app-customer.js、app-order.js（列表默认每页条数）
+//   PAGE_SIZE  → app-customer.js、app-order-list.js（列表默认每页条数）
 //
 // 活跃度判定基准 = 最后成交、最后到店、最后跟进三者取最晚。
 // 其中「最后到店」只认 last_visit_staff_id 非空的记录：

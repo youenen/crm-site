@@ -91,6 +91,9 @@ function renderAfterSalesPage() {
           <option value="">全部状态</option><option value="pending">待审核</option>
           <option value="approved">已通过</option><option value="rejected">已驳回</option>
         </select>
+        <select id="asStaff" onchange="loadAftersalesList(1)" style="display:none;padding:8px;border:1px solid var(--line);border-radius:8px;min-width:140px;">
+          <option value="">全部顾问（全店）</option>
+        </select>
         <input id="asSearch" type="text" placeholder="订单号" style="padding:8px;border:1px solid var(--line);border-radius:8px;min-width:140px;flex:1;">
         <div class="date-range-wrap">
         <input type="date" id="asDateFrom" title="开始日期" onchange="loadAftersalesList(1)">
@@ -275,6 +278,8 @@ function openAftersaleDetail(item) {
 
 async function loadAftersalesList(page = 1) {
   _asPage = page;
+  // 管理岗可按销售顾问筛选（销售固定只看本人，getStaffFilterValue 返回空）
+  await fillStaffFilterOptions('asStaff', '全部顾问（全店）');
   const body = {
     page, size: _asPageSize,
     customer_id: document.getElementById('asCustId')?.value || undefined,
@@ -282,6 +287,7 @@ async function loadAftersalesList(page = 1) {
     source_order_id: document.getElementById('asSearch')?.value?.trim() || undefined,
     dateFrom: document.getElementById('asDateFrom')?.value || undefined,
     dateTo: document.getElementById('asDateTo')?.value || undefined,
+    staff_uid: getStaffFilterValue('asStaff') || undefined,
   };
   const tbody = document.getElementById('asTableBody');
   if (tbody) tbody.innerHTML = '<tr><td colspan="11" class="empty-tip">加载中...</td></tr>';
@@ -291,7 +297,9 @@ async function loadAftersalesList(page = 1) {
     const list = ret.result || [];
     renderAftersalesTable(list);
     renderPager(document.getElementById('asPageInfo'), {
-      total: Number(ret.total || list.length),
+      // 后端没回总数时不要拿本页条数冒充总数（会变成「共 10 条」+翻页按钮全灰），交给未知总数模式
+      total: (ret.total != null) ? Number(ret.total) : null,
+      hasMore: list.length >= _asPageSize,
       page: _asPage,
       size: _asPageSize,
       setVar: '_asPage',
@@ -332,6 +340,7 @@ function renderAftersalesTable(list) {
 function resetAftersalesFilter() {
   const t = document.getElementById('asTicketType'); if(t) t.value = '';
   const s = document.getElementById('asStatus'); if(s) s.value = '';
+  const st = document.getElementById('asStaff'); if(st) st.value = '';
   const search = document.getElementById('asSearch'); if(search) search.value = '';
   const dFrom = document.getElementById('asDateFrom'); if(dFrom) dFrom.value = '';
   const dTo = document.getElementById('asDateTo'); if(dTo) dTo.value = '';
@@ -649,10 +658,11 @@ async function loadTicketList(page = 1) {
     if (!ret?.success) throw new Error(ret?.message || '查询失败');
     const data = ret.result || {};
     const list = Array.isArray(data) ? data : (data.list || []);
-    const total = Array.isArray(data) ? list.length : (data.total ?? list.length);
+    const total = Array.isArray(data) ? null : (data.total ?? null); // null = 未知，别再拿本页条数当总数
     renderTicketTable(list);
     renderPager(document.getElementById('tkPageInfo'), {
       total, page: _tkPage, size: _tkPageSize, unit: '条工单',
+      hasMore: list.length >= _tkPageSize,
       sizes: [15, 30, 50, 100],
       setVar: '_tkPage', sizeVar: '_tkPageSize',
       onPage: 'loadTicketList(_tkPage)'

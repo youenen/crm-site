@@ -624,8 +624,13 @@ window.pickPhoneCust = function (id) {
   // 2) 开单抽屉内：同时回填客户，避免"查到了却没选中"
   const custSel = _isOrderDrawerOpen() ? document.getElementById('oCustId') : null;
   if (custSel) {
-    // 正常单只能开给本人/管理员名下客户，归属别人的必须走临时接待
-    if (String(r.owner_id || '') !== String(me && me.id) && !(typeof isAdmin === 'function' && isAdmin())) {
+    // 正常单只能开给本人/管理员名下客户，归属别人的必须走临时接待。
+    // 例外：正在「修改」一张已存在的订单（_currentEditingOrderId 有值）时不拦——
+    // 临时接待开出的单归属人不是当前销售，退回后要改商品就必须回填这个客户，
+    // 被这里挡住会表现成"客户没回填 + 一个看不懂的提示"，订单也就改不了了。
+    // 订单所属客户由服务端 update_order_with_items 锁定，前端放开选人不会改错客户。
+    const _editingOrder = (typeof _currentEditingOrderId !== 'undefined' && !!_currentEditingOrderId);
+    if (!_editingOrder && String(r.owner_id || '') !== String(me && me.id) && !(typeof isAdmin === 'function' && isAdmin())) {
       if (typeof toast === 'function') toast('该客户归属他人，请用「临时接待开单」', 'error');
       return;
     }
@@ -691,10 +696,15 @@ window.pickPhoneCust = function (id) {
  */
 function renderPager(el, o) {
   if (!el) return;
-  const total = Number(o.total) || 0;
+  // total 为 null/undefined 表示「计数失败，总数未知」：
+  // 以前这种情况会把本页条数当总数，页码永远只剩 1 页，翻页按钮全变灰 —— 看着像摆设。
+  // 现在改成未知模式：显示「共 ? 条」，用 hasMore（本页是否已满）判断有没有下一页。
+  const unknown = (o.total === null || o.total === undefined || o.total === '');
+  const total = unknown ? 0 : (Number(o.total) || 0);
   const size = Number(o.size) || 20;
   const page = Math.max(1, Number(o.page) || 1);
-  const pages = Math.max(1, Math.ceil(total / size));
+  const hasMore = typeof o.hasMore === 'boolean' ? o.hasMore : (page * size < total);
+  const pages = unknown ? page + (hasMore ? 1 : 0) : Math.max(1, Math.ceil(total / size));
   const sizes = o.sizes || [10, 20, 50, 100];
 
   const go = n => `${o.setVar}=${n};${o.onPage}`;
@@ -703,12 +713,12 @@ function renderPager(el, o) {
 
   el.innerHTML = `
     <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">
-      <span style="font-size:13px;color:var(--text-7);">共 ${total} ${o.unit || '条'}</span>
-      ${btn('|&lt;', 1, page <= 1, '首页')}
+      <span style="font-size:13px;color:var(--text-7);">共 ${unknown ? '?' : total} ${o.unit || '条'}${unknown ? '（总数统计失败，可逐页翻看）' : ''}</span>
+      ${btn('|&lt;', 1, unknown ? page <= 1 : page <= 1, '首页')}
       ${btn('&lt;', page - 1, page <= 1, '上一页')}
-      <span style="font-size:13px;color:var(--text-8);">第 ${page} / ${pages} 页</span>
+      <span style="font-size:13px;color:var(--text-8);">第 ${page} / ${unknown ? '?' : pages} 页</span>
       ${btn('&gt;', page + 1, page >= pages, '下一页')}
-      ${btn('&gt;|', pages, page >= pages, '末页')}
+      ${btn('&gt;|', pages, unknown || page >= pages, '末页')}
       <select onchange="${o.sizeVar}=Number(this.value);${o.setVar}=1;${o.onPage}" style="padding:3px 6px;border-radius:4px;border:1px solid var(--line-2);outline:none;">
         ${sizes.map(n => `<option value="${n}" ${size === n ? 'selected' : ''}>每页 ${n} 条</option>`).join('')}
       </select>
@@ -1344,4 +1354,210 @@ function handleRowContextMenu(e, row, type) {
 
     showCustomContextMenu(e, items);
   }
+}
+
+// ==========================================
+// 以下由 app-ui.js 并入（2026-12-16）：通用抽屉/弹窗开合、导航路由切换、toast 等界面动作
+// ==========================================
+// ==== 1. 通用抽屉打开/关闭 ====
+function openDrawer(mask, drawer){
+  const m = document.getElementById(mask);
+  const el = document.getElementById(drawer);
+  if(!m || !el) return;
+  m.style.display = 'block';
+  el.style.display = 'flex'; void el.offsetWidth; el.style.right = '0';
+}
+function closeDrawer(mask, drawer){
+  const m = document.getElementById(mask);
+  const el = document.getElementById(drawer);
+  if(!m || !el) return;
+  m.style.display = 'none';
+  el.style.right = '-820px';
+  setTimeout(() => { if(el.style.right === '-820px') el.style.display = 'none'; }, 360);
+}
+// ==== 1.5 列表页「按销售顾问筛选」（订单 / 客户 / 售后 / 旧料回收共用）====
+// 只有管理岗（超管、店长、财务）给下拉；销售顾问固定只看本人，下拉隐藏。
+function canFilterByStaff() {
+  return (typeof isAdmin === 'function' && isAdmin()) || (typeof isFinance === 'function' && isFinance());
+}
+
+/** 往指定的 select 里灌顾问选项（异步，第一次调用会顺带拉员工缓存） */
+async function fillStaffFilterOptions(selId, placeholder) {
+  const sel = document.getElementById(selId);
+  if (!sel) return;
+  if (!canFilterByStaff()) { sel.style.display = 'none'; sel.value = ''; return; }
+  sel.style.display = '';
+
+  if (!(typeof _staffRows !== 'undefined' && _staffRows && _staffRows.length)) {
+    try { if (typeof loadStaffCache === 'function') await loadStaffCache(); }
+    catch (e) { console.warn('[筛选] 员工缓存加载失败，顾问下拉可能不全', e); }
+  }
+  if (sel.options.length > 1) return;   // 只建一次，避免每次刷新把选中项冲掉
+
+  const rows = (typeof _staffRows !== 'undefined' && _staffRows) ? _staffRows : [];
+  sel.innerHTML = '';
+  const first = document.createElement('option');
+  first.value = '';
+  first.textContent = placeholder || '全部顾问（全店）';
+  sel.appendChild(first);
+
+  rows.filter(s => s.is_active !== false)
+    .sort((a, b) => {
+      const ra = (a[S.sRole] || a.role) === '销售顾问' ? 0 : 1;
+      const rb = (b[S.sRole] || b.role) === '销售顾问' ? 0 : 1;
+      return ra - rb;
+    })
+    .forEach(s => {
+      const uid = s[S.sUserId] || s.user_id;
+      const nm  = s[S.sName] || s.full_name || s.name || '';
+      if (!uid) return;
+      const opt = document.createElement('option');
+      opt.value = String(uid);
+      opt.textContent = nm || String(uid).slice(0, 8);
+      sel.appendChild(opt);
+    });
+}
+
+/** 读顾问筛选值；非管理岗一律返回空（等于不筛） */
+function getStaffFilterValue(selId) {
+  if (!canFilterByStaff()) return '';
+  const sel = document.getElementById(selId);
+  return sel ? (sel.value || '').trim() : '';
+}
+
+// ==== 2. 中间弹窗（Modal）打开/关闭 ====
+function openModal(title, html){
+  document.getElementById('modalTitle').textContent = title;
+  document.getElementById('modalBody').innerHTML = html;
+  document.getElementById('modalMask').style.display = 'block';
+  const el = document.getElementById('modalDrawer');
+  el.style.display = 'flex'; void el.offsetWidth; el.style.right = '0';
+}
+function closeModal(){
+  document.getElementById('modalMask').style.display = 'none';
+  const el = document.getElementById('modalDrawer');
+  el.style.right = '-820px';
+  setTimeout(() => { if(el.style.right === '-820px') el.style.display = 'none'; }, 360);
+}
+// ==== 3. 侧边栏及更多面板 ====
+function toggleSidebar(){
+  const sidebar = document.getElementById('sidebar');
+  if(!sidebar) return;
+  sidebar.classList.toggle('collapsed');
+  const btn = document.getElementById('toggleSidebarBtn');
+  if(btn) btn.title = sidebar.classList.contains('collapsed') ? '展开侧边栏' : '折叠侧边栏';
+}
+
+function openMoreSheet(){
+  const mask = document.getElementById('moreSheetMask');
+  const sheet = document.getElementById('moreSheet');
+  if(mask) mask.style.display = 'block';
+  if(sheet) sheet.classList.add('open');
+}
+
+function closeMoreSheet(){
+  const mask = document.getElementById('moreSheetMask');
+  const sheet = document.getElementById('moreSheet');
+  if(mask) mask.style.display = 'none';
+  if(sheet) sheet.classList.remove('open');
+}
+
+// ==== 4. 页面路由切换 ====
+function switchPage(key, el){
+  if (isFinance() && !['cockpit', 'bi', 'remind'].includes(key)) {
+    toast('财务身份仅可查看报表与个人资料', 'warning');
+    return;
+  }
+  closeDrawer('profileMask','profileDrawer');
+  closeDrawer('editProfileMask','editProfileDrawer');
+  closeModal();
+  closeMoreSheet(); // 新增：关闭手机端的“更多”菜单
+
+  // 图表库（205KB）不再随首屏加载，切到驾驶舱/BI 时提前开始下载，等数据回来时基本已就绪
+  if ((key === 'cockpit' || key === 'bi') && typeof ensureChartLib === 'function') ensureChartLib();
+  
+  // 高亮侧边栏 & 底部导航
+  document.querySelectorAll('.nav-item').forEach(n => n.classList.remove('active'));
+  const sidebarItem = document.querySelector('.nav-item[onclick*="\''+key+'\'"]');
+  if(sidebarItem) sidebarItem.classList.add('active');
+  
+  document.querySelectorAll('.bottom-nav-item').forEach(n => n.classList.remove('active'));
+  const bottomItem = document.querySelector('.bottom-nav-item[onclick*="\''+key+'\'"]');
+  if(bottomItem) bottomItem.classList.add('active');
+  
+  document.querySelectorAll('.page-content').forEach(p => p.classList.remove('active'));
+  const page = document.getElementById('page-'+key);
+  if(page) page.classList.add('active');
+  
+  destroyChartsOutside(key);
+  
+  const titleMap = { cockpit:'智能驾驶舱', bi:'BI 智能分析', customers:'会员深度运营', orders:'订单管理', recycle:'旧料回收', aftersales:'售后管理', scripts:'话术库', staff:'员工管理', remind:'我的待办', calendar:'营销日历', pool:'客户公海池' };
+  const titleEl = document.getElementById('pageTitle');
+  if(titleEl) titleEl.textContent = titleMap[key] || '';
+  
+  if(key === 'cockpit') loadCockpit();
+  if(key === 'bi') loadBI();
+  if(key === 'customers') loadCustomers();
+  if(key === 'orders'){ loadStaffCache(); loadOrders(); getReferredByOptions(); }
+  if(key === 'recycle'){ loadStaffCache(); loadRecycleOrders(); }
+  if(key === 'scripts') loadScripts();
+  if(key === 'staff' && isAdmin()) loadStaff();
+  if(key === 'remind') loadReminders();
+  if(key === 'calendar') loadCalendar(); 
+  if(key === 'pool') { _poolPage = 1; loadPool(); }
+}
+function updateBottomNavByRole(){
+  if(!me) return;
+  
+  const isAdminUser = isAdmin();
+  const isFinanceUser = isFinance();
+
+  // 1. 最精准的按 ID 隐藏（彻底消灭销售看得到的可能）
+  const staffTop = document.getElementById('staffNav');
+  if (staffTop) staffTop.style.display = isAdminUser ? 'flex' : 'none';
+  
+  const staffSheet = document.getElementById('sheetStaff');
+  if (staffSheet) staffSheet.style.display = isAdminUser ? 'flex' : 'none';
+  
+  const sysTop = document.getElementById('navSystemSettings'); // 如果你有系统设置的ID
+  if (sysTop) sysTop.style.display = isAdminUser ? 'flex' : 'none';
+  
+  const sysSheet = document.getElementById('sheetSettings'); // 如果你有系统设置的ID
+  if (sysSheet) sysSheet.style.display = isAdminUser ? 'flex' : 'none';
+
+  const broadcastPanel = document.getElementById('broadcastPanel');
+  if (broadcastPanel) broadcastPanel.style.display = isAdminUser ? 'block' : 'none';
+
+  // 2. 财务角色拦截（兼容带 this 参数的写法）
+  if (isFinanceUser) {
+    const financeAllowed = ['cockpit', 'bi', 'remind'];
+    document.querySelectorAll('.nav-item, .bottom-nav-item, .sheet-item').forEach(item => {
+      const onclickStr = item.getAttribute('onclick') || '';
+      if (onclickStr.includes('switchPage')) {
+        // 只要包含允许的页面之一，就显示，否则隐藏
+        const isAllowed = financeAllowed.some(k => onclickStr.includes(`'${k}'`) || onclickStr.includes(`"${k}"`));
+        if (!isAllowed) {
+          item.style.display = 'none';
+        }
+      }
+    });
+  } else {
+    // 3. 如果不是财务（销售、店长），恢复所有普通菜单的显示
+    document.querySelectorAll('.nav-item, .bottom-nav-item, .sheet-item').forEach(item => {
+      const onclickStr = item.getAttribute('onclick') || '';
+      if (onclickStr.includes('switchPage')) {
+        // 如果是销售，员工和设置依然不显示
+        if (!isAdminUser && (onclickStr.includes('staff') || onclickStr.includes('settings'))) {
+          item.style.display = 'none';
+        } else {
+          item.style.display = ''; // 恢复默认
+        }
+      }
+    });
+  }
+
+  // 渲染导出按钮
+  renderExportCustBtn(); renderExportScriptsBtn(); 
+  if (typeof renderImportCustBtn === 'function') {renderImportCustBtn();}
+  if (typeof renderExportBIBtn === 'function') {renderExportBIBtn();}
 }

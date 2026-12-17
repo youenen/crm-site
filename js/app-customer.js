@@ -6,7 +6,6 @@ let _custFilterSig = '', _custClampRetry = false, _custRerun = false;
 let _custSelectAllMode = false, _custBatchCtx = null; // 跨页全选：勾的是「当前筛选」，不是 DOM 里的行
 let _custGroup = 'all', _drillCustIds = null, _prefillCustInfo = null;
 let _profileCust = null, _profileVisits = [], _profileOrders = [], _profileOrderItems = [], _profileSops = [], _profileTickets = [], _profileFromCloud = false, _tempVisitCust = null, _profileAftersales = [];
-let isFillingCustomer = false;
 
 const CUST_GROUPS = { new: ['潜客期','新客期','成长期'], old: ['成熟期'], dev: [] };
 
@@ -17,6 +16,7 @@ function applyCustFilters(q, ctx){
   const lc  = c.lc  !== undefined ? c.lc  : ((document.getElementById('custLC') || {}).value || '');
   const rfm = c.rfm !== undefined ? c.rfm : ((document.getElementById('custRFM') || {}).value || '');
   const src = c.src !== undefined ? c.src : ((document.getElementById('custSource') || {}).value || '');
+  const owner = c.owner !== undefined ? c.owner : getStaffFilterValue('custStaff');
   const group = c.group !== undefined ? c.group : _custGroup;
   const drilling = c.drilling !== undefined ? c.drilling : !!_drillCustIds;
 
@@ -24,6 +24,9 @@ function applyCustFilters(q, ctx){
   if (isSales()) {
     const isPhoneKw = /^1\d{10}$/.test(kw);
     if (!isPhoneKw) q = q.eq(S.cOwner, me.id);
+  } else if (owner) {
+    // 管理岗按销售顾问筛选：只看这位顾问名下的客户
+    q = q.eq(S.cOwner, owner);
   }
   if (!drilling) {
     if (lc) q = q.eq(S.cLC, lc);
@@ -38,6 +41,45 @@ function applyCustFilters(q, ctx){
     if (safe) q = q.or(`${S.cName}.ilike.%${safe}%,${S.cPhone}.eq.${safe},member_card_no.ilike.%${safe}%`);
   }
   return q;
+}
+
+// 精确计数：与列表数据查询共用 applyCustFilters，保证「看到几条」与「共几条」永远同一口径。
+// 这个环境的 PostgREST 经 /api/proxy 转发时，HEAD 请求经常不回 Content-Range（count 为 null），
+// 所以这里做三层兜底，能拿到真实数字就一定要拿到：
+//   ① HEAD 精确计数（最快）→ ② GET + count:exact 只取 1 行（Content-Range 更稳）→ ③ 逐页数 id 行数（最稳）
+// 只有三层全失败才返回 null，此时分页进「总数未知」模式，而不是把本页条数当总数。
+async function countCustRows(ctx, ids){
+  const mk = (head) => {
+    let q = db.from(S.cust).select('id', { count: 'exact', head: !!head });
+    q = applyCustFilters(q, ctx || {});
+    if (ids && ids.length) q = q.in('id', ids);
+    return q;
+  };
+
+  const h = await mk(true);
+  if (!h.error && h.count != null) return h.count;
+  if (h.error) console.warn('[客户计数] HEAD 计数失败，改走 GET 计数：', h.error.message);
+
+  const g = await mk(false).limit(1);
+  if (!g.error && g.count != null) return g.count;
+  if (g.error) console.warn('[客户计数] GET 计数失败，改走逐页数行数：', g.error.message);
+
+  try {
+    const PAGE = 1000;
+    let n = 0;
+    for (let p = 0; p < 30; p++){
+      const r = await mk(false).range(p * PAGE, p * PAGE + PAGE - 1);
+      if (r.error) throw r.error;
+      const got = (r.data || []).length;
+      n += got;
+      if (got < PAGE) break;
+    }
+    console.warn('[客户计数] 前两种计数不可用，已改用逐页数行数，结果 =', n);
+    return n;
+  } catch (e) {
+    console.warn('[客户计数] 逐页计数也失败，本轮总数标记为未知：', e.message);
+    return null;
+  }
 }
 
 // ================== 1. 客户列表 ==================
@@ -58,11 +100,14 @@ async function loadCustomers(){
   const lc = (document.getElementById('custLC') || {}).value || '';
   const rfm = (document.getElementById('custRFM') || {}).value || '';
   const src = (document.getElementById('custSource') || {}).value || '';
+  // 管理岗可按销售顾问筛选（销售固定看本人）
+  await fillStaffFilterOptions('custStaff', '全部顾问（全店）');
+  const ownerSel = getStaffFilterValue('custStaff');
 
   // 筛选条件一变就回第 1 页。
   // 否则停在第 3 页再切「新客/老客/RFM/渠道/下钻」，range(20,29) 会撞 PostgREST 416，
   // 或者落在一个只有 1 页的集合上，列表就变成「加载失败 / 暂无数据」。
-  const _sig = [kw, lc, rfm, src, _custGroup, _drillCustIds ? `d${_drillCustIds.size}` : ''].join('|');
+  const _sig = [kw, lc, rfm, src, ownerSel, _custGroup, _drillCustIds ? `d${_drillCustIds.size}` : ''].join('|');
   if (_sig !== _custFilterSig) {
     _custFilterSig = _sig; _custPage = 1;
     clearCustSelectAll(); // 条件变了，跨页全选的勾选范围也要作废，避免误改别的客户
@@ -71,7 +116,7 @@ async function loadCustomers(){
   const from = (_custPage - 1) * _custPageSize, to = from + _custPageSize - 1;
 
   // 过滤条件（与跨页全选、批量修改共用 applyCustFilters）
-  const _ctx = { kw, lc, rfm, src, group: _custGroup, drilling: !!_drillCustIds };
+  const _ctx = { kw, lc, rfm, src, owner: ownerSel, group: _custGroup, drilling: !!_drillCustIds };
   const buildFilters = (q) => applyCustFilters(q, _ctx);
 
   try {
@@ -79,6 +124,33 @@ async function loadCustomers(){
     // 大集合（2000+ 人）不传 id，改由 _custGroup 走服务端条件筛选。
     const _drillIds = _drillCustIds ? [..._drillCustIds].filter(v => v != null && v !== '') : null;
     const _drillOn = !!(_drillIds && _drillIds.length);
+
+    // 大集合下钻（如 BI 漏斗「全量客户」2000+ 人）：所有 id 拼进 .in() 会超出请求 URL 上限，
+    // 改成分批取回后在前端排序分页，效果与直接按 id 查库一致。
+    if (_drillOn && _drillIds.length > 800) {
+      const _all = [];
+      for (let i = 0; i < _drillIds.length; i += 200) {
+        let dq = db.from(S.cust).select('*');
+        dq = buildFilters(dq);
+        dq = dq.in('id', _drillIds.slice(i, i + 200));
+        const { data: dData, error: dErr } = await dq;
+        if (dErr) throw dErr;
+        _all.push(...(dData || []));
+      }
+      _all.sort((a, b) => new Date(b[S.cCreated] || 0) - new Date(a[S.cCreated] || 0));
+      _custTotalCount = _all.length;
+      _custRows = _all.slice(from, to);
+      // 页码越界（例如下钻集合比上一页小）时回收最后一页
+      if (!_custRows.length && _all.length && from > 0) {
+        _custPage = Math.max(1, Math.ceil(_all.length / _custPageSize));
+        const _f2 = (_custPage - 1) * _custPageSize;
+        _custRows = _all.slice(_f2, _f2 + _custPageSize);
+      }
+      window._customers = _custRows;
+      renderCustomers();
+      _finish();
+      return;
+    }
 
     // 1. 获取当前页数据（去掉 count: 'exact'）
     let dataQuery = db.from(S.cust).select('*');
@@ -91,46 +163,19 @@ async function loadCustomers(){
     window._customers = _custRows; 
 
     if (_drillOn) {
-      // 下钻的总数就是 id 集合大小，不必再走一遍计数 RPC
-      _custTotalCount = _drillIds.length;
-    } else if (_custGroup === 'dev') {
-      // 「待开发」是组合条件（未成交 + 无接待记录），计数 RPC 不认识，
-      // 直接用 PostgREST 的精确 count（只返回头部的计数，不传数据行）
-      let cq = db.from(S.cust).select('id', { count: 'exact', head: true });
-      cq = buildFilters(cq);
-      const { count, error: cErr } = await cq;
-      _custTotalCount = (!cErr && count != null) ? count : _custRows.length;
-    } else if (isSales() && /^1\d{10}$/.test(kw)) {
-      // 销售用完整手机号搜索时，数据查询特意跳过了归属过滤（临时接待要能搜到别人的客户），
-      // 但计数 RPC 仍按归属算 —— 会出现"搜到 1 条、总数显示 0"，翻页直接错乱。
-      // 这里改用与数据查询完全相同的过滤条件做 head count，保证两边口径一致。
-      let cq = db.from(S.cust).select('id', { count: 'exact', head: true });
-      cq = buildFilters(cq);
-      const { count, error: cErr } = await cq;
-      _custTotalCount = (!cErr && count != null) ? count : _custRows.length;
+      // 下钻的总数 = id 集合与当前筛选的交集，不能直接拿集合大小当总数
+      // （集合里可能混着已删除 / 不属于自己的客户，那样会「总数 30、实际 10 条、翻页全空」）
+      _custTotalCount = await countCustRows(_ctx, _drillIds);
     } else {
-      // 2. 调用 RPC 函数获取真实总数（完美绕过 Bug）
-      const { data: countData, error: cntErr } = await db.rpc('get_customers_count', {
-        p_is_sales: isSales(),
-        p_search: kw,
-        p_lc: lc,
-        p_rfm: rfm,
-        p_source: src,
-        p_group: _custGroup
-      });
-
-      if (!cntErr && countData !== null) {
-        _custTotalCount = countData;
-      } else {
-        // 极端情况兜底
-        _custTotalCount = _custRows.length; 
-      }
+      // 其余情况一律用「与数据查询完全相同的筛选条件」做精确计数（head count，只回头部计数）
+      _custTotalCount = await countCustRows(_ctx, null);
     }
 
     // 页码超出实际总页数（删客户/收窄筛选后）：拉回最后一页重取，别留一张空表
-    if (!_custRows.length && _custTotalCount > 0 && _custPage > 1 && !_custClampRetry) {
+    // 总数未知（计数失败）时也要回收，否则停在 2 页以上就是一个空表且看不到原因
+    if (!_custRows.length && _custPage > 1 && !_custClampRetry && (_custTotalCount == null || _custTotalCount > 0)) {
       _custClampRetry = true;
-      _custPage = Math.max(1, Math.ceil(_custTotalCount / _custPageSize));
+      _custPage = _custTotalCount > 0 ? Math.max(1, Math.ceil(_custTotalCount / _custPageSize)) : 1;
       _custRerun = true;
       _finish();
       setTimeout(() => { _custClampRetry = false; }, 1200);
@@ -151,7 +196,7 @@ async function loadCustomers(){
 }
 
 // 客户搜索：输入即搜（300ms 防抖），回车立刻搜。原来只能按回车，2000+ 客户时体验很差。
-// 注意：名字不能叫 debounceCustSearch —— app-order.js 里有 window.debounceCustSearch 给开单页
+// 注意：名字不能叫 debounceCustSearch —— app-order-detail.js 里有 window.debounceCustSearch 给开单页
 // 的客户下拉用，顶层 const 会把它遮蔽掉，开单页搜客户就会失效。
 const debounceCustListSearch = debounce(() => {
   if (_drillCustIds) clearDrillFilter();
@@ -186,6 +231,7 @@ function clearDrillAndReload(){
   _drillCustIds = null; _custGroup = 'all';
   document.getElementById('custLC').value = ''; document.getElementById('custRFM').value = '';
   const srcEl = document.getElementById('custSource'); if(srcEl) srcEl.value = '';
+  const stEl = document.getElementById('custStaff'); if(stEl) stEl.value = '';
   document.getElementById('custSearch').value = '';
   const bar = document.getElementById('drillBar'); if(bar) bar.style.display = 'none';
   loadCustomers();
@@ -217,7 +263,7 @@ function renderCustomers() {
     newTh.className = 'th-checkbox';
     newTh.style.width = '40px';
     newTh.style.textAlign = 'center';
-    newTh.innerHTML = `<input type="checkbox" id="custSelectAll" onclick="toggleAllCustSelect(this)" style="cursor:pointer;">`;
+    newTh.innerHTML = `<input type="checkbox" id="custSelectAll" onclick="toggleAllCustSelect(this)" ${_custSelectAllMode ? 'checked' : ''} style="cursor:pointer;">`;
     theadTr.insertBefore(newTh, theadTr.firstChild);
   }
 
@@ -290,7 +336,7 @@ return `
   batchBar.innerHTML = `
     <div style="display:flex; align-items:center; gap:10px; flex-wrap:wrap;">
       <span style="font-size:14px; font-weight:600; color:var(--brand);">已选择 <span id="custSelectedCount">0</span> 位客户</span>
-      <button id="custSelectAllFilterBtn" onclick="toggleSelectAllFilteredCust()" style="padding:5px 12px; font-size:12px; border-radius:6px; border:1px solid #1a73e8; background:#fff; color:#1a73e8; cursor:pointer; white-space:nowrap;">☑️ 按当前筛选全选（${_custTotalCount} 位）</button>
+      <button id="custSelectAllFilterBtn" onclick="toggleSelectAllFilteredCust()" style="padding:5px 12px; font-size:12px; border-radius:6px; border:1px solid #1a73e8; background:#fff; color:#1a73e8; cursor:pointer; white-space:nowrap;">☑️ 按当前筛选全选（${_custTotalCount == null ? '?' : _custTotalCount} 位）</button>
     </div>
     <button class="btn-primary" style="padding:6px 16px; font-size:13px;" onclick="openBatchEditCust()">批量修改资料</button>
   `;
@@ -298,6 +344,8 @@ return `
 
   renderPager(pager, {
     total: _custTotalCount, page: _custPage, size: _custPageSize,
+    // 本页是否已满：总数未知时靠它判断「有没有下一页」
+    hasMore: _custRows.length >= _custPageSize,
     setVar: '_custPage', sizeVar: '_custPageSize', onPage: 'loadCustomers()'
   });
 }
@@ -754,7 +802,7 @@ function clearCustSelectAll() {
 }
 // 按当前筛选一次性全选（跨页）：勾选范围 = 服务端筛选条件，而不是当前 DOM 的这 10 行
 function selectAllFilteredCust() {
-  if (!_custTotalCount) { toast('当前筛选没有客户', 'warning'); return; }
+  if (_custTotalCount === 0) { toast('当前筛选没有客户', 'warning'); return; }
   _custSelectAllMode = true;
   _custBatchCtx = {
     kw: (document.getElementById('custSearch')?.value || '').trim(),
@@ -773,12 +821,13 @@ function updateCustBatchBar() {
   const bar = document.getElementById('custBatchBar'); const countEl = document.getElementById('custSelectedCount');
   if (!bar || !countEl) return;
   const checked = document.querySelectorAll('.cust-row-check:checked').length;
-  const n = _custSelectAllMode ? _custTotalCount : checked;
+  const totalTxt = _custTotalCount == null ? '?' : _custTotalCount;
+  const n = _custSelectAllMode ? (_custTotalCount == null ? checked : _custTotalCount) : checked;
   const allBtn = document.getElementById('custSelectAllFilterBtn');
   if (allBtn) {
     allBtn.textContent = _custSelectAllMode
       ? `✅ 已按当前筛选全选 ${n} 位（点此取消）`
-      : `☑️ 按当前筛选全选（${_custTotalCount} 位）`;
+      : `☑️ 按当前筛选全选（${totalTxt} 位）`;
     allBtn.style.background = _custSelectAllMode ? '#1a73e8' : '#fff';
     allBtn.style.color = _custSelectAllMode ? '#fff' : '#1a73e8';
   }
@@ -822,14 +871,18 @@ async function _resolveBatchCustIds() {
 async function openBatchEditCust() {
   if (!isSuperAdmin()) { toast('权限不足，仅超级管理员可操作', 'error'); return; }
   let ids;
-  if (_custSelectAllMode && !_drillCustIds) {
+  if (_custSelectAllMode && _drillCustIds) {
+    // 下钻集合本身就在内存里（Set），直接用它；否则会退化成只改当前页 10 条
+    ids = [..._drillCustIds].map(Number).filter(v => Number.isFinite(v));
+    if (!ids.length) return;
+  } else if (_custSelectAllMode) {
     ids = null; // 服务端直接按筛选条件改，不逐条发 id
-    if (!_custTotalCount) return;
+    if (_custTotalCount === 0) return;
   } else {
     const checked = document.querySelectorAll('.cust-row-check:checked'); if (checked.length === 0) return;
     ids = Array.from(checked).map(c => Number(c.value));
   }
-  const targetCount = _custSelectAllMode ? _custTotalCount : ids.length;
+  const targetCount = _custSelectAllMode ? (ids === null ? (_custTotalCount == null ? '?' : _custTotalCount) : ids.length) : ids.length;
   if (!_staffRows || !_staffRows.length) await loadStaffCache();
   await loadAllTags();
 
@@ -1009,24 +1062,69 @@ async function openAddOrderForTempCust(custId, preset){
       </div>
       <div id="tradeInContainer"></div>
     </div>
+    <div style="margin-top:16px;padding:12px;background:#fef7e0;border:1px solid #fde293;border-radius:8px;">
+      <div style="font-weight:600;font-size:13px;color:var(--warn);margin-bottom:8px;display:flex;justify-content:space-between;">
+        <span>🪙 积分抵现</span>
+        <span style="font-size:12px;color:var(--text-6);font-weight:normal;">可用积分：<span id="oAvailablePoints" style="font-weight:600;color:var(--warn);">0</span></span>
+      </div>
+      <div class="fg-row">
+        <div class="fg" style="margin:0;">
+          <label>使用积分 (<span id="deductRateShow">${_pointsDeductRate}</span>积分=1元)</label>
+          <input id="oUsePoints" type="number" min="0" step="1" value="0" oninput="calcOrderTotal()">
+        </div>
+        <div class="fg" style="margin:0;">
+          <label>抵扣金额(元)</label>
+          <input id="oPointsDiscount" type="number" readonly value="0" style="background:#f9f9f9;">
+        </div>
+      </div>
+    </div>
     <div class="fg-row" style="margin-top:12px;padding-top:12px;border-top:1px dashed var(--line-3);">
       <div class="fg"><label>备注</label><input id="oRemark" placeholder="选填"></div>
-      <div class="fg"><label>抹零金额(元) <span style="font-size:11px;color:var(--text-5);font-weight:normal;">(正数)</span></label><input id="oRounding" type="number" min="0" step="0.01" value="0" oninput="calcOrderTotal()"></div>
+      <div class="fg">
+        <label>抹零方式</label>
+        <select id="oRoundMode" onchange="onRoundModeChange()">
+          <option value="none" selected>不抹零(保留小数)</option>
+          <option value="down">向下取整·抹零(手动)</option>
+          <option value="up">向上取整·进位(手动)</option>
+          <option value="round">四舍五入(自动)</option>
+        </select>
+      </div>
+    </div>
+    <div class="fg-row" id="oRoundAmountWrap" style="display:none;">
+      <div class="fg">
+        <label>抹零 / 进位金额(元)</label>
+        <input id="oRoundAmount" type="text" min="0" value="0" oninput="formatMoneyInput(this,2);calcOrderTotal();">
+      </div>
+      <div class="fg"></div>
+    </div>
+    <div style="margin-top:12px; padding:10px 12px; background:var(--danger-bg); border:1px solid #fce4ec; border-radius:8px;">
+      <label style="display:flex; align-items:center; gap:8px; margin:0; cursor:pointer;">
+        <input type="checkbox" id="chkSpecialPrice">
+        <span style="font-size:13px; color:var(--danger); font-weight:500;">🚨 特价审批订单（低折扣/大克减，需要店长审批）</span>
+      </label>
     </div>
     <div style="text-align:right;margin-bottom:12px;">
       <div style="font-size:13px;color:var(--text-7);">商品原价：<span id="oOriginal" style="font-weight:600;">¥0.00</span></div>
       <div style="font-size:13px;color:var(--success);margin-top:4px;">旧金抵扣（换货）：<span id="oTradeShow" style="font-weight:600;">- ¥0.00</span></div>
       <div id="oRefundRow" style="font-size:13px;color:#f2994a;margin-top:4px;display:none;">返还客户现金：<span id="oRefundShow" style="font-weight:700;">¥0.00</span></div>
-      <div style="font-size:13px;color:var(--danger);margin-top:4px;">抹零减免：<span id="oRoundShow" style="font-weight:600;">- ¥0.00</span></div>
+      <div style="font-size:13px;color:var(--danger);margin-top:4px;">抹零 / 进位：<span id="oRoundShow" style="font-weight:600;">- ¥0.00</span></div>
     </div>
     <div class="fg" style="background:var(--danger-bg);padding:12px;border-radius:8px;border:1px solid #fce4ec;">
       <label style="color:var(--danger);font-weight:700;font-size:15px;margin-bottom:0;display:flex;justify-content:space-between;align-items:center;">
-        <span>订单实收：</span><input id="oTotal" type="number" readonly style="width:120px;text-align:right;font-size:20px;font-weight:800;color:var(--danger);background:transparent;border:none;padding:0;">
+        <span id="oTotalLabel">订单实收：</span><input id="oTotal" type="number" readonly style="width:120px;text-align:right;font-size:20px;font-weight:800;color:var(--danger);background:transparent;border:none;padding:0;">
       </label>
+      <div id="oNegativeHint" style="display:none;font-size:12px;color:#b45309;margin-top:6px;">⚠️ 旧料价值超过货款，本单为负单，差额需退给客户</div>
     </div>
     <button class="btn-primary" style="width:100%;padding:12px;font-size:14px;margin-top:12px;" onclick="saveTempOrder(${custId})">创建订单（业绩归本人）</button>
-  `);
-  addOrderItemRow();
+  `, async () => {
+    addOrderItemRow();
+    // 积分抵现要读客户当前积分；客户归属他人时 RLS 可能读不到，读不到就按 0 显示（不会放行超额抵扣）
+    try {
+      const { data: cp } = await db.from('customers').select('current_points').eq('id', Number(custId)).maybeSingle();
+      const el = document.getElementById('oAvailablePoints');
+      if (el) el.textContent = String(Number(cp?.current_points || 0));
+    } catch (e) { console.warn('[临时开单] 读取客户积分失败', e.message); }
+  });
 }
 
 async function saveTempOrder(custId){
@@ -1041,6 +1139,21 @@ async function saveTempOrder(custId){
   if(!collected) return;
   const { items, totalAmount } = collected;
 
+  // 特价审批：与正式开单同一套规则（低折扣/大克减自动触发 + 手动勾选）
+  let autoSpecial = false;
+  items.forEach(it => {
+    if (it.pricing_mode === 'piece' && it.discount_rate < _auditDiscountPiece) autoSpecial = true;
+    else if (it.pricing_mode === 'weight' && it.gram_discount >= _auditDiscountWeight) autoSpecial = true;
+  });
+  const isSpecialAudit = autoSpecial || (document.getElementById('chkSpecialPrice')?.checked ?? false);
+  if (isSpecialAudit && !remark) {
+    toast('⚠️ 此单触发了特价审批，必须在【备注】中填写特价原因！', 'warning');
+    const rEl = document.getElementById('oRemark');
+    if (rEl) { rEl.style.border = '2px solid #d93025'; rEl.style.backgroundColor = '#fff5f5'; rEl.focus(); }
+    return;
+  }
+  if (isSpecialAudit) toast('⚠️ 该订单包含低折扣/大克减，已标记为特价单，请等待店长重点审批。', 'warning');
+
   _orderSubmitting = true;
   const btn = document.querySelector('#searchModalBody .btn-primary') || document.querySelector('.btn-primary');
   const origBtnText = btn ? btn.textContent : '';
@@ -1050,18 +1163,27 @@ async function saveTempOrder(custId){
     const session = await db.auth.getSession(); const token = session.data.session?.access_token;
     const tradeWeight = window._currentTradeInWeight || 0;
     const tradeAmount = getTradeInTotal();
-    const roundingAmount = parseFloat(document.getElementById('oRounding')?.value) || 0;
-    // 旧料回收上线后订单允许负数（回收超出货款时差额退客户），
-    // 这里原来有 if (actualAmount < 0) actualAmount = 0，与正式开单口径不一致
-    const actualAmount = Math.round((totalAmount - tradeAmount - roundingAmount) * 100) / 100;
+    // 抹零口径与正式开单保持一致：方式（不抹/手动抹/手动进位/四舍五入）+ 金额，上限由 _maxRoundAmount 控制
+    const roundMode = document.getElementById('oRoundMode')?.value || 'none';
+    const roundManual = parseFloat(document.getElementById('oRoundAmount')?.value) || 0;
+    const usePoints = parseInt(document.getElementById('oUsePoints')?.value) || 0;
+    const pointsDiscountAmount = parseFloat(document.getElementById('oPointsDiscount')?.value) || 0;
+    const baseAmount = Math.round((totalAmount - tradeAmount - pointsDiscountAmount) * 100) / 100;
+    const isNeg = baseAmount < -0.005;
+    const actualAmount = computeRoundedAmount(baseAmount, isNeg ? 'none' : roundMode, roundManual, true);
+    const roundingAmount = Math.round((baseAmount - actualAmount) * 100) / 100;
+    const roundingStrategy = isNeg ? 'none' : roundMode;
 
     const bodyPayload = {
       module: "orders", action: "create", customer_id: Number(custId),
       order_data: {
         order_no: null, order_date: orderDate, total_amount: actualAmount, original_amount: totalAmount,
-        rounding_amount: roundingAmount, rounding_strategy: "none", trade_in_weight: tradeWeight, trade_in_amount: tradeAmount,
-        trade_in_details: window._currentTradeInDetails || [], points_deducted: 0, points_discount_amount: 0,
-        status: "pending_review", remark: remark, staff_user_id: me.id
+        rounding_amount: roundingAmount, rounding_strategy: roundingStrategy, trade_in_weight: tradeWeight, trade_in_amount: tradeAmount,
+        trade_in_details: window._currentTradeInDetails || [], points_deducted: usePoints, points_discount_amount: pointsDiscountAmount,
+        status: "pending_review", remark: remark, staff_user_id: me.id, is_special_audit: isSpecialAudit,
+        // 临时接待单「业绩归本人」必须显式写业绩分配：审核通过时触发器靠这个数组生成提成快照，
+        // 漏了它这张单就是「已完成但没有任何提成」，详情页只会给一条读不到快照的提示。
+        commissions: [{ staff_user_id: me.id, commission_rate: 100, commission_amount: Math.max(0, Math.round((totalAmount - tradeAmount) * 100) / 100), role: 'main' }]
       },
       items: items
     };
@@ -1073,6 +1195,18 @@ async function saveTempOrder(custId){
     const ret = await res.json();
     if(ret.error || !res.ok) throw new Error(ret.error || '请求失败');
     if(!ret.order?.id) throw new Error('缺少订单ID');
+
+    // 特价标记：老版 create_order_with_items 不写 is_special_audit，
+    // 提交后回读一次，没落库就明确报出来（跑过 db\fix_create_order_special_audit_20261215.sql 后即正常）
+    if (isSpecialAudit) {
+      try {
+        const { data: chk } = await db.from('orders').select('is_special_audit').eq('id', ret.order.id).maybeSingle();
+        if (chk && chk.is_special_audit !== true) {
+          console.warn('[临时开单] is_special_audit 未写入，请执行 db\\fix_create_order_special_audit_20261215.sql');
+          toast('订单已创建，但「特价审批」标记没写进库（需执行 db\\fix_create_order_special_audit_20261215.sql），请提醒店长手工核价', 'warning');
+        }
+      } catch (e) { console.warn('[临时开单] 特价标记回读失败', e.message); }
+    }
 
     closeSearchModal(); toast('临时接待订单已创建，业绩归本人！', 'success'); invalidateOrderCache();
     if (typeof loadOrders === 'function') loadOrders();
@@ -1336,7 +1470,7 @@ function renderProfile(){
             <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap;">
               <a href="${wechatHref('wechat')}" onclick="return jumpWechatLink('wechat','${c.id}')" title="复制微信号/手机号并唤起微信" style="background:var(--wechat);color:var(--white);padding:2px 10px;border-radius:12px;font-size:12px;font-weight:600;text-decoration:none;white-space:nowrap;">💬 去微信</a>
               <a href="${wechatHref('wxwork')}" onclick="return jumpWechatLink('wxwork','${c.id}')" title="复制微信号/手机号并唤起企业微信" style="background:var(--wxwork);color:var(--white);padding:2px 10px;border-radius:12px;font-size:12px;font-weight:600;text-decoration:none;white-space:nowrap;">🏢 去企微</a>
-              <button type="button" id="btnAIScript" class="link-btn blue" style="background:var(--brand-bg);padding:2px 8px;border-radius:12px;font-size:12px;" onclick="generateAIScript('${c.id}', 'vContent')">✨ AI 生成话术</button>
+              <button type="button" id="btnAIScript" class="link-btn blue" style="background:var(--brand-bg);padding:2px 8px;border-radius:12px;font-size:12px;" onclick="openAIScriptPurpose('${c.id}', 'vContent')">✨ AI 生成话术</button>
             </div>
           </div>
           <textarea id="vContent" placeholder="记录本次沟通要点，或点击右上角 AI 生成..."></textarea>
@@ -1439,7 +1573,8 @@ async function showCustomerQRCode(custId, custName) {
     <div style="margin-top:24px;"><button class="btn-primary" style="width:100%; padding:12px;" onclick="copyText('${h5Url}')">📋 复制 H5 链接</button></div>
   </div>`);
   
-  setTimeout(() => {
+  // 二维码库 20KB，加载失败才走外部备用接口
+  const _drawQR = () => {
     const container = document.getElementById('qrContainer'); if (!container) return;
     if (typeof QRCode !== 'undefined' && QRCode.toDataURL) {
       QRCode.toDataURL(h5Url, { width: 200, margin: 1 }, function (error, url) {
@@ -1447,7 +1582,15 @@ async function showCustomerQRCode(custId, custName) {
         else useFallbackApi(container, fallbackApiUrl);
       });
     } else { useFallbackApi(container, fallbackApiUrl); }
-  }, 100);
+  };
+  if (typeof ensureQrcodeLib === 'function') {
+    ensureQrcodeLib().then(_drawQR).catch(() => {
+      const container = document.getElementById('qrContainer');
+      if (container) useFallbackApi(container, fallbackApiUrl);
+    });
+  } else {
+    setTimeout(_drawQR, 100); // 旧缓存页面里没有懒加载函数时按老逻辑走
+  }
 }
 function useFallbackApi(container, apiUrl) {
   container.innerHTML = `<span style="color:var(--text-5); font-size:13px;">正在切换备用通道...</span>`; 
@@ -1503,7 +1646,7 @@ async function loadPool() {
   const { data, count, error } = await q.order('created_at', { ascending: true }).range(from, to);
   if(error) { toast('加载公海池失败', 'error'); return; }
 
-  _poolRows = data || []; _poolTotal = count || 0;
+  _poolRows = data || []; _poolTotal = (count != null) ? count : null;
   const tb = document.getElementById('poolTbody');
   if(!_poolRows.length) {
     tb.innerHTML = '<tr><td colspan="6"><div class="empty-state"><div class="empty-text">公海池空空如也，大家都很勤奋！</div></div></td></tr>';
@@ -1522,10 +1665,13 @@ async function loadPool() {
 
 function renderPoolPager(){
   const el = document.getElementById('poolPager'); if(!el) return;
-  const pages = Math.max(1, Math.ceil(_poolTotal / _poolPageSize));
-  if(_poolPage > pages) _poolPage = pages;
+  if(_poolTotal != null){
+    const pages = Math.max(1, Math.ceil(_poolTotal / _poolPageSize));
+    if(_poolPage > pages) _poolPage = pages;
+  }
   renderPager(el, {
     total: _poolTotal, page: _poolPage, size: _poolPageSize,
+    hasMore: (_poolRows || []).length >= _poolPageSize,
     setVar: '_poolPage', sizeVar: '_poolPageSize', onPage: 'loadPool()',
     sizes: [20, 50, 100], unit: '人'
   });

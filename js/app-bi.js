@@ -3,7 +3,7 @@
 // ==========================================
 
 // ===== 全局兜底初始化 =====
-if (typeof _biTrendMode === 'undefined') window._biTrendMode = 'month';
+// _biTrendMode 已在 app-core.js 用 let 声明，这里不能再挂 window 备份（裸名读的是 let，改 window 不生效）
 if (typeof _commStoreAmount === 'undefined') window._commStoreAmount = 0;
 if (typeof window.exportingBI === 'undefined') window.exportingBI = false;
 if (typeof window.exportingCommission === 'undefined') window.exportingCommission = false;
@@ -347,6 +347,87 @@ function _sopOverdueText(h) {
   return r ? d + ' 天 ' + r + ' 小时' : d + ' 天';
 }
 
+/* ---------- 长列表分块：先出前 10 条，剩下的点「查看更多」追加 ----------
+   待办和异常监控都会到几十上百条，一次全铺出来要滚很久，
+   真正紧急的那几条被埋在中间。默认 10 条，其余按需展开。 */
+const _pagedState = {};
+
+function mountPaged(key, host, cards, step) {
+  if (!host) return;
+  step = step || 10;
+  _pagedState[key] = { host, cards, shown: 0, step };
+  host.innerHTML = '<div class="paged-list"></div><div class="paged-more"></div>';
+  renderPagedNext(key);
+}
+
+function _isTouchLayout() {
+  try {
+    return (window.matchMedia && window.matchMedia('(max-width: 768px)').matches)
+      || ('ontouchstart' in window && window.innerWidth <= 1024);
+  } catch (e) { return false; }
+}
+
+function renderPagedNext(key) {
+  const st = _pagedState[key];
+  if (!st) return;
+  const listEl = st.host.querySelector('.paged-list');
+  const moreEl = st.host.querySelector('.paged-more');
+  if (!listEl || !moreEl) return;
+  if (st.obs) { st.obs.disconnect(); st.obs = null; }   // 每次重绘都换新观察器，避免叠加触发
+  const end = Math.min(st.cards.length, st.shown + st.step);
+  if (end > st.shown) {
+    listEl.insertAdjacentHTML('beforeend', st.cards.slice(st.shown, end).join(''));
+    st.shown = end;
+  }
+  const left = st.cards.length - st.shown;
+  const canCollapse = st.shown > st.step;      // 已经多放了才给「收起」
+  if (left > 0 || canCollapse) {
+    // 电脑端必须点；手机端滚到底部附近自动加载，按钮同时保留当兜底
+    moreEl.innerHTML = `<div style="text-align:center;margin:14px 0 6px;display:flex;gap:8px;justify-content:center;flex-wrap:wrap;">
+      ${left > 0 ? `<button class="btn-sop-ghost" data-act="more" type="button">查看更多（还有 ${left} 条）</button>` : ''}
+      ${canCollapse ? `<button class="btn-sop-ghost" data-act="less" type="button">收起</button>` : ''}
+    </div>`;
+    const moreBtn = moreEl.querySelector('[data-act="more"]');
+    if (moreBtn) moreBtn.addEventListener('click', () => renderPagedNext(key));
+    const lessBtn = moreEl.querySelector('[data-act="less"]');
+    if (lessBtn) lessBtn.addEventListener('click', () => collapsePaged(key));
+    if (left > 0 && _isTouchLayout() && typeof IntersectionObserver === 'function') {
+      st.obs = new IntersectionObserver(entries => {
+        if (!entries.some(e => e.isIntersecting)) return;
+        // 一次进入只放一批，防止布局抖动时连锁加载把剩余全放出来
+        if (st.firing) return;
+        st.firing = true;
+        setTimeout(() => { st.firing = false; }, 350);
+        renderPagedNext(key);
+      }, { rootMargin: '240px 0px' });
+      st.obs.observe(moreEl);
+    }
+  } else {
+    moreEl.innerHTML = '';
+  }
+}
+
+// 「收起」：回到第一屏，并把视野带回列表开头，否则收起后停在页面很下方，看不出发生了什么
+function collapsePaged(key) {
+  const st = _pagedState[key];
+  if (!st) return;
+  if (st.obs) { st.obs.disconnect(); st.obs = null; }
+  st.shown = 0;
+  const listEl = st.host.querySelector('.paged-list');
+  if (listEl) listEl.innerHTML = '';
+  renderPagedNext(key);
+  try { st.host.scrollIntoView({ behavior: 'smooth', block: 'start' }); } catch (e) { /* 老浏览器忽略 */ }
+}
+
+// 按 id 找卡片时，如果它还在没展开的部分里，自动一批批展开直到找到
+function revealPagedItem(key, findFn) {
+  const st = _pagedState[key];
+  if (!st) return !!findFn();
+  let guard = 0;
+  while (!findFn() && st.shown < st.cards.length && guard++ < 500) renderPagedNext(key);
+  return !!findFn();
+}
+
 async function renderSOPTasks() {
   const sopBox = document.getElementById('sopTaskList');
   if (!sopBox) return;
@@ -465,7 +546,51 @@ async function renderSOPTasks() {
          </div>`
       : '';
 
-    sopBox.innerHTML = sopNotice + rawData.map(t => {
+    // 排序（2026-12-17）：重要日子在前 → 超时越久越前 → 日常跟进垫底
+    // 原来按 task_date 倒序，最新建的排最前，结果一条拖了 5 天的旧任务被压到第 30 屏。
+    const _isEventTask = t => /生日|纪念|节日/.test(String(t.task_name || ''));
+    const _pad2 = n => String(n).padStart(2, '0');
+    const _ymd = d => `${d.getFullYear()}-${_pad2(d.getMonth() + 1)}-${_pad2(d.getDate())}`;
+    const _todayYmd = _ymd(new Date());
+    const _soonBase = new Date(); _soonBase.setDate(_soonBase.getDate() + 7);
+    const _soonYmd = _ymd(_soonBase);
+    const _sopRank = t => {
+      const dateStr = String(t.task_date || '').slice(0, 10);
+      if (_isEventTask(t)) return (dateStr && dateStr <= _soonYmd) ? 0 : 3;
+      return _sopOverdueHours(t) > 0 ? 1 : 2;
+    };
+    rawData.sort((a, b) => {
+      const ra = _sopRank(a), rb = _sopRank(b);
+      if (ra !== rb) return ra - rb;
+      if (ra === 0 || ra === 1) {
+        const ha = _sopOverdueHours(a), hb = _sopOverdueHours(b);
+        if (ha !== hb) return hb - ha;          // 重要日子/超时任务：久的在前
+      }
+      const da = String(a.task_date || ''), dbt = String(b.task_date || '');
+      if (da !== dbt) return da < dbt ? -1 : 1;   // 同档按计划日期，早的在前
+      return new Date(a.created_at || 0) - new Date(b.created_at || 0);
+    });
+
+    // 指派顾问名（店长/超管视图用）：先按 user_id 查，再退回邮箱查
+    const assigneeNameOf = t => {
+      const uid = t.assignee_user_id ? String(t.assignee_user_id) : '';
+      const em = t.assignee_email ? String(t.assignee_email).toLowerCase() : '';
+      let n = uid ? (staffNameMap[uid] || staffPkMap[uid] || '') : '';
+      if (!n && em) n = staffEmailMap[em] || '';
+      return n || '';
+    };
+    // 「已指派给别人」= 归属人不是自己。挂在自己名下/没归属的都算待派
+    const meUid = String(me.id || '');
+    const meEmailLc = String(me.email || '').toLowerCase();
+    const isAssignedToOther = t => {
+      const uid = t.assignee_user_id ? String(t.assignee_user_id) : '';
+      const em = t.assignee_email ? String(t.assignee_email).toLowerCase() : '';
+      if (uid) return uid !== meUid;
+      if (em) return em !== meEmailLc;
+      return false;
+    };
+
+    const cardOf = t => {
       const scriptContent = t.script_snippet || '您好，好久不见，最近天气降温了注意保暖，有空来店里喝杯茶呀~';
       const custName = t.customer_name || '未知客户';
       const previewScript = `【${custName}】${scriptContent}`;
@@ -512,12 +637,14 @@ async function renderSOPTasks() {
       const assignBtn = !isSales() ? `<button class="btn-sop-ghost" style="border-color:var(--purple);color:var(--purple);" onclick="openAssignSopTask(${t.id})">🎯 指派跟进</button>` : '';
 
       const _overdueH = (t.status === '待完成') ? _sopOverdueHours(t) : 0;
-      const _overdueBadge = _overdueH >= 48
-        ? `<span style="background:var(--danger-bg-2);color:var(--danger);font-size:10px;font-weight:bold;padding:2px 8px;border-radius:10px;white-space:nowrap;">⏰ 超时 ${_sopOverdueText(_overdueH)}</span>`
+      // 与异常监控同一口径：超 1 天（24h）标红，超 3 天（72h）升级为重点
+      const _isKeyOverdue = _overdueH >= 72;
+      const _overdueBadge = _overdueH >= 24
+        ? `<span style="background:${_isKeyOverdue ? '#dc2626' : 'var(--danger-bg-2)'};color:${_isKeyOverdue ? '#fff' : 'var(--danger)'};font-size:10px;font-weight:bold;padding:2px 8px;border-radius:10px;white-space:nowrap;">${_isKeyOverdue ? '🔥 重点' : '⏰ 超时'} ${_sopOverdueText(_overdueH)}</span>`
         : '';
 
       return `
-        <div class="sop-card advanced" style="--task-color:${taskColor}${_overdueH >= 48 ? ';box-shadow:0 0 0 1px var(--danger-line) inset;' : ''}">
+        <div class="sop-card advanced" id="sopTask-${t.id}" data-task-id="${t.id}" style="--task-color:${taskColor}${_overdueH >= 24 ? `;box-shadow:0 0 0 ${_isKeyOverdue ? 2 : 1}px var(--danger-line) inset;` : ''}">
           <div style="display:flex;justify-content:space-between;align-items:flex-start;margin-bottom:12px;gap:12px;">
             <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap;flex:1;min-width:0;">
               ${getTaskBadge(t.task_name)}
@@ -526,19 +653,107 @@ async function renderSOPTasks() {
             </div>
             <span style="display:flex;align-items:center;gap:8px;white-space:nowrap;">${_overdueBadge}<span style="font-size:9px;color:var(--text-4);">创建时间：${formatDate(t.created_at)}</span></span>
           </div>
-          <div style="background:var(--white);padding:14px 16px;border-radius:8px;font-size:13px;color:var(--text-8);line-height:1.7;margin-bottom:14px;border-left:4px solid ${taskColor};max-height:120px;overflow-y:auto;white-space:pre-wrap;word-break:break-all;box-shadow:0 1px 2px rgba(0,0,0,.04);">${esc(previewScript)}</div>
+          <div id="sopScript-${t.id}" style="background:var(--white);padding:14px 16px;border-radius:8px;font-size:13px;color:var(--text-8);line-height:1.7;margin-bottom:14px;border-left:4px solid ${taskColor};max-height:120px;overflow-y:auto;white-space:pre-wrap;word-break:break-all;box-shadow:0 1px 2px rgba(0,0,0,.04);">${esc(previewScript)}</div>
           <div style="display:flex;justify-content:flex-end;gap:8px;flex-wrap:wrap;">
             <button class="btn-sop-ghost" onclick="openProfile('${profileCustId}')">👤 查看画像</button>
+            <button class="btn-sop-ghost" style="border-color:var(--purple);color:var(--purple);" onclick="rewordSopScript(${t.id}, this)">✨ 换个说法</button>
             ${assignBtn}
             <button class="btn-sop-primary" data-task-id="${t.id}" data-script="${encodedScript}" onclick="markSopCompleteAndCopy(this)">📋 复制并完成</button>
           </div>
         </div>`;
-    }).join('');
+    };
+
+    // 店长/超管视图：已派人给销售的任务折起来，别和「还没派出去的」挤在一起。
+    // 用 <details> 原生折叠，不写额外 CSS/JS；展开状态不记忆，刷新后回到收起。
+    // 两块都走分块渲染：每块先出 10 条，其余点「查看更多」。
+    if (isSales()) {
+      sopBox.innerHTML = sopNotice + '<div id="sopTodoHost"></div>';
+      delete _pagedState.sopAssigned;
+      mountPaged('sopTodo', sopBox.querySelector('#sopTodoHost'), rawData.map(cardOf), 10);
+    } else {
+      const todoList = [], assignedList = [];
+      rawData.forEach(t => (isAssignedToOther(t) ? assignedList : todoList).push(t));
+
+      const byName = {};
+      assignedList.forEach(t => {
+        const n = assigneeNameOf(t) || '未命名顾问';
+        byName[n] = (byName[n] || 0) + 1;
+      });
+      const whoText = Object.entries(byName)
+        .sort((a, b) => b[1] - a[1])
+        .map(([n, c]) => `${esc(n)} ${c}`)
+        .join(' · ');
+
+      const assignedBlock = assignedList.length ? `
+        <details id="sopAssignedBox" style="margin-top:4px;border:1px dashed #e5e7eb;border-radius:10px;padding:0 12px;background:var(--white);">
+          <summary style="cursor:pointer;padding:12px 2px;font-size:13px;color:var(--text-2);list-style:none;display:flex;align-items:center;gap:8px;flex-wrap:wrap;">
+            <span style="font-weight:bold;color:var(--purple);">📤 已指派给销售 ${assignedList.length} 条</span>
+            <span style="font-size:11px;color:var(--text-4);">${whoText}</span>
+            <span style="font-size:11px;color:var(--text-3);margin-left:auto;">点击展开 ▾</span>
+          </summary>
+          <div id="sopAssignedHost" style="padding:12px 0 4px;"></div>
+        </details>` : '';
+
+      const todoHint = (todoList.length && assignedList.length)
+        ? `<div style="font-size:11px;color:var(--text-3);margin:0 0 8px 2px;">待派 ${todoList.length} 条（挂在你名下或未归属的），派完再折起来</div>`
+        : '';
+
+      sopBox.innerHTML = sopNotice + todoHint + '<div id="sopTodoHost"></div>' + assignedBlock;
+      mountPaged('sopTodo', sopBox.querySelector('#sopTodoHost'), todoList.map(cardOf), 10);
+      if (assignedList.length) {
+        mountPaged('sopAssigned', sopBox.querySelector('#sopAssignedHost'), assignedList.map(cardOf), 10);
+      } else {
+        delete _pagedState.sopAssigned;
+      }
+    }
 
   } catch (err) {
     console.error('SOP 模块异常:', err);
     sopBox.innerHTML = `<div class="empty-state"><div class="empty-text">SOP 模块加载失败：${esc(err.message)}</div></div>`;
   }
+}
+
+/* ---------- 异常监控 → 驾驶舱里具体那一条 SOP 任务 ----------
+   原来只有一个「去驾驶舱处理」，点了只是 switchPage('cockpit')，
+   落地在一屏待办的最上面，还是得自己往下翻找。
+   现在按 id 定位到卡片、滚到中间、红框闪一下。
+   任务可能已经完成/被清掉（14 天自动清理），找不到就明说，别假装跳成功了。 */
+function goToSopTask(taskId) {
+  const id = String(taskId || '');
+  if (!id || id === 'undefined' || id === 'null') return;
+  window._sopFocusId = id;
+  if (typeof switchPage === 'function') switchPage('cockpit');
+  _focusSopCard(id, 0);
+}
+
+function _focusSopCard(taskId, tries) {
+  const find = () => document.getElementById('sopTask-' + taskId);
+  // 卡片可能在「已指派给销售」的折叠区里，也可能还没被「查看更多」放出来
+  if (!find()) revealPagedItem('sopTodo', find);
+  if (!find()) revealPagedItem('sopAssigned', find);
+  const el = find();
+  if (el) {
+    // 卡片可能在「已指派给销售」的折叠区里，先展开再滚，否则滚到一个收起的框上等于没跳
+    const det = el.closest('details');
+    if (det && !det.open) {
+      det.open = true;
+      setTimeout(() => _focusSopCard(taskId, tries), 80);
+      return;
+    }
+    el.scrollIntoView({ behavior: 'smooth', block: 'center' });
+    const oldShadow = el.style.boxShadow;
+    el.style.transition = 'box-shadow .25s';
+    el.style.boxShadow = '0 0 0 3px var(--danger), 0 10px 26px rgba(220,38,38,.18)';
+    setTimeout(() => { el.style.boxShadow = oldShadow; el.style.transition = ''; }, 2600);
+    window._sopFocusId = null;
+    return;
+  }
+  if (tries >= 14) {   // 约 3.5 秒还没出现
+    if (typeof toast === 'function') toast('这条任务已不在待办里（可能已完成，或被超期自动清理了）', 'warn');
+    window._sopFocusId = null;
+    return;
+  }
+  setTimeout(() => _focusSopCard(taskId, tries + 1), 250);
 }
 
 async function renderWarnings(){
@@ -552,21 +767,33 @@ async function renderWarnings(){
     const { data: warns } = await db.from('sop_warnings').select('*').neq('status','已处理').order('created_at',{ascending:false}).limit(500);
     if(warns) list = warns;
 
-    // 超时判定与卡片同一口径：以 task_date（计划日期）为基准，超期满 2 天才进告警
-    const _d2 = new Date(Date.now() - 2*86400000);
-    const twoDaysAgoStr = `${_d2.getFullYear()}-${String(_d2.getMonth()+1).padStart(2,'0')}-${String(_d2.getDate()).padStart(2,'0')}`;
+    // 超时告警分两级（2026-12-16）：
+    //   超 1 天未处理 → 异常（进监控，店长看）
+    //   超 3 天未处理 → 重点（置顶 + 深红，建议店长/超管直接介入）
+    // 口径与卡片上的「⏰ 超时」完全一致：task_date 当天 23:59 为截止（_sopDueTs）。
+    // 所以 task_date 是昨天的任务，今天 23:59 才算满 1 天，别在这里另算一套时间。
+    const _d1 = new Date(Date.now() - 1 * 86400000);
+    const oneDayAgoStr = `${_d1.getFullYear()}-${String(_d1.getMonth()+1).padStart(2,'0')}-${String(_d1.getDate()).padStart(2,'0')}`;
     const { data: overdueSops } = await db.from('sop_tasks')
-      .select('id, task_name, customer_name, created_at, task_date, assignee_email')
-      .eq('status', '待完成').lte('task_date', twoDaysAgoStr)
+      .select('id, task_name, customer_id, customer_name, created_at, task_date, assignee_email, assignee_user_id')
+      .eq('status', '待完成').lte('task_date', oneDayAgoStr)
       .order('task_date', { ascending: true }).limit(200);
 
     if(overdueSops && overdueSops.length) {
       overdueSops.forEach(sop => {
         const _h = _sopOverdueHours(sop);
-        if (_h < 48) return;
+        if (_h < 24) return;                       // 不满 1 天不进异常监控
+        const _lv = _h >= 72 ? 2 : 1;              // 3 天 = 重点
+        const _lvText = _lv === 2 ? '🔥 任务超 3 天未处理' : '⚠️ 任务超 1 天未处理';
         list.push({
-          id: 'sop_' + sop.id, title: `⚠️ 任务超时未跟进`, warning_desc: `SOP任务【${sop.task_name}】已超 ${_sopOverdueText(_h)}未完成。客户：${sop.customer_name}`,
-          status: '待处理', customer_id: null, assignee_email: sop.assignee_email, created_at: sop.created_at, _isSopOverdue: true
+          id: 'sop_' + sop.id,
+          title: _lvText,
+          warning_desc: `SOP任务【${sop.task_name}】已超 ${_sopOverdueText(_h)}未完成。客户：${sop.customer_name}`
+            + (_lv === 2 ? '　→ 已超 3 天，建议店长/超管直接接手' : ''),
+          status: '待处理', customer_id: sop.customer_id ?? null, assignee_email: sop.assignee_email, created_at: sop.created_at,
+          _isSopOverdue: true, _level: _lv, _hours: _h,
+          _sopTaskId: sop.id, _sopTaskName: sop.task_name, _sopCustName: sop.customer_name,
+          _assigneeUid: sop.assignee_user_id || ''
         });
       });
     }
@@ -620,7 +847,7 @@ async function renderWarnings(){
     const getDaysSince = (d) => { if(!d) return 999; return Math.floor((Date.now() - new Date(d).getTime()) / 86400000); };
 
     list = list.map(w => {
-      if (w._isSopOverdue) return { ...w, _score: -10 };
+      if (w._isSopOverdue) return { ...w, _score: w._level === 2 ? -30 : -20 };   // 重点置顶，其次异常，再是常规提醒
       const rec = custWMap[String(w.customer_id)] || null;
       const recent = rec ? rec.last_visit_staff_id : null;
       const owner = rec ? rec.owner_id : null;
@@ -638,18 +865,43 @@ async function renderWarnings(){
       return { ...w, _rec: rec, _activeId: active, _kind: kind, _diff: diff, _days: days, _score: score };
     });
 
-    list.sort((a,b) => (a._score - b._score) || (new Date(b.created_at||0) - new Date(a.created_at||0)));
+    // 排序（2026-12-17）：临近的生日/纪念日 → 超时越久越前 → 还早的重要日子 → 日常沉睡
+    // 原来的 _score 把生日写成 20+天数，越远的生日分越高反而排后面，
+    // 也没法表达「同样重要日子，离得近的在前」，改用显式档位。
+    const _warnRank = w => {
+      if (w._isSopOverdue) return 1;
+      if (w._kind === 'birthday' || w._kind === 'anniversary') {
+        return (w._diff != null && w._diff <= 7) ? 0 : 2;
+      }
+      return 3;
+    };
+    list.sort((a, b) => {
+      const ra = _warnRank(a), rb = _warnRank(b);
+      if (ra !== rb) return ra - rb;
+      if (ra === 1) return (b._hours || 0) - (a._hours || 0);        // 超时越久越前
+      if (ra === 0 || ra === 2) return (a._diff ?? 99) - (b._diff ?? 99);
+      return (a._days ?? 999) - (b._days ?? 999);
+    });
 
-    if(list.length){
-      warnBox.innerHTML = list.map(w => {
+    const warnCardOf = w => {
         if (w._isSopOverdue) {
-          return `<div class="sop-card danger" style="border:1px solid #fca5a5;background:var(--white);border-radius:12px;padding:16px;margin-bottom:12px;">
+          const _isKey = w._level === 2;
+          const _who = w._assigneeUid ? (wStaffNameMap[String(w._assigneeUid)] || '') : '';
+          const _border = _isKey ? '2px solid #dc2626' : '1px solid #fca5a5';
+          const _bg = _isKey ? '#fef2f2' : 'var(--white)';
+          const _titleColor = _isKey ? '#b91c1c' : 'var(--danger)';
+          return `<div class="sop-card danger" style="border:${_border};background:${_bg};border-radius:12px;padding:16px;margin-bottom:12px;">
             <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:8px;gap:8px;">
-              <div style="flex:1;min-width:0;"><div class="sop-name" style="color:var(--danger);font-weight:bold;font-size:13px;margin-bottom:4px;">🚨 ${esc(w.title)}</div></div>
+              <div style="flex:1;min-width:0;">
+                <div class="sop-name" style="color:${_titleColor};font-weight:bold;font-size:13px;margin-bottom:4px;">${_isKey ? '' : '🚨 '}${esc(w.title)}</div>
+                ${_who ? `<div style="font-size:10px;color:var(--text-3);">指派顾问：<span style="font-size:12px;color:var(--purple);font-weight:600;">${esc(_who)}</span></div>` : ''}
+              </div>
+              <span style="font-size:10px;font-weight:bold;padding:2px 8px;border-radius:10px;white-space:nowrap;background:${_isKey ? '#dc2626' : 'var(--danger-bg-2)'};color:${_isKey ? '#fff' : 'var(--danger)'};">${_isKey ? '重点' : '异常'}</span>
             </div>
-            <div class="sop-desc" style="color:var(--text-2);font-size:13px;margin-bottom:10px;background:#fef2f2;padding:10px 12px;border-radius:8px;">${esc(w.warning_desc||'')}</div>
+            <div class="sop-desc" style="color:var(--text-2);font-size:13px;margin-bottom:10px;background:${_isKey ? '#fee2e2' : '#fef2f2'};padding:10px 12px;border-radius:8px;">${esc(w.warning_desc||'')}</div>
             <div style="display:flex;justify-content:flex-end;gap:8px;flex-wrap:wrap;">
-              <button class="link-btn danger btn-small" onclick="switchPage('cockpit')">去驾驶舱处理</button>
+              ${w.customer_id ? `<button class="link-btn btn-small" onclick="openProfile('${w.customer_id}')">👤 查看画像</button>` : ''}
+              <button class="link-btn danger btn-small" onclick="goToSopTask(${w._sopTaskId})">📍 定位这条任务</button>
             </div>
           </div>`;
         }
@@ -675,8 +927,14 @@ async function renderWarnings(){
             <button class="link-btn green btn-small" onclick="markWarningDone(${w.id})">✓ 标记已处理</button>
           </div>
         </div>`;
-      }).join('');
+    };
+
+    if(list.length){
+      // 异常监控同样分块：先出前 10 条，其余点「查看更多」
+      warnBox.innerHTML = '<div id="warnHost"></div>';
+      mountPaged('warn', warnBox.querySelector('#warnHost'), list.map(warnCardOf), 10);
     } else {
+      delete _pagedState.warn;
       warnBox.innerHTML = '<div class="empty-state"><div class="empty-text">暂无异常提醒</div></div>';
     }
   } catch(err) {
@@ -728,16 +986,18 @@ async function confirmAssignWarningTask(wid){
   const remark=(document.getElementById('warnAssignRemark')?.value||'').trim();
   const {data:warn}=await db.from('sop_warnings').select('title,customer_id').eq('id',wid).maybeSingle();
   if(!warn){toast('告警不存在或已处理','error');return;}
-  let custName='';
+  let custName='', custPhone='';
   if(warn.customer_id){
-    const {data:cu}=await db.from(S.cust).select(S.cName).eq('id',warn.customer_id).maybeSingle();
-    custName=cu?.[S.cName]||'';
+    const {data:cu}=await db.from(S.cust).select(S.cName + ',phone').eq('id',warn.customer_id).maybeSingle();
+    custName=(cu&&cu[S.cName])||'';
+    custPhone=(cu&&cu.phone)||'';
   }
   const {error:upErr}=await db.from('sop_warnings').update({
     assignee_user_id:staff[S.sUserId], assignee_email:staff[S.sEmail], assigned_at:new Date().toISOString()
   }).eq('id',wid);
   if(upErr){toast('指派失败：'+upErr.message,'error');return;}
-  const marker=`【告警指派】${warn.title}${custName?' · '+custName:''}`;
+  const custPart = custName + (custPhone ? ' ' + custPhone : '');
+  const marker=`【告警指派】${warn.title}${custPart?' · '+custPart:''}`;
   const content=remark ?`${marker}：由 ${me.name||'店长'} 指派你处理。催办备注：${remark}`:`${marker}：由 ${me.name||'店长'} 指派你处理，请尽快跟进客户并反馈进展。`;
   await db.from(S.msg).insert({to_email:staff[S.sEmail],from_name:me.name||'店长',content,is_read:false});
   toast(`已指派给 ${staff[S.sName]} 并发送站内通知`,'success');
@@ -779,6 +1039,235 @@ async function markSopCompleteAndCopy(btn){
   }catch(err){ toast('操作失败：'+err.message, 'error'); }
 }
 
+/* ================== SOP 待办：✨ 换个说法 ==================
+   SOP 引擎批量生成任务时只能按模板/句式拼，难免带点"系统味"。
+   销售点这一下，才按这位客户的真实档案把那一句重写成真人话。
+   调用量 = 实际点开次数，不会像批量生成那样一次烧几百条额度。 */
+async function rewordSopScript(taskId, btn){
+  const _btnHtml = btn ? btn.innerHTML : '';
+  if (btn) { btn.disabled = true; btn.innerHTML = '✨ 生成中...'; }
+  try {
+    const { data: task, error } = await db.from('sop_tasks')
+      .select('id,customer_id,customer_name,task_name,script_snippet,task_date')
+      .eq('id', taskId).maybeSingle();
+    if (error) throw new Error(error.message);
+    if (!task) throw new Error('任务不存在或已完成');
+
+    const payload = await _buildSopRewordPayload(task);
+    const data = await callEdgeFn('ai_script_generator', {
+      mode: 'sop_reword',
+      customer: payload,
+      sop: {
+        task_name: task.task_name || '',
+        task_date: task.task_date || '',
+        current_draft: String(task.script_snippet || '').replace(/^【[^】]*】/, '').trim()
+      }
+    });
+    if (data && data.error) throw new Error(data.error);
+    const sc = (data && data.scripts) || {};
+    if (!sc.steady && !sc.friendly && !sc.playful) throw new Error('没拿到可用话术，再试一次');
+    openSopRewordModal(taskId, task.customer_name || '', sc, data || {});
+  } catch (e) {
+    toast('生成失败：' + e.message, 'error');
+  } finally {
+    if (btn) { btn.disabled = false; btn.innerHTML = _btnHtml; }
+  }
+}
+
+/* 组装这位客户的事实包：客户档案 + 最近成交 + 商品 + 最近跟进 */
+async function _buildSopRewordPayload(task){
+  const cid = task.customer_id;
+  const _pad = n => String(n).padStart(2, '0');
+  const now = new Date();
+  const today = `${now.getFullYear()}-${_pad(now.getMonth() + 1)}-${_pad(now.getDate())}`;
+  const _dd = v => {
+    if (!v) return null;
+    const t = new Date(String(v).slice(0, 10) + 'T00:00:00');
+    if (isNaN(t.getTime())) return null;
+    return Math.max(0, Math.round((new Date(today + 'T00:00:00').getTime() - t.getTime()) / 86400000));
+  };
+  const _sal = (name, gender) => {
+    if (typeof _aiSalutation === 'function') return _aiSalutation(name, gender);
+    const nm = String(name || '').replace(/\s+/g, '');
+    if (!nm) return { friendly: '您', formal: '您' };
+    const g = String(gender || '');
+    const sfx = g.includes('女') ? '姐' : (g.includes('男') ? '哥' : '');
+    const base = nm.length >= 3 ? nm.slice(1) : nm.slice(0, 1);
+    return { friendly: sfx ? base + sfx : nm, formal: g.includes('女') ? nm.slice(0, 1) + '女士' : (g.includes('男') ? nm.slice(0, 1) + '先生' : nm) };
+  };
+
+  let c = null;
+  if (cid) {
+    const { data } = await db.from(S.cust).select('*').eq('id', cid).maybeSingle();
+    c = data || null;
+  }
+  const cname = (c && c[S.cName]) || task.customer_name || '客户';
+  const salu = _sal(cname, c && c.gender);
+
+  // 最近 20 张已完成单
+  let orders = [];
+  if (cid) {
+    const { data } = await db.from('orders')
+      .select('id,order_date,total_amount')
+      .eq('customer_id', cid).eq('status', '已完成')
+      .or('is_deleted.is.null,is_deleted.eq.false')
+      .order('order_date', { ascending: false }).limit(20);
+    orders = data || [];
+  }
+  let items = [];
+  if (orders.length) {
+    const { data } = await db.from('order_items')
+      .select('order_id,product_name,subtotal')
+      .in('order_id', orders.map(o => o.id));
+    items = data || [];
+  }
+
+  const lastOrder = orders[0] || null;
+  const lastItems = lastOrder
+    ? items.filter(x => String(x.order_id) === String(lastOrder.id))
+        .sort((a, b) => (Number(b.subtotal) || 0) - (Number(a.subtotal) || 0))
+        .map(x => x.product_name).filter(Boolean)
+    : [];
+  const cnt = {};
+  items.forEach(x => { if (x && x.product_name) cnt[x.product_name] = (cnt[x.product_name] || 0) + 1; });
+  const topItems = Object.entries(cnt).sort((a, b) => b[1] - a[1]).slice(0, 2).map(x => x[0]);
+  const purchaseTotal = Number((c && c[S.cTotal]) || 0) || orders.reduce((s, o) => s + (Number(o.total_amount) || 0), 0);
+  const purchaseCount = Number((c && c.order_count) || orders.length || 0);
+
+  // 最近 3 条跟进
+  let fu = [];
+  if (cid) {
+    const { data } = await db.from(S.visit).select('*')
+      .eq('customer_id', cid).order('created_at', { ascending: false }).limit(3);
+    fu = data || [];
+  }
+  const recentFollowUps = fu.map(x => {
+    const dt = String(x.visit_date || x.created_at || '').slice(0, 10);
+    return { date: dt, type: x.type || '跟进', days: _dd(dt), note: String(x.content || x.demand || '').replace(/\s+/g, ' ').slice(0, 40) };
+  });
+  const lastFu = recentFollowUps[0] || null;
+
+  const visitDate = String((c && c[S.cLast]) || '').slice(0, 10);
+  let touchDate = lastFu ? lastFu.date : '', touchKind = lastFu ? (lastFu.type + '跟进') : '';
+  if (visitDate && (!touchDate || visitDate > touchDate)) { touchDate = visitDate; touchKind = '到店'; }
+  const touchDays = _dd(touchDate);
+
+  const tags = (() => {
+    try { return ((_custTagMap && _custTagMap[cid]) || []).map(t => t.name).join('、'); } catch (e) { return ''; }
+  })();
+
+  return {
+    name: cname,
+    gender: (c && c.gender) || '',
+    age_band: (typeof _aiAgeBand === 'function') ? _aiAgeBand(c && c.birthday) : '',
+    salutation: salu.friendly,
+    formal_salutation: salu.formal,
+    lifecycle: (c && c[S.cLC]) || '潜客',
+    rfm: (c && c[S.cRFM]) || '普通',
+    vip_level: purchaseTotal >= 50000 ? '黑金VIP' : (purchaseTotal >= 20000 ? '白金VIP' : (purchaseTotal > 0 ? '黄金VIP' : '未成交')),
+    points: Number((c && c.current_points) || 0),
+    has_purchase: purchaseCount > 0,
+    purchase_count: purchaseCount,
+    purchase_total: Math.round(purchaseTotal),
+    last_purchase_date: lastOrder ? String(lastOrder.order_date || '').slice(0, 10) : '',
+    last_purchase_amount: lastOrder ? Math.round(Number(lastOrder.total_amount) || 0) : 0,
+    last_purchase_items: lastItems.slice(0, 2),
+    top_items: topItems,
+    recent_buy: lastItems.length ? lastItems.join('、') : '无',
+    days_since_order: lastOrder ? _dd(String(lastOrder.order_date || '')) : null,
+    last_touch: touchDate ? `${touchDate}（${touchKind}，${touchDays === 0 ? '今天' : touchDays + ' 天前'}）` : '无任何互动记录',
+    last_follow_up: lastFu ? lastFu.date : '',
+    last_follow_up_type: lastFu ? lastFu.type : '',
+    last_follow_up_days: lastFu ? lastFu.days : null,
+    follow_up_count: (fu || []).length,
+    recent_follow_ups: recentFollowUps,
+    tags,
+    remark: (c && c.remark) || '',
+    store_city: (window._storeInfo && window._storeInfo.city) || '温州',
+    today
+  };
+}
+
+function openSopRewordModal(taskId, custName, scripts, meta){
+  const V = {
+    steady: String(scripts.steady || '').trim(),
+    friendly: String(scripts.friendly || '').trim(),
+    playful: String(scripts.playful || '').trim()
+  };
+  // 三版写成一模一样就别摆三张卡骗人
+  const seen = new Set();
+  ['steady', 'friendly', 'playful'].forEach(k => {
+    const n = V[k].replace(/\s+/g, '');
+    if (!n || seen.has(n)) { V[k] = ''; return; }
+    seen.add(n);
+  });
+  window._sopReword = { taskId, custName, variants: V };
+
+  const LABEL = {
+    steady: ['🧑‍💼 稳妥版', '正式有礼'],
+    friendly: ['😊 熟络版', '像朋友'],
+    playful: ['😄 轻俏版', '短、轻']
+  };
+  const keys = ['steady', 'friendly', 'playful'].filter(k => V[k]);
+  const cards = keys.map(k => `
+    <div style="border:1px solid var(--line-3);border-radius:10px;padding:12px;margin-bottom:10px;background:var(--white);">
+      <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:8px;gap:8px;">
+        <span style="font-size:12px;font-weight:700;color:var(--brand);">${LABEL[k][0]}<span style="font-weight:400;color:var(--text-5);margin-left:6px;">${LABEL[k][1]}</span></span>
+        <span style="font-size:10px;color:var(--text-4);white-space:nowrap;">${V[k].length} 字</span>
+      </div>
+      <div style="font-size:13px;line-height:1.75;color:var(--text-8);white-space:pre-wrap;">${esc(V[k])}</div>
+      <div style="display:flex;gap:8px;margin-top:12px;flex-wrap:wrap;">
+        <button class="btn-sop-primary" onclick="adoptSopScript(${taskId},'${k}')">✅ 用这版</button>
+        <button class="btn-sop-ghost" onclick="copySopVariant('${k}')">📋 只复制</button>
+      </div>
+    </div>`).join('');
+
+  const hook = meta && meta.main_hook ? `<div style="font-size:11px;color:var(--text-5);margin-bottom:8px;">由头：${esc(meta.main_hook)}</div>` : '';
+  const avoid = (meta && meta.avoid && meta.avoid.length)
+    ? `<div style="font-size:11px;color:#b45309;margin-bottom:10px;line-height:1.5;">🚫 别踩：${meta.avoid.map(a => esc(a)).join('；')}</div>` : '';
+
+  openSearchModal('✨ 换个说法', `
+    <div style="font-size:12px;color:var(--text-6);margin-bottom:10px;line-height:1.6;">按 ${esc(custName || '这位客户')} 的真实情况重写。<b>选一版用掉</b>，卡片上那句模板话术会被替换。</div>
+    ${hook}${avoid}
+    ${cards}
+    <div style="display:flex;gap:8px;margin-top:6px;flex-wrap:wrap;">
+      <button class="btn-sop-ghost" style="flex:1;" onclick="rewordSopScript(${taskId})">🔄 再来一版</button>
+      <button class="btn-sop-ghost" style="flex:1;" onclick="closeSearchModal()">先不用</button>
+    </div>
+    <div style="font-size:11px;color:#8a8f98;margin-top:10px;line-height:1.6;text-align:center;background:var(--bg);padding:7px 10px;border-radius:6px;">
+      发之前把称呼换成你平时叫的，提到的细节确认一遍。
+    </div>
+  `);
+}
+
+function copySopVariant(key){
+  const ctx = window._sopReword || {};
+  const t = (ctx.variants || {})[key] || '';
+  if (!t) { toast('话术为空', 'warning'); return; }
+  copyText(t);
+}
+
+async function adoptSopScript(taskId, key){
+  const ctx = window._sopReword || {};
+  const text = (ctx.variants || {})[key] || '';
+  if (!text) { toast('话术为空', 'warning'); return; }
+  const full = ctx.custName ? `【${ctx.custName}】${text}` : text;
+  const { error } = await updateWithAudit('sop_tasks',
+    { script_snippet: text, updated_at: new Date().toISOString() },
+    null,
+    q => q.eq('id', taskId));
+  if (error) { toast('保存失败：' + error.message, 'error'); return; }
+
+  // 卡片上的预览和「复制并完成」用的都是这份，两处一起换掉
+  const box = document.getElementById('sopScript-' + taskId);
+  if (box) box.textContent = full;
+  const copyBtn = document.querySelector(`button[data-task-id="${taskId}"]`);
+  if (copyBtn) copyBtn.setAttribute('data-script', btoa(unescape(encodeURIComponent(full))));
+
+  closeSearchModal();
+  toast('已换成这一版，卡片话术同步更新', 'success');
+}
+
 async function openAssignSopTask(taskId){
   if(!isAdmin()){ toast('无权限指派', 'error'); return; }
   if(!_staffRows || !_staffRows.length) await loadStaffCache();
@@ -807,12 +1296,19 @@ async function confirmAssignSopTask(taskId){
   const staff = (_staffRows||[]).find(s => String(s[S.sUserId]) === String(staffId));
   if(!staff || !staff[S.sEmail]){ toast('所选顾问缺少邮箱，无法发送站内通知', 'error'); return; }
   const remark = (document.getElementById('assignRemark')?.value||'').trim();
-  const { data: task } = await db.from('sop_tasks').select('customer_name,task_name').eq('id', taskId).maybeSingle();
+  const { data: task } = await db.from('sop_tasks').select('customer_id,customer_name,task_name').eq('id', taskId).maybeSingle();
   if(!task){ toast('任务不存在或已完成', 'error'); return; }
   await db.from('sop_tasks').update({
     assignee_user_id: staff[S.sUserId], assignee_email: staff[S.sEmail], updated_at: new Date().toISOString()
   }).eq('id', taskId);
-  const marker = `【指派跟进】${task.task_name||'SOP任务'} · ${task.customer_name||''}`;
+  // 站内消息里带上客户手机号：销售点开消息就能直接搜客户（否则只有姓名，重名/同姓很难找）
+  let custPhone = '';
+  if (task.customer_id) {
+    const { data: cu } = await db.from(S.cust).select('phone').eq('id', task.customer_id).maybeSingle();
+    custPhone = (cu && cu.phone) || '';
+  }
+  const custPart = (task.customer_name || '') + (custPhone ? ' ' + custPhone : '');
+  const marker = `【指派跟进】${task.task_name||'SOP任务'}${custPart ? ' · ' + custPart : ''}`;
   const content = remark ? `${marker}：由 ${me.name||'店长'} 指派你负责跟进。催办备注：${remark}`:`${marker}：由 ${me.name||'店长'} 指派你负责跟进，请尽快联系客户并反馈进展。`;
   await db.from(S.msg).insert({ to_email: staff[S.sEmail], from_name: me.name||'店长', content, is_read: false });
   toast(`已指派给 ${staff[S.sName]} 并发送站内通知`, 'success');
@@ -1152,6 +1648,11 @@ async function loadBI(){
   // RPC 还没部署时自动回退老的整表拉取，功能不受影响。
   const _ordersP = fetchValidOrders(staffSel || null, range > 0 ? range + 367 : 0);
   const _factsP = (async () => {
+    // 5 分钟内、同一视角的画像结果直接复用：从订单页/客户页切回 BI 不必再算一遍两千多人。
+    // 任何写操作都会走 invalidateOrderCache() 把这份缓存清掉，所以不会看到过期数字。
+    const _fkey = [staffSel || 'all', ACTIVE_DAYS, FOLLOW_DAYS, LOST_DAYS].join('|');
+    const _fc = window._biFactsCache;
+    if (_fc && _fc.key === _fkey && (Date.now() - _fc.at) < 5 * 60 * 1000) return _fc.data;
     try {
       const { data, error } = await db.rpc('bi_customer_facts', {
         p_staff: staffSel || null,
@@ -1160,20 +1661,25 @@ async function loadBI(){
         p_lost_days: LOST_DAYS
       });
       if (error) { console.warn('bi_customer_facts 不可用，回退整表拉取：', error.message); return null; }
-      return data && Array.isArray(data.ids) ? data : null;
+      if (data && Array.isArray(data.ids)) {
+        window._biFactsCache = { key: _fkey, at: Date.now(), data };
+        return data;
+      }
+      return null;
     } catch (e) { console.warn('bi_customer_facts 异常，回退整表拉取：', e && e.message); return null; }
   })();
 
   const facts = await _factsP;
   let rows, _actCodes = null, _rpcFollowFlags = null, _rpcRef = null;
-  // 旧版函数没有 nm / ts 两列（BCG 散点图要用），缺了就当作不可用，回退整表拉取，图不会空着
-  const _factsOk = !!(facts && facts.ids.length && Array.isArray(facts.nm) && Array.isArray(facts.ts));
-  if (facts && facts.ids.length && !_factsOk) console.warn('bi_customer_facts 版本过旧（缺 nm/ts 列），请重新执行 db/bi_customer_facts_20261215.sql');
+  // 旧版函数没有 nm / ts / ow 列（BCG 散点、顾问对比下钻要用），缺了就当作不可用，回退整表拉取
+  const _factsOk = !!(facts && facts.ids.length && Array.isArray(facts.nm) && Array.isArray(facts.ts) && Array.isArray(facts.ow));
+  if (facts && facts.ids.length && !_factsOk) console.warn('bi_customer_facts 版本过旧（缺 nm/ts/ow 列），请重新执行 db/bi_customer_facts_20261215.sql');
   if (_factsOk) {
     // 列式数组还原成轻量行对象（只保留图表/下钻真正用到的字段）
     rows = facts.ids.map((id, i) => ({
       id,
       [S.cName]: (facts.nm || [])[i] || '',
+      [S.cOwner]: (facts.ow || [])[i] || '',
       [S.cRFM]: (facts.rfm || [])[i] || '',
       [S.cLC]:  (facts.lc  || [])[i] || '',
       source:   (facts.src || [])[i] || '',
@@ -1405,6 +1911,8 @@ async function loadBI(){
   kpiBind('biK6', () => drillToCustomers({ ids: dealIds, label: '周期成交客户' }));
   kpiBind('biK8', () => drillToCustomers({ group: 'dev', label: '待开发客户' }));
 
+  renderDevPoolCard(potentialRows, followCustIds);
+
   const panel = document.getElementById('staffComparePanel'); if(panel) panel.style.display = isManagement ? '' : 'none';
   const noPanel = document.getElementById('newOldPanel'); if(noPanel) noPanel.style.gridColumn = isManagement ? '' : '1 / -1';
 
@@ -1415,629 +1923,5 @@ async function loadBI(){
   drawBiTrend();
 
   try { if(typeof loadCommissionReport === 'function') loadCommissionReport(); } catch(e){ console.warn('提成报表加载失败', e.message); }
+  try { if(typeof loadTeamFollowFeed === 'function') loadTeamFollowFeed(); } catch(e){ console.warn('团队跟进动态加载失败', e && e.message); }
 }
-
-function drawBICharts(rows, deals, newOld, staffCompare, biz){
-  if (!window.Chart) {
-    if (typeof ensureChartLib !== 'function') { console.warn('图表库未加载：app-shared.js 与 app-bi.js 版本不一致，请强制刷新（Ctrl+F5）'); return; }
-    ensureChartLib().then(() => drawBICharts(rows, deals, newOld, staffCompare, biz)).catch(e => console.warn('图表库加载失败', e));
-    return;
-  }
-  if (typeof _charts !== 'undefined' && _charts) {
-    Object.values(_charts).forEach(c => { try { c && c.destroy(); } catch(e){} });
-  }
-  _charts = {};
-
-  const bz = biz || { followCustIds: new Set(), sourceMap: {}, referralRows: [], referralSum: 0 };
-  const rfmMap = { '重要价值客户':0, '重要发展客户':0, '重要保持客户':0, '重要挽留客户':0, '一般价值客户':0, '一般发展客户':0, '一般保持客户':0, '一般挽留客户':0, '未标注':0 };
-  rows.forEach(r => {
-    const val = r[S.cRFM] || '未标注';
-    if (rfmMap[val] !== undefined) rfmMap[val]++;
-    else rfmMap['未标注']++;
-  });
-
-  _charts.rfm = new Chart(document.getElementById('cRFM'), { type:'doughnut',
-    data: { labels: Object.keys(rfmMap), datasets: [{ data: Object.values(rfmMap), backgroundColor: ['#137333','#1a73e8','#00897b','#d93025','#3c4043','#5f6368','#80868b','#e37400','#9aa0a6'] }] },
-    options: { plugins: { title: { display: true, text: 'RFM 客户分层（点击下钻）' }, legend: { position: 'bottom' } }, maintainAspectRatio: false,
-      onClick: (e,el) => {
-        if(!el.length) return;
-        const label = Object.keys(rfmMap)[el[0].index];
-        const ids = rows.filter(r => (r[S.cRFM]||'未标注') === label).map(r => r.id);
-        drillToCustomers({ rfm: label === '未标注' ? '' : label, ids, label: 'RFM · '+label });
-      },
-      onHover: (e,el) => { e.native.target.style.cursor = el.length ? 'pointer' : 'default'; } } });
-
-  // ---------- 客户人群：存量结构 + 严格漏斗 ----------
-  // 结构图：五个标签各自独立统计（互有重叠），回答"每类人有多少、占全店多少"
-  // 漏斗图：逐级取交集（一定单调递减），回答"卡在哪一步"
-  const IS_HIGH = r => ['重要价值客户', '重要发展客户'].includes(r[S.cRFM]);
-  const idsAll    = rows.map(r => r.id);
-  const idsFollow = rows.filter(r => bz.followCustIds.has(String(r.id))).map(r => r.id);
-  const idsDeal   = rows.filter(r => (Number(r.order_count) || 0) >= 1).map(r => r.id);
-  const idsRepeat = rows.filter(r => (Number(r.order_count) || 0) >= 2).map(r => r.id);
-  const idsHigh   = rows.filter(IS_HIGH).map(r => r.id);
-
-  const structLabels = ['全量客户', '已跟进', '成交客户(≥1单)', '复购客户(≥2单)', '高价值(RFM)'];
-  const structSets   = [idsAll, idsFollow, idsDeal, idsRepeat, idsHigh];
-  const structVals   = structSets.map(a => a.length);
-  const structTotal  = structVals[0] || 0;
-  const structColors = ['#80868b', '#1a73e8', '#34a853', '#f9ab00', '#e37400'];
-
-  // 严格漏斗：每段 = 上一段 ∩ 本段条件，保证天然单调
-  const funnelLabels = ['全量客户', '已跟进', '跟进后成交', '跟进后复购', '复购且高价值'];
-  const funnelChain  = [idsAll];
-  for (const nextIds of [idsFollow, idsDeal, idsRepeat, idsHigh]) {
-    const prevSet = new Set(funnelChain[funnelChain.length - 1].map(String));
-    funnelChain.push(nextIds.filter(id => prevSet.has(String(id))));
-  }
-  const funnelVals = funnelChain.map(a => a.length);
-
-  if (document.getElementById('cStruct')) {
-    _charts.struct = new Chart(document.getElementById('cStruct'), { type:'bar',
-      data: { labels: structLabels, datasets: [{ label:'人数', data: structVals, backgroundColor: structColors, borderRadius: 6, barThickness: 34 }] },
-      options: { indexAxis:'y', plugins: { title: { display: true, text: '客户存量结构（各自独立统计，可重叠）' }, legend: { display: false },
-        tooltip: { callbacks: { label: ctx => {
-          const v = structVals[ctx.dataIndex];
-          const pct = structTotal ? (v / structTotal * 100).toFixed(1) + '%' : '—';
-          return `${v} 人 · 占全量 ${pct}`;
-        } } } },
-        scales: { x: { beginAtZero: true } }, maintainAspectRatio: false,
-        onClick: (e,el) => { if(!el.length) return; const i = el[0].index; drillToCustomers({ ids: structSets[i], label: '结构 · '+structLabels[i] }); },
-        onHover: (e,el) => { e.native.target.style.cursor = el.length ? 'pointer' : 'default'; } } });
-  }
-
-  _charts.funnel = new Chart(document.getElementById('cFunnel'), { type:'bar',
-    data: { labels: funnelLabels, datasets: [{ label:'人数', data: funnelVals, backgroundColor: structColors, borderRadius: 6, barThickness: 34 }] },
-    options: { indexAxis:'y', plugins: { title: { display: true, text: '客户转化漏斗（逐级收窄，点击下钻）' }, legend: { display: false },
-      tooltip: { callbacks: { label: ctx => {
-        const i = ctx.dataIndex, v = funnelVals[i], prev = i > 0 ? funnelVals[i-1] : null;
-        const rate = prev ? Math.round(v / prev * 100) + '%' : '—';
-        return `${v} 人 · 阶段转化 ${rate}`;
-      } } } },
-      scales: { x: { beginAtZero: true } }, maintainAspectRatio: false,
-      onClick: (e,el) => { if(!el.length) return; const i = el[0].index; drillToCustomers({ ids: funnelChain[i], label: '漏斗 · '+funnelLabels[i] }); },
-      onHover: (e,el) => { e.native.target.style.cursor = el.length ? 'pointer' : 'default'; } } });
-
-  const lifeMap = { '潜客期':0, '新客期':0, '成长期':0, '成熟期':0, '衰退期':0, '流失期':0, '未标注':0 };
-  rows.forEach(r => { const k = r[S.cLC]||'未标注'; if(lifeMap[k] !== undefined) lifeMap[k]++; else lifeMap['未标注']++; });
-
-  _charts.life = new Chart(document.getElementById('cLife'), { type:'pie',
-    data: { labels: Object.keys(lifeMap), datasets: [{ data: Object.values(lifeMap), backgroundColor: ['#4285f4','#34a853','#d93025','#9aa0a6','#f9ab00','#e8eaed'] }] },
-    options: { plugins: { title: { display: true, text: '生命周期分布（点击下钻）' }, legend: { position: 'bottom' } }, maintainAspectRatio: false,
-      onClick: (e,el) => {
-        if(!el.length) return;
-        const label = Object.keys(lifeMap)[el[0].index];
-        const ids = rows.filter(r => (r[S.cLC]||'未标注') === label).map(r => r.id);
-        drillToCustomers({ lc: label === '未标注' ? '' : label, ids, label: '生命周期 · '+label });
-      },
-      onHover: (e,el) => { e.native.target.style.cursor = el.length ? 'pointer' : 'default'; } } });
-
-  // BCG 四象限：只画「有成交」的客户。
-  // 存量导入的 2000+ 客户里绝大多数是没成交过的线索（累计消费=0、成交=0），
-  // 全画上去会全部糊在原点，看着像一张空图。省略的人数写在标题里，不算丢数。
-  const _bcgPts = rows.filter(r => (Number(r[S.cTotal]) || 0) > 0 || (Number(r.order_count) || 0) > 0);
-  const _bcgSkip = Math.max(rows.length - _bcgPts.length, 0);
-  _charts.bcg = new Chart(document.getElementById('cBCG'), { type:'bubble',
-    data: { datasets: [{ label:'客户分布', data: _bcgPts.map(r => { const spend = Number(r[S.cTotal])||0; const freq = Number(r.order_count)||0; return { x: spend/1000, y: freq, r: Math.max(Math.sqrt(spend)/50, 3), id: r.id, name: r[S.cName], spend, freq }; }), backgroundColor: 'rgba(26,115,232,.5)', borderColor: '#1a73e8' }] },
-    options: { plugins: { title: { display: true, text: ['BCG 客户价值四象限（点击查看画像）', `画点 ${_bcgPts.length} 位有成交客户；另有 ${_bcgSkip} 位暂无成交（¥0 / 0 次）未画点`] },
-      tooltip: { callbacks: { label: ctx => ctx.raw.name+': 累计¥'+fmt(ctx.raw.spend)+' · 成交'+ctx.raw.freq+'次' } } },
-      scales: { x: { beginAtZero: true, title: { display: true, text: '累计消费 (千元)' } }, y: { beginAtZero: true, title: { display: true, text: '成交频次 (次)' } } }, maintainAspectRatio: false,
-      onClick: (e,el) => { if(!el.length) return; const d = _charts.bcg.data.datasets[0].data[el[0].index]; if(d && d.id) openProfile(d.id); },
-      onHover: (e,el) => { e.native.target.style.cursor = el.length ? 'pointer' : 'default'; } } });
-
-  const no = newOld || { new: { sum:0, count:0, people:0, ids:[] }, old: { sum:0, count:0, people:0, ids:[] } };
-  _charts.newold = new Chart(document.getElementById('cNewOld'), { type:'doughnut',
-    data: { labels: ['新客成交','老客成交'], datasets: [{ data: [no.new.sum, no.old.sum], backgroundColor: ['#1a73e8','#34a853'] }] },
-    options: { plugins: { title: { display: true, text: '新老客成交金额占比（'+(no.caliber||'周期前已有成交=老客')+'，点击下钻）' }, legend: { position: 'bottom' },
-      tooltip: { callbacks: { label: ctx => { const d = [no.new,no.old][ctx.dataIndex]; return `${ctx.label}：¥${fmt(d.sum)} · ${d.count}单 · ${d.people}人`; } } } }, maintainAspectRatio: false,
-      onClick: (e,el) => { if(!el.length) return; const d = [no.new,no.old][el[0].index]; drillToCustomers({ ids: d.ids, label: el[0].index === 0 ? '新客成交客户' : '老客成交客户' }); },
-      onHover: (e,el) => { e.native.target.style.cursor = el.length ? 'pointer' : 'default'; } } });
-
-  if(isAdmin() || isFinance()){
-    const sc = staffCompare || [];
-    _charts.staff = new Chart(document.getElementById('cStaffCompare'), { type:'bar',
-      data: { labels: sc.map(x => x.name), datasets: [{ label:'成交额(元)', data: sc.map(x => x.sum), backgroundColor: '#1a73e8', borderRadius: 6 }] },
-      options: { indexAxis:'y', plugins: { title: { display: true, text: '顾问成交对比（Top10，点击下钻）' }, legend: { display: false },
-        tooltip: { callbacks: { label: ctx => { const x = sc[ctx.dataIndex]; return `¥${fmt(x.sum)} · ${x.count}单 · 客单价¥${fmt(x.avg)}`; } } } },
-        scales: { x: { beginAtZero: true } }, maintainAspectRatio: false,
-        onClick: (e,el) => { if(!el.length) return; const x = sc[el[0].index]; const ids = rows.filter(r => String(r[S.cOwner]) === String(x.sid)).map(r => r.id); drillToCustomers({ ids, label: '顾问 · '+x.name+' 名下客户' }); },
-        onHover: (e,el) => { e.native.target.style.cursor = el.length ? 'pointer' : 'default'; } } });
-  }
-
-  const srcEntries = Object.entries(bz.sourceMap).sort((a,b) => b[1]-a[1]);
-  _charts.source = new Chart(document.getElementById('cSource'), { type:'pie',
-    data: { labels: srcEntries.map(x => x[0]), datasets: [{ data: srcEntries.map(x => x[1]), backgroundColor: ['#1a73e8','#34a853','#f9ab00','#9334e6','#9aa0a6'] }] },
-    options: { plugins: { title: { display: true, text: '客户渠道来源分布（点击下钻）' }, legend: { position: 'bottom' },
-      tooltip: { callbacks: { label: ctx => `${ctx.label}：${ctx.parsed} 人` } } }, maintainAspectRatio: false,
-      onClick: (e,el) => { if(!el.length) return; const label = srcEntries[el[0].index][0]; const ids = rows.filter(r => (r.source||'未填写') === label).map(r => r.id); drillToCustomers({ source: label, ids, label: '渠道 · '+label }); },
-      onHover: (e,el) => { e.native.target.style.cursor = el.length ? 'pointer' : 'default'; } } });
-
-  const refCount = bz.referralRows.length, otherCount = Math.max(rows.length - refCount, 0);
-  _charts.referral = new Chart(document.getElementById('cReferral'), { type:'doughnut',
-    data: { labels: ['转介绍客户','其他客户'], datasets: [{ data: [refCount, otherCount], backgroundColor: ['#9334e6','#e8eaed'] }] },
-    options: { plugins: { title: { display: true, text: '转介绍获客占比（点击下钻）' }, legend: { position: 'bottom' },
-      tooltip: { callbacks: { label: ctx => ctx.dataIndex === 0 ? `转介绍：${refCount} 人 · 累计¥${fmt(bz.referralSum)}` : `其他：${otherCount} 人` } } }, maintainAspectRatio: false,
-      onClick: (e,el) => { if(!el.length) return; const refSet = new Set(bz.referralRows.map(r => String(r.id))); const ids = el[0].index === 0 ? bz.referralRows.map(r => r.id) : rows.filter(r => !refSet.has(String(r.id))).map(r => r.id); drillToCustomers({ ids, label: el[0].index === 0 ? '转介绍客户' : '其他客户' }); },
-      onHover: (e,el) => { e.native.target.style.cursor = el.length ? 'pointer' : 'default'; } } });
-}
-
-// ===== BI 趋势图 =====
-const BI_TREND_MODES = [{ key:'month', label:'近12月' }, { key:'week', label:'近8周' }];
-// 按天聚合缓存：RPC 一次拿回近 12 个月每天的钱和单数，切「近12月/近8周」不用再算订单行
-let _biDailyTrend = null;   // { key, map: { 'YYYY-MM-DD': {s,c} } }
-async function ensureBiDailyTrend(){
-  const staffSel = (document.getElementById('biStaff') || {}).value || '';
-  const key = (isSales() ? ('sales:' + (me && me.id)) : ('staff:' + (staffSel || 'all')));
-  if (_biDailyTrend && _biDailyTrend.key === key) return _biDailyTrend.map;
-  const now = new Date();
-  const from = localDateStr(new Date(now.getFullYear(), now.getMonth() - 11, 1));
-  const to = localDateStr(now);
-  try {
-    const { data, error } = await db.rpc('bi_order_daily', { p_from: from, p_to: to, p_staff: staffSel || null });
-    if (error) { console.warn('bi_order_daily 不可用，趋势图继续前端聚合：', error.message); return null; }
-    const map = {};
-    const ds = (data && data.d) || [], ss = (data && data.s) || [], cs = (data && data.c) || [];
-    for (let i = 0; i < ds.length; i++) map[ds[i]] = { s: Number(ss[i]) || 0, c: Number(cs[i]) || 0 };
-    _biDailyTrend = { key, map };
-    return map;
-  } catch (e) { console.warn('bi_order_daily 异常，趋势图继续前端聚合：', e && e.message); return null; }
-}
-function renderBiTrendTabs(){
-  const box = document.getElementById('biTrendTabs'); if(!box) return;
-  box.innerHTML = BI_TREND_MODES.map(m => `<button class="rank-tab ${m.key === _biTrendMode ? 'active' : ''}" onclick="setBiTrendMode('${m.key}')">${m.label}</button>`).join('');
-}
-function setBiTrendMode(k){ _biTrendMode = k; renderBiTrendTabs(); drawBiTrend(); }
-let _biTrendRetry = 0;
-function drawBiTrend(){
-  if (!window.Chart) {
-    if (typeof ensureChartLib !== 'function') { console.warn('图表库未加载：app-shared.js 与 app-bi.js 版本不一致，请强制刷新（Ctrl+F5）'); return; }
-    ensureChartLib().then(() => drawBiTrend()).catch(e => console.warn('图表库加载失败', e));
-    return;
-  }
-  if(_charts && _charts.trend){ try { _charts.trend.destroy(); } catch(e){} _charts.trend = null; }
-  if(typeof Chart === 'undefined'){
-    if(_biTrendRetry++ >= 8) return;
-    requestAnimationFrame(()=>drawBiTrend());
-    return;
-  }
-  _biTrendRetry = 0;
-  const labels = [], sums = [], counts = [], ranges = [];
-  const now = new Date();
-
-  // 有 RPC 的按天缓存就查表，没有就退回按订单行累加
-  const dailyMap = _biDailyTrend ? _biDailyTrend.map : null;
-  const aggRange = (start, end) => {
-    let s = 0, c = 0;
-    if (dailyMap) {
-      const cur = new Date(start.getFullYear(), start.getMonth(), start.getDate());
-      const last = new Date(end.getFullYear(), end.getMonth(), end.getDate());
-      while (cur <= last) {
-        const v = dailyMap[localDateStr(cur)];
-        if (v) { s += v.s; c += v.c; }
-        cur.setDate(cur.getDate() + 1);
-      }
-    } else {
-      (_biOrders||[]).forEach(o => { const t = orderTime(o); if(t && t >= start && t <= end){ s += Number(o.total_amount)||0; c++; } });
-    }
-    return { s, c };
-  };
-
-  if(_biTrendMode === 'month'){
-    for(let i = 11; i >= 0; i--){
-      const d = new Date(now.getFullYear(), now.getMonth()-i, 1);
-      const start = new Date(d.getFullYear(), d.getMonth(), 1);
-      const end = new Date(d.getFullYear(), d.getMonth()+1, 0, 23,59,59,999);
-      labels.push((d.getMonth()+1)+'月');
-      ranges.push({ start: localDateStr(start), end: localDateStr(end), label: (d.getMonth()+1)+'月' });
-      const agg = aggRange(start, end);
-      sums.push(Number(agg.s.toFixed(2))); counts.push(agg.c);
-    }
-  }else{
-    const day = (now.getDay()+6)%7;
-    const thisMon = new Date(now); thisMon.setDate(now.getDate()-day); thisMon.setHours(0,0,0,0);
-    for(let i = 7; i >= 0; i--){
-      const start = new Date(thisMon.getTime() - i*7*86400000);
-      const end = new Date(start.getTime() + 6*86400000 + 86399999);
-      labels.push((start.getMonth()+1)+'/'+start.getDate());
-      ranges.push({ start: localDateStr(start), end: localDateStr(end), label: (start.getMonth()+1)+'/'+start.getDate() });
-      const agg = aggRange(start, end);
-      sums.push(Number(agg.s.toFixed(2))); counts.push(agg.c);
-    }
-  }
-  _charts.trend = new Chart(document.getElementById('cTrendBI'), { type:'line',
-    data: { labels, datasets: [
-      { label:'成交额(元)', data: sums, borderColor: '#1a73e8', backgroundColor: 'rgba(26,115,232,.08)', fill: true, tension: .4, yAxisID: 'y' },
-      { label:'成交单数', data: counts, borderColor: '#f9ab00', backgroundColor: 'rgba(249,171,0,.06)', fill: false, tension: .4, yAxisID: 'y1' }
-    ] },
-    options: { maintainAspectRatio: false, interaction: { mode:'index', intersect: false },
-      scales: { y: { beginAtZero: true, position: 'left', title: { display: true, text: '成交额(元)' } }, y1: { beginAtZero: true, position: 'right', grid: { drawOnChartArea: false }, title: { display: true, text: '单数' } } },
-      plugins: { legend: { position: 'bottom' } },
-      onClick: (e,el) => { if(!el.length) return; const r = ranges[el[0].index]; if(r) drillToOrders(r.start, r.end, r.label); },
-      onHover: (e,el) => { e.native.target.style.cursor = el.length ? 'pointer' : 'default'; } } });
-}
-
-// ===== BI 客户导出 =====
-async function exportBI(){
-  if (window.exportingBI) { toast("导出任务正在处理中", "warning"); return; }
-  if (typeof checkPermission === 'function' && !checkPermission('bi_export_customer_bi')) {
-    toast('权限不足：只有超级管理员/店长/财务可导出', 'error');
-    return;
-  }
-
-  toast('正在请求后端生成报表，请稍候...', 'warning');
-  window.exportingBI = true;
-  try {
-    const data = await _callAppApi({ module: "bi", action: "export_customer_bi" });
-    if (!data?.success || !data.csvContent) { toast(data?.error || "导出失败", "error"); return; }
-    const blob = new Blob([data.csvContent], { type: "text/csv;charset=utf-8" });
-    const url = URL.createObjectURL(blob);
-    const a = document.createElement("a");
-    a.href = url; a.download = data.filename || ('BI客户报表_' + localDateStr(new Date()) + '.csv');
-    document.body.appendChild(a); a.click(); a.remove(); URL.revokeObjectURL(url);
-    toast("BI客户报表导出成功", "success");
-  } catch (e) {
-    console.error("[BI客户导出] 异常：", e);
-    toast("导出失败：" + e.message, "error");
-  } finally { window.exportingBI = false; }
-}
-
-function renderExportBIBtn(){ renderSuperAdminBtn('exportBIBtn', '📥 导出客户报表', 'exportBI()'); }
-
-// 员工业绩排行导出（复用当前已加载的提成数据，不再打后端）
-function exportStaffRank(){
-  const rows = (_commLastRows || []).slice();
-  if (!rows.length) { toast('当前月份没有可导出的业绩数据', 'warning'); return; }
-  const month = _commReportMonth || _commCurMonth();
-  const prevMap = window._commPrevByStaff || {};
-  const q = v => { const s = (v == null ? '' : String(v)); return /[",\n]/.test(s) ? '"' + s.replace(/"/g, '""') + '"' : s; };
-  const head = ['排名','员工','角色','订单数','业绩额','计价提成','计件提成','金条提成','提成合计',(window._commPrev?.month || '上月') + '提成','环比'];
-  const lines = [head.join(',')];
-  rows.sort((a, b) => b.commission_amount - a.commission_amount).forEach((r, i) => {
-    const prev = Number(prevMap[String(r.staff_user_id)] || 0);
-    const mom = prev > 0 ? Math.round((r.commission_amount - prev) / prev * 100) + '%' : '—';
-    lines.push([
-      i + 1, q(r.staff_name), q(r.staff_role), r.order_count,
-      r.base_amount.toFixed(2), r.comm_weight.toFixed(2), r.comm_piece.toFixed(2), r.comm_gold.toFixed(2), r.commission_amount.toFixed(2),
-      prev.toFixed(2), mom
-    ].join(','));
-  });
-  const totalComm = rows.reduce((s, r) => s + r.commission_amount, 0);
-  const totalBase = rows.reduce((s, r) => s + r.base_amount, 0);
-  lines.push(['合计', '', '', rows.reduce((s, r) => s + r.order_count, 0), totalBase.toFixed(2), '', '', '', totalComm.toFixed(2), '', ''].join(','));
-
-  const blob = new Blob(['\ufeff' + lines.join('\r\n')], { type: 'text/csv;charset=utf-8' });
-  const url = URL.createObjectURL(blob);
-  const a = document.createElement('a');
-  a.href = url; a.download = `员工业绩排行_${month}.csv`;
-  document.body.appendChild(a); a.click(); a.remove(); URL.revokeObjectURL(url);
-  toast(`已导出 ${month} 员工业绩排行（${rows.length} 人）`, 'success');
-}
-
-
-// ================== 3. 业绩提成报表 ==================
-let _commReportMonth = null;
-let _commLastRows = [];
-let _commChart = null;
-let _commCfg = null;
-
-const COMM_CAT_LABEL = { weight: '计价', piece: '计件', gold: '金条' };
-
-function _commCurMonth(){ const n = new Date(); return n.getFullYear() + '-' + pad2(n.getMonth()+1); }
-function _commMonthOptions(){
-  const out = [], n = new Date();
-  for(let i=0;i<12;i++){ const d = new Date(n.getFullYear(), n.getMonth()-i, 1); out.push(d.getFullYear() + '-' + pad2(d.getMonth()+1)); }
-  return out;
-}
-
-function aggregateCommission(rows){
-  const out = [];
-  rows.forEach(r=>{
-    out.push({
-      staff_user_id: r.staff_user_id, staff_name: r.staff_name || '未分配', staff_role: r.staff_role || '销售顾问', year_month: r.year_month,
-      comm_weight: Number(r.comm_weight || 0), comm_piece: Number(r.comm_piece || 0), comm_gold: Number(r.comm_gold || 0),
-      item_weight: Number(r.item_weight || 0), item_piece: Number(r.item_piece || 0), item_gold: Number(r.item_gold || 0),
-      item_amount: Number(r.item_amount || 0), base_amount: Number(r.base_amount || 0), item_points_amount: Number(r.item_points_amount || 0),
-      commission_amount: Number(r.commission_amount || 0), order_count: Number(r.order_count || 0), rank_in_month: r.rank_in_month
-    });
-  });
-  const selUid = document.getElementById('biStaff')?.value;
-  const isManagement = isAdmin() || isFinance();
-  if(isManagement && selUid){ return out.filter(x=> String(x.staff_user_id) === String(selUid)); }
-  // 非管理岗只看自己：后端已按身份过滤过，这里再兜一道，
-  // 免得哪天接口放开或角色名变动，销售就看到全店提成明细
-  if(!isManagement){
-    const myId = String(me?.id || '');
-    return out.filter(x => String(x.staff_user_id) === myId);
-  }
-  return out;
-}
-
-
-async function loadCommissionReport() {
-  const box = document.getElementById('commReportBody');
-  if (!box) return;
-  try { renderExportCommBtn(); } catch(e){ console.warn('[BI] 导出提成按钮渲染失败', e); }
-
-  const monthSel = document.getElementById('commMonthSel');
-  if (monthSel && monthSel.options.length <= 0) {
-    monthSel.innerHTML = _commMonthOptions().map(m => '<option value="' + m + '">' + m + '</option>').join('');
-  }
-
-  const currentMonth = _commCurMonth();
-  const month = (monthSel && monthSel.value) || _commReportMonth || currentMonth;
-  _commReportMonth = month;
-  if (monthSel) monthSel.value = month;
-
-  const isManagement = isAdmin() || isFinance();
-  const summaryBox = document.getElementById('commSummary');
-  const tableBody  = document.getElementById('commTableBody');
-  const chartDom   = document.getElementById('cCommRank');
-
-  if (summaryBox) summaryBox.innerHTML = '<div class="empty-state"><div class="empty-text">数据计算中...</div></div>';
-  if (chartDom)   chartDom.innerHTML   = '<div class="empty-state"><div class="empty-text" style="margin-top:80px;">图表绘制中...</div></div>';
-  if (tableBody)  tableBody.innerHTML  = '<tr><td colspan="8" style="text-align:center;padding:30px;color:var(--text-5);">加载数据中...</td></tr>';
-
-  try {
-    const _prevMonth = (() => { const [y, m] = month.split('-').map(Number); const d = new Date(y, m - 2, 1); return d.getFullYear() + '-' + pad2(d.getMonth() + 1); })();
-    // 上月数据并行取：一份给「环比」卡片和排行导出，失败也不影响主报表
-    const _prevP = _callAppApi({ module: 'report', action: 'get_commission_report', year_month: _prevMonth })
-      .catch(() => null);
-
-    const resp = await _callAppApi({ module: 'report', action: 'get_commission_report', year_month: month });
-    if (!resp || !Array.isArray(resp.list)) throw new Error('后端返回数据格式异常（缺少 list 字段）');
-    const data = resp.list;
-
-    const agg = aggregateCommission(data);
-    _commLastRows = agg;
-
-    const prevResp = await _prevP;
-    const _prevAll = (prevResp && Array.isArray(prevResp.list)) ? prevResp.list : [];
-    window._commPrev = (!isManagement && me)
-      ? {
-          month: _prevMonth,
-          storeAmount: 0,
-          comm: _prevAll.filter(r => String(r.staff_user_id) === String(me.id)).reduce((s, r) => s + Number(r.commission_amount || 0), 0),
-          amount: _prevAll.filter(r => String(r.staff_user_id) === String(me.id)).reduce((s, r) => s + Number(r.base_amount || 0), 0)
-        }
-      : {
-          month: _prevMonth,
-          storeAmount: _prevAll.reduce((s, r) => s + Number(r.base_amount || 0), 0),
-          comm: _prevAll.reduce((s, r) => s + Number(r.commission_amount || 0), 0),
-          amount: _prevAll.reduce((s, r) => s + Number(r.base_amount || 0), 0)
-        };
-    // 每位员工的上月提成，供表格/导出算环比
-    window._commPrevByStaff = {};
-    _prevAll.forEach(r => { const k = String(r.staff_user_id); window._commPrevByStaff[k] = (window._commPrevByStaff[k] || 0) + Number(r.commission_amount || 0); });
-
-    const { data: cfgRow } = await db.from('commission_settings').select('*').eq('id', 1).maybeSingle();
-    _commCfg = cfgRow || {};
-
-    // 全店业绩基数只有管理岗算店长/行政提成时才用得到（那两张卡片仅管理岗显示）。
-    // 非管理岗一律置 0，避免把全店 base_amount 挂到全局变量上被销售从控制台读到。
-    // 注意这里用未筛选的 data：管理岗在下拉框锁定某个顾问时，店长提成仍应按全店业绩计提。
-    window._commStoreAmount = isManagement
-      ? (data || []).reduce((s, r) => s + (Number(r.base_amount) || 0), 0)
-      : 0;
-
-    if (!agg.length) {
-      const emptyHtml = '<tr><td colspan="8" style="text-align:center;padding:30px;color:var(--text-5);">' + month + ' 暂无业绩提成数据</td></tr>';
-      if (summaryBox) summaryBox.innerHTML = '';
-      if (tableBody)  tableBody.innerHTML  = emptyHtml;
-      if (_commChart) { try { _commChart.destroy(); } catch (e) {} _commChart = null; }
-      if (chartDom)   chartDom.innerHTML   = '<div class="empty-state"><div class="empty-text" style="margin-top:80px;">暂无数据</div></div>';
-      return;
-    }
-
-    renderCommSummary(agg, month, isManagement, _commCfg);
-    renderCommChart(agg);
-    renderCommTable(agg, month, isManagement);
-
-  } catch (err) {
-    console.error('提成报表加载失败:', err);
-    if (summaryBox) summaryBox.innerHTML = '';
-    if (tableBody)  tableBody.innerHTML  = '<tr><td colspan="8" style="text-align:center;padding:30px;color:red;">加载失败：' + esc(err.message) + '</td></tr>';
-    if (chartDom)   chartDom.innerHTML   = '<div class="empty-state"><div class="empty-text" style="margin-top:80px;color:red;">图表加载失败</div></div>';
-  }
-}
-
-function renderCommSummary(agg, month, isManagement, cfg = {}){
-  const box = document.getElementById('commSummary');
-  if(!box) return;
-  const total = agg.reduce((a,b) => a + b.commission_amount, 0);
-  const cWeight = agg.reduce((a,b) => a + b.comm_weight, 0);
-  const cPiece  = agg.reduce((a,b) => a + b.comm_piece,  0);
-  const cGold   = agg.reduce((a,b) => a + b.comm_gold,   0);
-  const sumCount = agg.reduce((a,b) => a + b.order_count, 0);
-  const people = isManagement ? agg.length : 1;
-  const top = agg[0];
-
-  const storeAmount = window._commStoreAmount || 0;
-  const managerRate = Number(cfg.rate_store_manager || 0);
-  const adminRate    = Number(cfg.rate_admin || 0);
-  const managerComm = storeAmount * managerRate / 100;
-  const adminComm   = storeAmount * adminRate / 100;
-
-   let extraCards = '';
-  // ⭐ 加上 isManagement 判断，只有店长/超管/财务能看到全店店长及行政提成
-  if (isManagement && managerRate > 0) {
-    extraCards += `<div class="kpi-card">
-      <div class="kpi-label">👔 店长提成（${managerRate}%）</div>
-      <div class="kpi-value" style="font-size:20px;color:var(--purple);">¥${fmt(managerComm)}</div>
-      <div class="kpi-sub">按全店业绩计提</div>
-    </div>`;
-  }
-  if (isManagement && adminRate > 0) {
-    extraCards += `<div class="kpi-card">
-      <div class="kpi-label">📋 行政非销售提成（${adminRate}%）</div>
-      <div class="kpi-value" style="font-size:20px;color:var(--warn);">¥${fmt(adminComm)}</div>
-      <div class="kpi-sub">财务/文员等非销售岗</div>
-    </div>`;
-  }
-
-  // 环比上月：提成 + 业绩两条线，缺上月数据时显示「—」
-  const _prev = window._commPrev || null;
-  const prevCommAmt = Number(_prev?.comm || 0);
-  const prevBaseAmt = Number(_prev?.amount || 0);
-  const curBaseAmt  = isManagement ? storeAmount : agg.reduce((a,b) => a + b.base_amount, 0);
-  const _mom = (cur, prev) => {
-    if (!prev) return { txt: '—', color: 'var(--text-5)' };
-    const p = Math.round((cur - prev) / prev * 100);
-    return { txt: (p >= 0 ? '↑ ' : '↓ ') + Math.abs(p) + '%', color: p >= 0 ? 'var(--success)' : '#d93025' };
-  };
-  const momC = _mom(total, prevCommAmt), momB = _mom(curBaseAmt, prevBaseAmt);
-  const momCard = `<div class="kpi-card">
-      <div class="kpi-label">📈 环比 ${_prev ? _prev.month : '上月'}</div>
-      <div class="kpi-value" style="font-size:20px;color:${momC.color};">${momC.txt}</div>
-      <div class="kpi-sub">业绩 ${momB.txt} · 上月提成 ¥${fmt(prevCommAmt)}</div>
-    </div>`;
-
-  box.innerHTML = ''
-    + '<div class="kpi-card"><div class="kpi-label">💰 ' + (isManagement?'全店导购提成合计':'我的提成合计') + '</div><div class="kpi-value" style="font-size:22px;color:var(--success);">¥' + fmt(total) + '</div><div class="kpi-sub">' + month + ' · ' + sumCount + ' 单 · 参与 ' + people + ' 人</div></div>'
-    + '<div class="kpi-card"><div class="kpi-label">⚖️ 计价提成</div><div class="kpi-value" style="font-size:20px;">¥' + fmt(cWeight) + '</div><div class="kpi-sub">按克计价（金饰）</div></div>'
-    + '<div class="kpi-card"><div class="kpi-label">💎 计件提成</div><div class="kpi-value" style="font-size:20px;">¥' + fmt(cPiece) + '</div><div class="kpi-sub">按件计价（镶嵌）</div></div>'
-    + '<div class="kpi-card"><div class="kpi-label">🧱 金条提成</div><div class="kpi-value" style="font-size:20px;">¥' + fmt(cGold) + '</div><div class="kpi-sub">' + (isManagement ? ('榜首 ' + (top.staff_name||'-') + ' ¥'+fmt(top.commission_amount)) : '投资金条/金豆') + '</div></div>'
-    + momCard
-    + extraCards;
-}
-
-function renderCommChart(agg){
-  const el = document.getElementById('cCommRank');
-  if(!el) return;
-  if(!window.Chart){
-    if (typeof ensureChartLib !== 'function') { console.warn('图表库未加载：app-shared.js 与 app-bi.js 版本不一致，请强制刷新（Ctrl+F5）'); return; }
-    ensureChartLib().then(() => renderCommChart(agg)).catch(e => console.warn('图表库加载失败', e));
-    return;
-  }
-  if(typeof Chart === 'undefined') return;
-  if(typeof Chart.getChart === 'function'){
-    const inst = Chart.getChart(el);
-    if(inst){ try{ inst.destroy(); }catch(e){} }
-  }
-  if(_commChart){ try{ _commChart.destroy(); }catch(e){} _commChart = null; }
-
-  const show = agg.slice(0, 10);
-  _commChart = new Chart(el, {
-    type: 'bar',
-    data: {
-      labels: show.map(r => r.staff_name),
-      datasets: [
-        { label: '计价', data: show.map(r => r.comm_weight), backgroundColor: '#1a73e8', stack: 'c' },
-        { label: '计件', data: show.map(r => r.comm_piece),  backgroundColor: '#f9ab00', stack: 'c' },
-        { label: '金条', data: show.map(r => r.comm_gold),   backgroundColor: '#9334e6', stack: 'c' }
-      ]
-    },
-    options: {
-      indexAxis: 'y',
-      plugins: {
-        title: { display: true, text: '业绩提成三轨构成（Top10）' },
-        legend: { display: true, position: 'bottom' },
-        tooltip: { callbacks: { footer: items => {
-          if(!items || !items.length) return '';
-          const r = show[items[0].dataIndex];
-          if(!r) return '';
-          return '合计 ¥' + fmt(r.commission_amount) + ' · ' + r.order_count + ' 单';
-        } } }
-      },
-      scales: { x: { beginAtZero: true, stacked: true }, y: { stacked: true } },
-      maintainAspectRatio: false
-    }
-  });
-}
-
-function renderCommTable(agg, month, isManagement){
-  const box = document.getElementById('commTableBody');
-  if(!box) return;
-  const head = isManagement
-    ? '<th>排名</th><th>顾问/岗位</th><th>角色</th><th>成交单数</th><th>计价提成</th><th>计件提成</th><th>金条提成</th><th>提成合计</th>'
-    : '<th>月份</th><th>成交单数</th><th>计价提成</th><th>计件提成</th><th>金条提成</th><th>提成合计</th>';
-
-  const catCell = v => '<td>¥' + fmt(Number(v)||0) + '</td>';
-  const trs = agg.map((r, i) => {
-    const commCell = '<td style="color:var(--success);font-weight:600;">¥' + fmt(r.commission_amount) + '</td>';
-    if(isManagement){
-      const rankVal = Number(r.rank_in_month);
-      const rankNum = (!isNaN(rankVal) && rankVal > 0) ? rankVal : (i+1);
-      return '<tr>'
-        + '<td>' + rankNum + '</td>'
-        + '<td style="font-weight:600;">' + esc(r.staff_name || '未分配') + '</td>'
-        + '<td>' + esc(r.staff_role || '销售顾问') + '</td>'
-        + '<td>' + (r.order_count||0) + '</td>'
-        + catCell(r.comm_weight) + catCell(r.comm_piece) + catCell(r.comm_gold)
-        + commCell
-        + '</tr>';
-    } else {
-      return '<tr>'
-        + '<td>' + esc(month) + '</td>'
-        + '<td>' + (r.order_count||0) + '</td>'
-        + catCell(r.comm_weight) + catCell(r.comm_piece) + catCell(r.comm_gold)
-        + commCell
-        + '</tr>';
-    }
-  }).join('');
-
-  let extraRows = '';
-  if (isManagement) {
-    const cfg = _commCfg || {};
-    const storeAmount = window._commStoreAmount || 0;
-    const managerRate = Number(cfg.rate_store_manager || 0);
-    const adminRate    = Number(cfg.rate_admin || 0);
-    const managerComm = storeAmount * managerRate / 100;
-    const adminComm   = storeAmount * adminRate / 100;
-
-    if (managerRate > 0) {
-      extraRows += '<tr style="background:#f6f3ff;">'
-        + '<td>—</td>'
-        + '<td style="font-weight:600;color:var(--purple);">👔 店长（' + managerRate + '%）</td>'
-        + '<td>店长</td>'
-        + '<td>—</td>'
-        + catCell(0) + catCell(0) + catCell(0)
-        + '<td style="color:var(--purple);font-weight:600;">¥' + fmt(managerComm) + '</td>'
-        + '</tr>';
-    }
-    if (adminRate > 0) {
-      extraRows += '<tr style="background:#fff7ed;">'
-        + '<td>—</td>'
-        + '<td style="font-weight:600;color:var(--warn);">📋 行政非销售（' + adminRate + '%）</td>'
-        + '<td>行政</td>'
-        + '<td>—</td>'
-        + catCell(0) + catCell(0) + catCell(0)
-        + '<td style="color:var(--warn);font-weight:600;">¥' + fmt(adminComm) + '</td>'
-        + '</tr>';
-    }
-  }
-
-  box.innerHTML = '<table class="data-table" style="width:100%;border-collapse:collapse;font-size:13px;">'
-    + '<thead><tr style="background:var(--bg);color:var(--text-2);">' + head + '</tr></thead>'
-    + '<tbody>' + trs + extraRows + '</tbody></table>';
-}
-
-async function exportCommissionReport(){
-  if (window.exportingCommission) { toast("导出任务正在处理中，请不要重复点击", "warning"); return; }
-  if (typeof checkPermission === 'function' && !checkPermission('report_export_commission_report')) {
-    toast('权限不足，禁止导出提成报表', 'error'); return;
-  }
-
-  const sel = document.getElementById('commMonthSel');
-  const ym = sel?.value;
-  if(!ym){ toast('请先选择要导出的报表月份','warning'); return; }
-
-  toast('正在生成数据，请稍候...', 'warning');
-  window.exportingCommission = true;
-  try {
-    const data = await _callAppApi({ module: 'report', action: 'export_commission_report', year_month: ym });
-    if (!data || !data.success || !data.csvContent) {
-      toast(data?.error || '导出请求失败', 'error'); return;
-    }
-    const blob = new Blob([data.csvContent], { type: 'text/csv;charset=utf-8' });
-    const url = URL.createObjectURL(blob);
-    const a = document.createElement('a');
-    a.href = url; a.download = data.filename || ('提成报表_' + ym + '.csv');
-    document.body.appendChild(a); a.click(); a.remove(); URL.revokeObjectURL(url);
-    toast("提成报表导出成功", "success");
-  } catch(err) {
-    console.error("[提成导出] 异常：", err);
-    toast('导出异常：' + err.message, 'error');
-  } finally { window.exportingCommission = false; }
-}
-
-function renderExportCommBtn(){ renderSuperAdminBtn('exportCommBtn', '📥 导出提成报表', 'exportCommissionReport()'); }

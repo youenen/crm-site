@@ -255,7 +255,12 @@ serve(async (req) => {
       if (staff.user_id) {
         const { error: authDeleteErr } = await supabase.auth.admin.deleteUser(staff.user_id);
         if (authDeleteErr) {
-          await supabase.from('staff_roles').insert(staff);
+          // 回滚必须检查结果：回滚也失败时要明确报错，不能假装数据已恢复
+          const { error: rollbackErr } = await supabase.from('staff_roles').insert(staff);
+          if (rollbackErr) {
+            console.error('[staff_manager] Auth 删除失败且员工记录回滚失败', rollbackErr.message);
+            throw new Error(`Auth账号删除失败，且员工记录恢复失败（${rollbackErr.message}），请立即联系管理员核对`);
+          }
           throw new Error('Auth账号删除失败，数据已回滚');
         }
       }

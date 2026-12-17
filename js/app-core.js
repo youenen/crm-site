@@ -781,3 +781,82 @@ function renderSuperAdminBtn(containerId, label, onclick) {
     }
   });
 })();
+/* ---------- 长页面一键到顶 / 到底 ----------
+   滚动容器是 .main-scroll（flex 布局里自己滚），不是 window，
+   所以 window.scrollY 一直是 0，必须读容器自己的 scrollTop。
+   页面够长才出现；离顶/底不足 160px 时对应按钮自动隐藏，不挡内容。 */
+function _scrollState() {
+  const el = document.querySelector('.main-scroll');
+  const useEl = !!(el && el.scrollHeight > el.clientHeight + 8);
+  const target = useEl ? el : (document.scrollingElement || document.documentElement);
+  const isWin = !useEl;
+  const top = isWin ? (window.scrollY || target.scrollTop || 0) : target.scrollTop;
+  const max = Math.max(0, target.scrollHeight - target.clientHeight);
+  return { target, isWin, top, max };
+}
+
+function scrollMainTo(dir) {
+  const { target, isWin } = _scrollState();
+  const y = dir === 'bottom' ? target.scrollHeight : 0;
+  try {
+    if (isWin) window.scrollTo({ top: y, behavior: 'smooth' });
+    else target.scrollTo({ top: y, behavior: 'smooth' });
+  } catch (e) {
+    if (isWin) window.scrollTo(0, y);
+    else target.scrollTop = y;
+  }
+}
+
+let _jumpBox = null, _jumpTopBtn = null, _jumpBottomBtn = null, _jumpTick = false;
+
+function refreshScrollJumpers() {
+  if (!_jumpBox) return;
+  const { top, max } = _scrollState();
+  const canScroll = max > 200;
+  const showTop = canScroll && top > 160;
+  const showBottom = canScroll && (max - top) > 160;
+  _jumpTopBtn.style.display = showTop ? 'block' : 'none';
+  _jumpBottomBtn.style.display = showBottom ? 'block' : 'none';
+  _jumpBox.style.display = (showTop || showBottom) ? 'flex' : 'none';
+}
+
+function _onMainScroll() {
+  if (_jumpTick) return;
+  _jumpTick = true;
+  requestAnimationFrame(() => { _jumpTick = false; refreshScrollJumpers(); });
+}
+
+function initScrollJumpers() {
+  if (document.getElementById('scrollJumper')) return;
+  _jumpBox = document.createElement('div');
+  _jumpBox.className = 'scroll-jumper';
+  _jumpBox.id = 'scrollJumper';
+  _jumpBox.innerHTML = '<button type="button" data-dir="top" title="回到顶部">⬆</button>'
+                     + '<button type="button" data-dir="bottom" title="直达底部">⬇</button>';
+  document.body.appendChild(_jumpBox);
+  _jumpTopBtn = _jumpBox.querySelector('[data-dir="top"]');
+  _jumpBottomBtn = _jumpBox.querySelector('[data-dir="bottom"]');
+  _jumpTopBtn.addEventListener('click', () => scrollMainTo('top'));
+  _jumpBottomBtn.addEventListener('click', () => scrollMainTo('bottom'));
+
+  // 捕获阶段监听：.main-scroll 的滚动不会冒泡到 document，但捕获能收到
+  document.addEventListener('scroll', _onMainScroll, true);
+  window.addEventListener('resize', _onMainScroll);
+
+  // 标题栏双击：不在顶部就回顶，已经在顶部就去底部（手机上不用去找小圆钮）
+  const bar = document.querySelector('.topbar');
+  if (bar) {
+    bar.addEventListener('dblclick', () => {
+      const { top } = _scrollState();
+      scrollMainTo(top > 120 ? 'top' : 'bottom');
+    });
+  }
+
+  refreshScrollJumpers();
+  setTimeout(refreshScrollJumpers, 700);
+  setTimeout(refreshScrollJumpers, 2000);
+  document.addEventListener('click', () => setTimeout(refreshScrollJumpers, 350), true);
+}
+
+if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', initScrollJumpers);
+else initScrollJumpers();

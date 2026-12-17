@@ -1,4 +1,4 @@
-const CACHE_NAME = 'crm-cache-v4'; 
+const CACHE_NAME = 'crm-cache-v5'; 
 
 const PRECACHE_ASSETS = [
   './',

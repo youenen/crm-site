@@ -3,6 +3,9 @@
 // 两者通过视图 v_gold_recycle_summary 合并统计克重与金额
 
 let _recycleRows = [];
+let _recyclePurity = null;      // 按成色汇总（独立回收 + 随单回收）
+let _rcPurityByRecycle = {};    // { 回收单id: { 成色: 克重 } }，给列表行打标签 + 点成色筛选用
+let _rcPurityFilter = null;     // 当前成色筛选（'足金' / '18K金' …），null 表示不筛
 let _rcRateGold = null;         // 足金回收提成（元/克）
 let _rcRateOther = null;        // 非足金回收提成（元/克）
 let _recycleSearchTimer = null;
@@ -57,11 +60,49 @@ window.debounceSearchRecycle = function () {
   _recycleSearchTimer = setTimeout(loadRecycleOrders, 350);
 };
 
+/** 店长/超管/财务可以按顾问筛选；销售只能看自己名下的回收单 */
+function _rcCanPickStaff() {
+  return (typeof isAdmin === 'function' && isAdmin()) || (typeof isFinance === 'function' && isFinance());
+}
+
+function _rcStaffFilter() {
+  if (!_rcCanPickStaff()) return '';
+  return (document.getElementById('recycleStaff')?.value || '').trim();
+}
+
+function _fillRecycleStaffOptions() {
+  const sel = document.getElementById('recycleStaff');
+  if (!sel) return;
+  if (!_rcCanPickStaff()) { sel.style.display = 'none'; sel.value = ''; return; }
+  sel.style.display = 'inline-block';
+  if (sel.options.length > 1) return;   // 只建一次，避免每次刷新把选中项冲掉
+  sel.innerHTML = '<option value="">全部顾问（全店回收）</option>';
+  // 不只列销售顾问：店长/超管也可能自己开回收单，台账筛选要能选到人
+  (_staffRows || [])
+    .filter(s => s.is_active !== false)
+    .sort((a, b) => {
+      const ra = (a[S.sRole] || a.role) === '销售顾问' ? 0 : 1;
+      const rb = (b[S.sRole] || b.role) === '销售顾问' ? 0 : 1;
+      return ra - rb;
+    })
+    .forEach(s => {
+      const uid = s.user_id || s[S.sUserId];
+      const nm = s[S.sName] || s.full_name || s.name || '';
+      if (!uid) return;
+      const opt = document.createElement('option');
+      opt.value = String(uid);
+      opt.textContent = nm || String(uid).slice(0, 8);
+      sel.appendChild(opt);
+    });
+}
+
 async function loadRecycleOrders() {
   const tbody = document.getElementById('recycleTbody');
   if (!tbody) return;
-  tbody.innerHTML = '<tr><td colspan="9" style="text-align:center;padding:24px;color:var(--text-5);">加载中...</td></tr>';
+  tbody.innerHTML = '<tr><td colspan="10" style="text-align:center;padding:24px;color:var(--text-5);">加载中...</td></tr>';
   if (!_staffRows || !_staffRows.length) { try { await loadStaffCache(); } catch (e) { console.warn('[旧料回收] 员工缓存加载失败，顾问姓名会显示成 ID', e); } }
+  _fillRecycleStaffOptions();
+  const staffFilter = _rcStaffFilter();
 
   const kw = (document.getElementById('recycleSearch')?.value || '').trim();
   const from = document.getElementById('recycleFrom')?.value || '';
@@ -69,6 +110,7 @@ async function loadRecycleOrders() {
 
   let q = db.from('gold_recycle_orders').select('*').eq('is_deleted', false);
   if (isSales()) q = q.eq('staff_user_id', me.id);
+  else if (staffFilter) q = q.eq('staff_user_id', staffFilter);
   if (from) q = q.gte('recycle_date', from);
   if (to) q = q.lte('recycle_date', to);
   if (kw) {
@@ -78,34 +120,63 @@ async function loadRecycleOrders() {
 
   const { data, error } = await q.order('recycle_date', { ascending: false }).order('id', { ascending: false }).limit(300);
   if (error) {
-    tbody.innerHTML = `<tr><td colspan="9" style="text-align:center;padding:24px;color:var(--danger);">加载失败：${esc(error.message)}</td></tr>`;
+    tbody.innerHTML = `<tr><td colspan="10" style="text-align:center;padding:24px;color:var(--danger);">加载失败：${esc(error.message)}</td></tr>`;
     return;
   }
 
   _recycleRows = data || [];
+  _rcPurityByRecycle = {};
   renderRecycleList();
   loadRecycleStat(from, to);
+  loadRecyclePurity(from, to);
 }
 
 function renderRecycleList() {
   const tbody = document.getElementById('recycleTbody');
   const cnt = document.getElementById('recycleCount');
-  if (cnt) cnt.textContent = `共 ${_recycleRows.length} 条${_recycleRows.length >= 300 ? '（已达 300 条上限，请缩小日期范围）' : ''}`;
+  // 成色筛选只在「独立回收单」上生效——列表本来就只列独立回收单
+  const visible = _rcPurityFilter
+    ? _recycleRows.filter(r => ((_rcPurityByRecycle[r.id] || {})[_rcPurityFilter] || 0) > 0)
+    : _recycleRows;
+  if (cnt) {
+    cnt.textContent = `共 ${visible.length} 条${_rcPurityFilter ? `（成色：${_rcPurityFilter}，全部 ${_recycleRows.length} 条）` : ''}${_recycleRows.length >= 300 ? '（已达 300 条上限，请缩小日期范围）' : ''}`;
+  }
   if (!tbody) return;
 
   if (!_recycleRows.length) {
-    tbody.innerHTML = '<tr><td colspan="9" style="text-align:center;padding:36px;color:var(--text-5);">暂无回收记录，点右上角「+ 新建回收单」</td></tr>';
+    tbody.innerHTML = '<tr><td colspan="10" style="text-align:center;padding:36px;color:var(--text-5);">暂无回收记录，点右上角「+ 新建回收单」</td></tr>';
+    renderRecycleByStaff();
+    const pBox = document.getElementById('recyclePuritySummary');
+    if (pBox) pBox.innerHTML = '';
     return;
   }
 
-  tbody.innerHTML = _recycleRows.map(r => `
-    <tr>
+  if (!visible.length) {
+    tbody.innerHTML = `<tr><td colspan="10" style="text-align:center;padding:36px;color:var(--text-5);">没有「${esc(_rcPurityFilter || '')}」的独立回收单（这个成色可能只出现在随单回收里）<br><button class="link-btn blue" style="margin-top:8px;" onclick="clearRecyclePurityFilter()">清除成色筛选</button></td></tr>`;
+    renderRecycleByStaff();
+    return;
+  }
+
+  tbody.innerHTML = visible.map(r => {
+    const tags = _rcPurityByRecycle[r.id] || {};
+    const tagHtml = Object.keys(tags)
+      .sort((a, b) => (_PURITY_ORDER.indexOf(a) - _PURITY_ORDER.indexOf(b)))
+      .map(k => {
+        const c = _PURITY_COLOR[k] || '#6b7280';
+        const on = _rcPurityFilter === k;
+        return `<span onclick="filterRecycleByPurity('${k}')" title="只看 ${k}"
+          style="display:inline-block;margin:1px 2px;padding:1px 6px;border-radius:9px;cursor:pointer;font-size:11px;font-weight:700;
+          color:${on ? '#fff' : c};background:${on ? c : c + '1a'};${on ? 'box-shadow:0 0 0 2px ' + c + '44;' : ''}">${esc(k)}</span>`;
+      }).join('');
+    return `
+    <tr data-rid="${r.id}">
       <td style="text-align:center;padding:10px 12px;font-size:12px;font-family:monospace;">${esc(r.order_no)}</td>
       <td style="text-align:center;padding:10px 12px;">
         <div style="font-weight:600;font-size:13px;">${esc(r.customer_name || '散客')}</div>
         <div style="font-size:11px;color:var(--text-5);">${esc(r.customer_phone || '-')}</div>
       </td>
       <td style="text-align:center;padding:10px 12px;font-weight:600;color:#b45309;">${Number(r.total_weight || 0).toFixed(2)} g</td>
+      <td style="text-align:center;padding:10px 12px;min-width:120px;">${tagHtml || '<span style="color:var(--text-5);font-size:11px;">-</span>'}</td>
       <td style="text-align:center;padding:10px 12px;font-weight:700;color:var(--danger);">¥${fmt(r.total_amount)}</td>
       <td style="text-align:center;padding:10px 12px;font-size:12px;color:var(--text-7);">${esc(r.pay_method || '-')}</td>
       <td style="text-align:center;padding:10px 12px;font-size:12px;">${esc(_rcStaffName(r.staff_user_id) || '-')}</td>
@@ -115,13 +186,288 @@ function renderRecycleList() {
         <button class="link-btn blue" style="font-size:12px;" onclick="viewRecycleDetail(${r.id})">详情</button>
         ${isAdmin() ? `<button class="link-btn danger" style="font-size:12px;margin-left:6px;" onclick="deleteRecycle(${r.id})">删除</button>` : ''}
       </td>
-    </tr>`).join('');
+    </tr>`;
+  }).join('');
+
+  renderRecycleByStaff();
 }
+
+/** 点成色标签/汇总行：选中或取消筛选 */
+function filterRecycleByPurity(k) {
+  _rcPurityFilter = (_rcPurityFilter === k) ? null : k;
+  renderRecycleList();
+  renderRecycleByPurity();
+  const t = document.querySelector('.data-table');
+  if (t && _rcPurityFilter) t.scrollIntoView({ behavior: 'smooth', block: 'start' });
+}
+
+function clearRecyclePurityFilter() {
+  _rcPurityFilter = null;
+  renderRecycleList();
+  renderRecycleByPurity();
+}
+
+/**
+ * 成色归一：把各种写法收成「足金 / 22K金 / 18K金 / 铂金 / 钯金 / 银 / 其他」
+ * 抹零、进位是凑整用的 0 克伪明细，直接返回空串跳过。
+ */
+function _normalizePurity(p) {
+  const s = String(p || '').trim();
+  if (!s) return '';
+  if (s === '抹零' || s === '进位') return '';
+  if (/^足金/.test(s)) return '足金';
+  if (/^22\s*K/i.test(s)) return '22K金';
+  if (/^18\s*K/i.test(s)) return '18K金';
+  if (/^24\s*K/i.test(s)) return '足金';
+  if (s.indexOf('铂') >= 0 || /^pt/i.test(s)) return '铂金';
+  if (s.indexOf('钯') >= 0 || /^pd/i.test(s)) return '钯金';
+  if (s.indexOf('银') >= 0) return '银';
+  return '其他';
+}
+
+const _PURITY_ORDER = ['足金', '22K金', '18K金', '铂金', '钯金', '银', '其他'];
+const _PURITY_COLOR = { '足金': '#b45309', '22K金': '#c2410c', '18K金': '#a16207', '铂金': '#475569', '钯金': '#6b7280', '银': '#94a3b8', '其他': '#9ca3af' };
+
+/**
+ * 按成色汇总：独立回收单读 gold_recycle_items，随单回收读订单的 trade_in_details(type=回收)。
+ * 分开列是因为统计卡本来就拆了「独立 / 随单」，这里跟着拆，数字才能和上面四张卡对上。
+ */
+async function loadRecyclePurity(from, to) {
+  const box = document.getElementById('recyclePuritySummary');
+  if (!box) return;
+  box.innerHTML = `<div style="font-size:12px;color:var(--text-5);padding:6px 2px;">成色汇总加载中...</div>`;
+
+  const selfMap = {}, orderMap = {};
+  const byRecycle = {};
+
+  // ① 独立回收单：按当前列表里的单 id 取明细
+  const ids = (_recycleRows || []).map(r => r.id).filter(Boolean);
+  if (ids.length) {
+    const { data, error } = await db.from('gold_recycle_items')
+      .select('recycle_id, purity, weight, amount')
+      .in('recycle_id', ids);
+    if (error) console.warn('[旧料回收] 成色明细加载失败', error.message);
+    (data || []).forEach(it => {
+      const k = _normalizePurity(it.purity);
+      if (!k) return;
+      const o = selfMap[k] || (selfMap[k] = { weight: 0, amount: 0, cnt: 0 });
+      o.weight += Number(it.weight) || 0;
+      o.amount += Number(it.amount) || 0;
+      o.cnt += 1;
+      const m = byRecycle[it.recycle_id] || (byRecycle[it.recycle_id] = {});
+      m[k] = (m[k] || 0) + (Number(it.weight) || 0);
+    });
+  }
+  _rcPurityByRecycle = byRecycle;
+
+  // ② 随单回收：订单旧料明细里 type=回收 的部分（没有 type 的老单按回收算，和订单详情页一致）
+  try {
+    let q = db.from('orders')
+      .select('trade_in_details, order_date, total_amount')
+      .eq('status', '已完成')
+      .eq('is_deleted', false);
+    if (from) q = q.gte('order_date', from);
+    if (to) q = q.lte('order_date', to);
+    if (isSales()) q = q.eq('staff_user_id', me.id);
+    else {
+      const sf = _rcStaffFilter();
+      if (sf) q = q.eq('staff_user_id', sf);
+    }
+    const { data, error } = await q.order('order_date', { ascending: false }).limit(1000);
+    if (error) console.warn('[旧料回收] 随单回收加载失败', error.message);
+    (data || []).forEach(o => {
+      const arr = Array.isArray(o.trade_in_details) ? o.trade_in_details : [];
+      arr.forEach(t => {
+        if (!t) return;
+        // type 落库是英文 'recycle' / 'exchange'（见订单表单/详情页），
+        // 老单没有 type 时按回收算，和订单详情「旧料明细」的判定一致。
+        if (t.type === 'exchange' || t.type === '换货') return;
+        const k = _normalizePurity(t.purity);
+        if (!k) return;
+        const rec = orderMap[k] || (orderMap[k] = { weight: 0, amount: 0, cnt: 0 });
+        rec.weight += Number(t.weight) || 0;
+        rec.amount += Number(t.amount) || 0;
+        rec.cnt += 1;
+      });
+    });
+  } catch (e) {
+    console.warn('[旧料回收] 随单回收统计异常', e && e.message);
+  }
+
+  _recyclePurity = { self: selfMap, order: orderMap };
+  renderRecycleList();      // 列表行要拿到成色标签
+  renderRecycleByPurity();
+}
+
+function renderRecycleByPurity() {
+  const box = document.getElementById('recyclePuritySummary');
+  if (!box) return;
+  const p = _recyclePurity;
+  if (!p) { box.innerHTML = ''; return; }
+
+  const rows = _PURITY_ORDER
+    .map(k => {
+      const a = p.self[k] || { weight: 0, amount: 0, cnt: 0 };
+      const b = p.order[k] || { weight: 0, amount: 0, cnt: 0 };
+      return { k, sw: a.weight, sa: a.amount, ow: b.weight, oa: b.amount, cnt: a.cnt + b.cnt };
+    })
+    .filter(r => r.sw > 0.001 || r.ow > 0.001 || r.cnt > 0);
+
+  if (!rows.length) { box.innerHTML = ''; return; }
+
+  const totW = rows.reduce((s, r) => s + r.sw + r.ow, 0);
+  const totSelfW = rows.reduce((s, r) => s + r.sw, 0);
+  const totOrderW = rows.reduce((s, r) => s + r.ow, 0);
+  const totA = rows.reduce((s, r) => s + r.sa + r.oa, 0);
+
+  const th = t => `<th style="text-align:center;padding:8px 10px;font-size:12px;color:var(--text-7);background:var(--bg);white-space:nowrap;">${t}</th>`;
+  const td = (v, extra = '') => `<td style="text-align:center;padding:8px 10px;font-size:12px;${extra}">${v}</td>`;
+  const pct = w => totW > 0 ? (w / totW * 100).toFixed(1) + '%' : '0%';
+
+  box.innerHTML = `
+    <div style="font-size:12px;color:var(--text-6);margin:0 0 6px 2px;">
+      🧩 按成色汇总（当前筛选范围：独立回收 ${totSelfW.toFixed(2)} g / 随单回收 ${totOrderW.toFixed(2)} g）
+      <span style="color:var(--text-5);">· 点成色行只显示含该成色的回收单</span>
+      ${_rcPurityFilter ? `<button class="link-btn blue" style="margin-left:6px;font-size:11px;" onclick="clearRecyclePurityFilter()">✕ 清除「${esc(_rcPurityFilter)}」筛选</button>` : ''}
+    </div>
+    <div style="overflow-x:auto;background:var(--bg-card);border-radius:8px;box-shadow:var(--shadow-sm);">
+      <table style="width:100%;border-collapse:collapse;">
+        <thead><tr>
+          ${th('成色')}${th('独立回收')}${th('随单回收')}${th('合计克重')}${th('克重占比')}${th('回收金额')}${th('明细条数')}
+        </tr></thead>
+        <tbody>
+          ${rows.map(r => {
+            const color = _PURITY_COLOR[r.k] || '#6b7280';
+            const total = r.sw + r.ow;
+            const on = _rcPurityFilter === r.k;
+            return `<tr onclick="filterRecycleByPurity('${r.k}')" title="只显示含 ${r.k} 的独立回收单"
+              style="cursor:pointer;${on ? 'background:' + color + '14;box-shadow:inset 3px 0 0 ' + color + ';' : ''}">
+              ${td(`<span style="display:inline-block;padding:2px 8px;border-radius:10px;font-weight:700;color:${color};background:${color}1a;">${esc(r.k)}</span>${on ? ' <span style="font-size:10px;color:' + color + ';">✓筛选</span>' : ''}`, '')}
+              ${td(r.sw > 0 ? r.sw.toFixed(2) + ' g' : '-', 'color:var(--text-6);')}
+              ${td(r.ow > 0 ? r.ow.toFixed(2) + ' g' : '-', 'color:var(--text-6);')}
+              ${td(total.toFixed(2) + ' g', `font-weight:700;color:${color};`)}
+              ${td(pct(total), 'color:var(--text-7);')}
+              ${td('¥' + fmt(r.sa + r.oa), 'font-weight:600;color:var(--danger);')}
+              ${td(r.cnt + ' 条', 'color:var(--text-6);')}
+            </tr>`;
+          }).join('')}
+        </tbody>
+        <tfoot><tr style="background:var(--bg);">
+          ${td('合计', 'font-weight:700;')}
+          ${td(totSelfW.toFixed(2) + ' g', 'font-weight:700;')}
+          ${td(totOrderW.toFixed(2) + ' g', 'font-weight:700;')}
+          ${td(totW.toFixed(2) + ' g', 'font-weight:800;color:#b45309;')}
+          ${td('100%', 'font-weight:700;')}
+          ${td('¥' + fmt(totA), 'font-weight:700;color:var(--danger);')}
+          ${td(rows.reduce((s, r) => s + r.cnt, 0) + ' 条', 'font-weight:700;')}
+        </tr></tfoot>
+      </table>
+    </div>
+    <div style="font-size:11px;color:var(--text-5);margin:6px 0 0 2px;line-height:1.6;">
+      独立回收＝「新建回收单」里录的旧料；随单回收＝订单里以旧换新时选「回收」的那部分（换货不算），最多取最近 1000 张已完成单。抹零/进位是 0 克凑整行，不计入成色。
+    </div>`;
+}
+
+/**
+ * 列表下方「按顾问汇总」小计：只统计当前列表里已经筛出来的那些单，
+ * 所以和上方统计卡、左上角筛选条永远同一批数据，不会出现"列表是一个月、小计是全店"。
+ */
+function renderRecycleByStaff() {
+  const box = document.getElementById('recycleStaffSummary');
+  if (!box) return;
+  const g = {};
+  // 跟着成色筛选走：筛了成色就只算筛出来的单，否则算全部（和列表计数同一口径）
+  const src = _rcPurityFilter
+    ? (_recycleRows || []).filter(r => ((_rcPurityByRecycle[r.id] || {})[_rcPurityFilter] || 0) > 0)
+    : (_recycleRows || []);
+  src.forEach(r => {
+    const k = String(r.staff_user_id || '');
+    if (!k) return;
+    const o = g[k] || (g[k] = { cnt: 0, weight: 0, amount: 0, comm: 0 });
+    o.cnt += 1;
+    o.weight += Number(r.total_weight) || 0;
+    o.amount += Number(r.total_amount) || 0;
+    o.comm += Number(r.commission_amount) || 0;
+  });
+  const keys = Object.keys(g);
+  if (keys.length <= 1) { box.innerHTML = ''; return; }   // 只有一个人时，统计卡已经说清楚了
+
+  keys.sort((a, b) => g[b].comm - g[a].comm || g[b].amount - g[a].amount);
+  const tot = { cnt: 0, weight: 0, amount: 0, comm: 0 };
+  keys.forEach(k => { tot.cnt += g[k].cnt; tot.weight += g[k].weight; tot.amount += g[k].amount; tot.comm += g[k].comm; });
+
+  const th = t => `<th style="text-align:center;padding:8px 12px;font-size:12px;color:var(--text-7);background:var(--bg);">${t}</th>`;
+  const td = (v, extra = '') => `<td style="text-align:center;padding:8px 12px;font-size:12px;${extra}">${v}</td>`;
+
+  box.innerHTML = `
+    <div style="font-size:12px;color:var(--text-6);margin:0 0 6px 2px;">📊 按顾问汇总（${_rcPurityFilter ? '成色 ' + esc(_rcPurityFilter) + ' · ' + src.length + ' 条' : '当前筛选结果'}）</div>
+    <div style="overflow-x:auto;background:var(--bg-card);border-radius:8px;box-shadow:var(--shadow-sm);">
+      <table style="width:100%;border-collapse:collapse;">
+        <thead><tr>${th('顾问')}${th('笔数')}${th('克重')}${th('回收金额')}${th('回收提成')}</tr></thead>
+        <tbody>
+          ${keys.map(k => `<tr>
+            ${td(esc(_rcStaffName(k) || '未分配'), 'font-weight:600;')}
+            ${td(g[k].cnt + ' 笔')}
+            ${td(g[k].weight.toFixed(2) + ' g', 'color:#b45309;font-weight:600;')}
+            ${td('¥' + fmt(g[k].amount), 'color:var(--danger);font-weight:600;')}
+            ${td('¥' + fmt(g[k].comm), 'color:var(--success);font-weight:600;')}
+          </tr>`).join('')}
+        </tbody>
+        <tfoot><tr style="background:var(--bg);">
+          ${td('合计', 'font-weight:700;')}
+          ${td(tot.cnt + ' 笔', 'font-weight:700;')}
+          ${td(tot.weight.toFixed(2) + ' g', 'font-weight:700;')}
+          ${td('¥' + fmt(tot.amount), 'font-weight:700;')}
+          ${td('¥' + fmt(tot.comm), 'font-weight:700;color:var(--success);')}
+        </tr></tfoot>
+      </table>
+    </div>`;
+}
+
+/**
+ * 从别处（BI 提成报表的「回收明细下钻」）跳过来定位某张回收单。
+ * 做法：把日期筛选压到这一单当天 + 清掉顾问/关键词（免得自己被筛掉），
+ * 切到旧料回收页，等行渲染出来后高亮 + 滚到屏幕中间。
+ */
+window.gotoRecycleOrder = async function (id, date) {
+  if (!id) return;
+  if (typeof closeModal === 'function') closeModal();
+
+  const staffEl = document.getElementById('recycleStaff');
+  const kwEl    = document.getElementById('recycleSearch');
+  const fromEl  = document.getElementById('recycleFrom');
+  const toEl    = document.getElementById('recycleTo');
+  if (staffEl) staffEl.value = '';
+  if (kwEl)    kwEl.value = '';
+  if (fromEl)  fromEl.value = date || '';
+  if (toEl)    toEl.value = date || '';
+
+  if (typeof switchPage === 'function') switchPage('recycle');   // 内部会触发一次 loadRecycleOrders
+
+  let tr = null;
+  for (let i = 0; i < 25 && !tr; i++) {
+    await new Promise(r => setTimeout(r, 120));
+    tr = document.querySelector('#recycleTbody tr[data-rid="' + id + '"]');
+  }
+  if (!tr) {                       // 没等到（比如列表还在跑）就再拉一次
+    await loadRecycleOrders();
+    tr = document.querySelector('#recycleTbody tr[data-rid="' + id + '"]');
+  }
+  if (!tr) {
+    if (typeof toast === 'function') toast('列表里没找到这张回收单，可能已被删除', 'warning');
+    return;
+  }
+  tr.scrollIntoView({ block: 'center', behavior: 'smooth' });
+  tr.style.background = '#fff7cc';
+  tr.style.boxShadow = 'inset 3px 0 0 #f59e0b';
+  setTimeout(() => { tr.style.background = ''; tr.style.boxShadow = ''; }, 2600);
+};
 
 /* ================== 合计（合并订单里的回收料） ================== */
 async function loadRecycleStat(from, to) {
   const grid = document.getElementById('recycleStatGrid');
   if (!grid) return;
+  const staffFilter = _rcStaffFilter();
 
   // 每页都重新构造 query：不要依赖 builder 复用，翻页时才不会带上上一页的 range
   const buildStatQ = () => {
@@ -130,6 +476,7 @@ async function loadRecycleStat(from, to) {
     if (from) q = q.gte('biz_date', from);
     if (to) q = q.lte('biz_date', to);
     if (isSales()) q = q.eq('staff_user_id', me.id);
+    else if (staffFilter) q = q.eq('staff_user_id', staffFilter);
     // 必须带稳定排序，否则 offset 翻页会重复或漏行
     return q.order('source_type', { ascending: true }).order('source_id', { ascending: true });
   };
@@ -167,7 +514,7 @@ async function loadRecycleStat(from, to) {
   grid.innerHTML =
     card('旧料回收总克重', wAll.toFixed(2) + ' g', `独立回收 ${wSelf.toFixed(2)} g / 随单回收 ${wOrder.toFixed(2)} g`, '#b45309') +
     card('回收总金额', '¥' + fmt(aAll), `独立 ¥${fmt(aSelf)} / 随单 ¥${fmt(aOrder)}`, '#d93025') +
-    card('回收提成', '¥' + fmt(cAll), '按克计提，仅独立回收单', '#1e8e3e') +
+    card('回收提成', '¥' + fmt(cAll), '仅独立回收单，与 BI 提成报表「回收提成」同源', '#1e8e3e') +
     card('回收单笔数', _recycleRows.length + ' 笔', '当前筛选范围内', '#1a73e8');
 }
 
@@ -299,7 +646,7 @@ window.calcRecycleTotal = function () {
 
 /**
  * 整单凑整的限度：和行内一样，超过 TI_ADJUST_MAX 就提醒并清空，不让记。
- * 行内那一侧的同类检查在 app-order.js 的 commitTradeInAmount 里。
+ * 行内那一侧的同类检查在 app-order-detail.js 的 commitTradeInAmount 里。
  */
 window.checkRcAdjust = function () {
   const el = document.getElementById('rcRoundOffInput');

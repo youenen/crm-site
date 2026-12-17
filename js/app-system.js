@@ -1093,10 +1093,13 @@ function _downloadCSV(lines, filename){
   document.body.appendChild(a); a.click(); a.remove(); URL.revokeObjectURL(url);
 }
 // 分页拉全表（PostgREST 默认单次 1000 条上限，必须自己翻页）
-async function _fetchAllPages(table, cols, cap){
+// filter 可选：给查询追加 where 条件，例如 q => q.eq('status', '待完成')
+async function _fetchAllPages(table, cols, cap, filter){
   const out = []; const size = 1000; const max = cap || 30000;
   for (let p = 0; p * size < max; p++){
-    const { data, error } = await db.from(table).select(cols).order('id', { ascending: true }).range(p * size, p * size + size - 1);
+    let q = db.from(table).select(cols);
+    if (filter) q = filter(q);
+    const { data, error } = await q.order('id', { ascending: true }).range(p * size, p * size + size - 1);
     if (error) throw error;
     const rows = data || []; out.push(...rows);
     if (rows.length < size) break;
@@ -1114,15 +1117,26 @@ async function exportCustOrdersCSV(){
       _fetchAllPages('orders', '*')
     ]);
     const day = todayLocal();
+    if (!_staffRows || !_staffRows.length) await loadStaffCache();
+    const staffNameMap = new Map((_staffRows || []).map(s => [String(s[S.sUserId]), s[S.sName] || '']));
 
-    const custCols = ['id','name','phone','lifecycle','rfm','owner_id','source','birthday','last_visit','created_at','total_spend','current_points','order_count','is_deleted'];
+    const custCols = ['id','name','phone','lifecycle','rfm','owner_id','owner_name','source','birthday','last_visit','created_at','total_spend','current_points','order_count','is_deleted'];
     const cLines = [custCols.join(',')];
-    custs.forEach(r => cLines.push(custCols.map(c => _csvCell(r[c])).join(',')));
+    custs.forEach(r => {
+      r.owner_name = staffNameMap.get(String(r.owner_id)) || '';
+      cLines.push(custCols.map(c => _csvCell(r[c])).join(','));
+    });
     _downloadCSV(cLines, `客户导出_${day}_${custs.length}条.csv`);
 
-    const orderCols = ['id','order_no','status','total_amount','customer_id','customer_name','created_at','created_by','sales_id','updated_at','is_special_audit'];
+    // orders 表实际存的是 customer_id / staff_user_id，没有 customer_name、sales_id、created_by
+    const orderCols = ['id','order_no','status','order_date','total_amount','customer_id','customer_name','staff_user_id','staff_name','created_at','is_special_audit'];
+    const custNameMap = new Map(custs.map(c => [String(c.id), c.name || '']));
     const oLines = [orderCols.join(',')];
-    orders.forEach(r => oLines.push(orderCols.map(c => _csvCell(r[c])).join(',')));
+    orders.forEach(r => {
+      r.customer_name = custNameMap.get(String(r.customer_id)) || '';
+      r.staff_name = staffNameMap.get(String(r.staff_user_id)) || '';
+      oLines.push(orderCols.map(c => _csvCell(r[c])).join(','));
+    });
     _downloadCSV(oLines, `订单导出_${day}_${orders.length}条.csv`);
 
     toast(`✅ 已导出客户 ${custs.length} 条、订单 ${orders.length} 条`, 'success');
@@ -1141,7 +1155,15 @@ async function openDataCheckup(){
       db.from('customers').select('id', { count: 'exact', head: true }).eq('is_deleted', false),
       db.from('orders').select('id', { count: 'exact', head: true })
     ]);
-    const custs = await _fetchAllPages('customers', 'id, name, phone, owner_id, birthday, is_deleted');
+    // head count 偶尔拿不到数（PostgREST 不回 Content-Range 或请求被拦），
+    // 原来会直接显示成「—」，看着像订单库是空的。这里兜底数一次 id 行数（订单量小，代价极低）。
+    let orderTotal = (orderHead && orderHead.count != null) ? orderHead.count : null;
+    if (orderTotal == null) {
+      console.warn('订单总数 head count 未取到', orderHead && orderHead.error && orderHead.error.message);
+      const idRes = await db.from('orders').select('id').limit(5000);
+      if (!idRes.error && Array.isArray(idRes.data)) orderTotal = idRes.data.length;
+    }
+    const custs = await _fetchAllPages('customers', 'id, name, phone, owner_id, birthday, is_deleted, total_spend, order_count');
     const live = custs.filter(c => c.is_deleted !== true);
 
     // ① 重复手机号
@@ -1156,9 +1178,10 @@ async function openDataCheckup(){
     const fakeBirth = live.filter(c => (c.birthday || '').slice(0, 10) === '1900-01-01');
 
     // ④ 重复待办（同客户 + 同任务名，多条待完成）
-    const { data: sops } = await db.from('sop_tasks').select('id, customer_id, task_name, task_date, status').eq('status', '待完成').limit(3000);
+    // 用分页拉取：.limit() 会被 PostgREST 的 1000 行上限截断，任务多时会漏扫
+    const sops = await _fetchAllPages('sop_tasks', 'id, customer_id, task_name, task_date, status', 20000, q => q.eq('status', '待完成'));
     const sopMap = {};
-    (sops || []).forEach(t => { const k = t.customer_id + '|' + t.task_name; (sopMap[k] = sopMap[k] || []).push(t); });
+    sops.forEach(t => { const k = t.customer_id + '|' + t.task_name; (sopMap[k] = sopMap[k] || []).push(t); });
     const dupSopGroups = Object.values(sopMap).filter(g => g.length > 1);
     const dupSopExtraIds = [];
     dupSopGroups.forEach(g => {
@@ -1167,14 +1190,47 @@ async function openDataCheckup(){
     });
 
     // ⑤ 已完成订单缺提成明细
-    const { data: doneOrders } = await db.from('orders').select('id').eq('status', 'completed').limit(5000);
-    const { data: ciRows } = await db.from('commission_items').select('order_id').limit(10000);
-    const ciSet = new Set((ciRows || []).map(r => String(r.order_id)));
-    const missComm = (doneOrders || []).filter(o => !ciSet.has(String(o.id)));
+    // 订单状态全库统一为中文「已完成」（不是英文 completed，写错会导致这条检查恒为 0）
+    const doneOrders = await _fetchAllPages('orders', 'id', 20000, q => q.eq('status', '已完成'));
+    const doneIds = doneOrders.map(o => o.id).filter(v => v != null);
+    const ciSet = new Set();
+    let ciReadError = '';
+    for (let i = 0; i < doneIds.length; i += 100) {
+      const { data: ciRows, error: ciErr } = await db.from('commission_items').select('order_id').in('order_id', doneIds.slice(i, i + 100));
+      if (ciErr && !ciReadError) ciReadError = ciErr.message;
+      (ciRows || []).forEach(r => { if (r.order_id != null) ciSet.add(String(r.order_id)); });
+    }
+    const missComm = doneOrders.filter(o => !ciSet.has(String(o.id)));
+    // 「一单都读不到」几乎必然是 RLS 挡了 SELECT（不是真的缺）：
+    // 空表和有权限但没数据在前端看起来一样，所以只在 100% 缺失时提示去查权限，避免每次都误报。
+    const ciAllMissing = doneOrders.length > 0 && missComm.length === doneOrders.length && !ciReadError;
 
-    // ⑥ 30 天前已处理告警
+    // ⑥ 30 天前已处理告警（用处理时间 handled_at，避免把刚处理完的旧告警删掉）
     const cutoff = new Date(Date.now() - 30 * 86400000).toISOString();
-    const { data: oldWarns } = await db.from('sop_warnings').select('id').eq('status', '已处理').lt('created_at', cutoff).limit(2000);
+    const { data: oldWarns } = await db.from('sop_warnings').select('id, handled_at').eq('status', '已处理').lt('handled_at', cutoff).limit(2000);
+
+    // ⑦⑧ 客户累计消费 / 成交次数 与订单表对账
+    // 口径必须和订单页一致：status='已完成' 且 is_deleted=false（待审核、已驳回都不算业绩）。
+    // 这两项一旦对不上，说明触发器漏跑了——BI 的客单价、复购、BCG 全都会跟着错。
+    let spendMismatch = [], countMismatch = [], reconcileErr = '';
+    try {
+      const okOrders = await _fetchAllPages('orders', 'customer_id, total_amount', 20000,
+        q => q.eq('status', '已完成').eq('is_deleted', false));
+      const agg = new Map();
+      okOrders.forEach(o => {
+        if (o.customer_id == null) return;
+        const k = String(o.customer_id);
+        const a = agg.get(k) || { sum: 0, n: 0 };
+        a.sum += Number(o.total_amount) || 0; a.n++;
+        agg.set(k, a);
+      });
+      live.forEach(c => {
+        const a = agg.get(String(c.id)) || { sum: 0, n: 0 };
+        const nowSum = Number(c.total_spend) || 0, nowCnt = Number(c.order_count) || 0;
+        if (Math.abs(nowSum - a.sum) > 0.009) spendMismatch.push({ name: c.name, now: nowSum, should: a.sum });
+        if (nowCnt !== a.n) countMismatch.push({ name: c.name, now: nowCnt, should: a.n });
+      });
+    } catch (e) { reconcileErr = e.message || String(e); console.warn('客户消费对账失败', reconcileErr); }
 
     _checkupState = { dupSopExtraIds, oldWarnIds: (oldWarns || []).map(w => w.id), dupPhones };
 
@@ -1188,13 +1244,22 @@ async function openDataCheckup(){
     box.innerHTML = `
       <div style="font-size:12px;color:var(--text-5);margin-bottom:10px;">体检时间：${new Date().toLocaleString('zh-CN')}</div>
       ${row('客户总数（未删除）', custHead.count || live.length, '—', '')}
-      ${row('订单总数', orderHead.count || 0, '—', '')}
+      ${row('订单总数', orderTotal == null ? 0 : orderTotal, '⚠️ 未取到', orderTotal == null ? '读取订单总数失败，看控制台警告' : '')}
       ${row('① 重复手机号', dupPhones.length, '✅ 正常', dupPhones.length ? dupPhones.slice(0, 3).map(g => `${esc(g[0].name || '')} ${esc(g[0].phone)}×${g.length}`).join('；') : '')}
       ${row('② 无归属客户', noOwner.length, '✅ 正常', noOwner.length ? '未分配归属顾问，BI 会算作待开发' : '')}
       ${row('③ 生日占位（1900-01-01）', fakeBirth.length, '✅ 正常', fakeBirth.length ? '导入遗留占位，可让店长按需清空' : '')}
       ${row('④ 重复待办（同客户同任务多条）', dupSopGroups.length, '✅ 正常', dupSopGroups.length ? `多出 ${dupSopExtraIds.length} 条可收起` : '')}
-      ${row('⑤ 已完成单缺提成明细', missComm.length, '✅ 正常', missComm.length ? '触发器可能没跑到，建议单独核对' : '')}
+      ${row('⑤ 已完成单缺提成明细', ciAllMissing ? 0 : missComm.length, ciReadError ? '⚠️ 读取失败' : '✅ 正常',
+        ciReadError ? ('读 commission_items 报错：' + esc(ciReadError))
+          : (ciAllMissing
+              ? `${doneOrders.length} 单全部读不到明细 —— 基本可判定为当前账号没有 commission_items 的读取权限（RLS），不是在缺。执行 db\\fix_commission_items_read_20261215.sql 后复检`
+              : (missComm.length ? `缺 ${missComm.length} 单，建议单独核对触发器` : '')))}
       ${row('⑥ 30 天前已处理告警', (oldWarns || []).length, '✅ 正常', (oldWarns || []).length ? '可安全清理' : '')}
+      ${row('⑦ 累计消费与订单对不上', spendMismatch.length, reconcileErr ? '⚠️ 未完成' : '✅ 正常',
+        reconcileErr ? ('对账查询失败：' + esc(reconcileErr))
+          : (spendMismatch.length ? spendMismatch.slice(0, 3).map(c => `${esc(c.name || '')} 表内¥${fmt(c.now)} / 订单¥${fmt(c.should)}`).join('；') + `<div style="margin-top:4px;">可执行 <b>db\\recalc_customer_stats_20261215.sql</b> 一键重算</div>` : ''))}
+      ${row('⑧ 成交次数与订单对不上', countMismatch.length, reconcileErr ? '⚠️ 未完成' : '✅ 正常',
+        reconcileErr ? '' : (countMismatch.length ? countMismatch.slice(0, 3).map(c => `${esc(c.name || '')} 表内${c.now}次 / 订单${c.should}次`).join('；') : ''))}
       ${usable ? `
       <div style="margin-top:14px;padding:12px;border:1px dashed var(--brand);border-radius:10px;background:var(--brand-bg);">
         <div style="font-weight:600;font-size:13px;color:var(--brand);margin-bottom:8px;">🧹 可勾选清理</div>

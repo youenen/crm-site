@@ -38,18 +38,24 @@ WITH me AS (
            WHERE r.user_id = auth.uid()
              AND r.role = '销售顾问'
              AND COALESCE(r.is_active, true) = true
-         ) AS is_sales
+         ) AS is_sales,
+         -- 只有店长/超管/财务能看全店；没有 staff_roles 记录的登录用户一律看不到数据
+         EXISTS (
+           SELECT 1 FROM public.staff_roles r
+           WHERE r.user_id = auth.uid()
+             AND r.role IN ('超级管理员', '店长', '财务')
+             AND COALESCE(r.is_active, true) = true
+         ) AS is_privileged
 ),
 base AS (
   SELECT c.id, c.name, c.rfm, c.lifecycle, c.source, c.order_count,
          c.total_spend, c.last_visit, c.last_visit_staff_id,
-         c.referrer_customer_id
+         c.referrer_customer_id, c.owner_id
   FROM public.customers c, me
   WHERE c.is_deleted = false
     AND (
       (me.is_sales AND c.owner_id = me.uid)
-      OR (NOT me.is_sales AND p_staff IS NOT NULL AND c.owner_id = p_staff)
-      OR (NOT me.is_sales AND p_staff IS NULL)
+      OR (NOT me.is_sales AND me.is_privileged AND (p_staff IS NULL OR c.owner_id = p_staff))
     )
 ),
 lo AS (
@@ -96,6 +102,8 @@ SELECT jsonb_build_object(
   -- name / total_spend：BCG 客户价值四象限（散点图）画点用，缺了它图会是空的
   'nm',      COALESCE((SELECT jsonb_agg(COALESCE(name, '') ORDER BY id) FROM v), '[]'::jsonb),
   'ts',      COALESCE((SELECT jsonb_agg(COALESCE(total_spend, 0) ORDER BY id) FROM v), '[]'::jsonb),
+  -- owner：顾问对比图点击下钻需要按归属过滤，缺了它点柱子会查出 0 人
+  'ow',      COALESCE((SELECT jsonb_agg(COALESCE(owner_id::text, '') ORDER BY id) FROM v), '[]'::jsonb),
   'rfm',     COALESCE((SELECT jsonb_agg(COALESCE(rfm, '')       ORDER BY id) FROM v), '[]'::jsonb),
   'lc',      COALESCE((SELECT jsonb_agg(COALESCE(lifecycle, '') ORDER BY id) FROM v), '[]'::jsonb),
   'src',     COALESCE((SELECT jsonb_agg(COALESCE(source, '')    ORDER BY id) FROM v), '[]'::jsonb),
@@ -114,7 +122,13 @@ GRANT EXECUTE ON FUNCTION public.bi_customer_facts(uuid, int, int, int) TO authe
 
 
 -- ---------------------------------------------------------------------
---  验证：跑完可用下面语句自检（返回 jsonb，字段齐全即成功）
+--  验证
+--  注意：Supabase SQL Editor 里没有登录态，auth.uid() 为 NULL，
+--        权限收紧后直接调用会返回 0 个客户，这是正常的，不代表函数坏了。
+--  模拟一个超管登录态后调用（两条语句放在同一次 Run 里执行）：
+--   select set_config('request.jwt.claims',
+--     json_build_object('sub', (select user_id::text from public.staff_roles where role='超级管理员' and user_id is not null limit 1),
+--                       'role','authenticated')::text, false);
+--   SELECT public.bi_customer_facts(NULL, 90, 180, 365);
 -- ---------------------------------------------------------------------
--- SELECT public.bi_customer_facts(NULL, 90, 180, 365);
 -- SELECT count(*) FROM public.customers WHERE is_deleted = false;

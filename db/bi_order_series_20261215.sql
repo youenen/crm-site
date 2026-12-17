@@ -34,7 +34,14 @@ WITH me AS (
            WHERE r.user_id = auth.uid()
              AND r.role = '销售顾问'
              AND COALESCE(r.is_active, true) = true
-         ) AS is_sales
+         ) AS is_sales,
+         -- 只有店长/超管/财务能看全店；没有 staff_roles 记录的登录用户一律看不到数据
+         EXISTS (
+           SELECT 1 FROM public.staff_roles r
+           WHERE r.user_id = auth.uid()
+             AND r.role IN ('超级管理员', '店长', '财务')
+             AND COALESCE(r.is_active, true) = true
+         ) AS is_privileged
 ),
 v AS (
   SELECT (COALESCE(o.order_date, o.created_at) AT TIME ZONE 'Asia/Shanghai')::date AS d,
@@ -45,8 +52,7 @@ v AS (
     AND (COALESCE(o.order_date, o.created_at) AT TIME ZONE 'Asia/Shanghai')::date BETWEEN p_from AND p_to
     AND (
       (me.is_sales AND o.staff_user_id = me.uid)
-      OR (NOT me.is_sales AND p_staff IS NOT NULL AND o.staff_user_id = p_staff)
-      OR (NOT me.is_sales AND p_staff IS NULL)
+      OR (NOT me.is_sales AND me.is_privileged AND (p_staff IS NULL OR o.staff_user_id = p_staff))
     )
 ),
 g AS (
@@ -66,10 +72,28 @@ GRANT EXECUTE ON FUNCTION public.bi_order_daily(date, date, uuid) TO authenticat
 
 
 -- ---------------------------------------------------------------------
---  自检：近 12 个月的按天汇总（只返回有成交的日期）
+--  自检
+--  注意：Supabase SQL Editor 里没有登录态，auth.uid() 为 NULL，
+--        权限收紧后直接调用会返回 {"d":[],"s":[],"c":[]}，这是正常的，不代表函数坏了。
+--  验证方式一：模拟一个超管登录态后调用（两条语句放在同一次 Run 里执行）
 -- ---------------------------------------------------------------------
+-- select set_config('request.jwt.claims',
+--   json_build_object('sub', (select user_id::text from public.staff_roles where role='超级管理员' and user_id is not null limit 1),
+--                     'role','authenticated')::text, false);
 -- SELECT public.bi_order_daily(
 --          (date_trunc('month', now() - interval '11 months'))::date,
 --          now()::date,
 --          NULL
 --        );
+--
+-- ---------------------------------------------------------------------
+--  验证方式二：不经过函数，直接查底表看该区间到底有没有数据
+-- ---------------------------------------------------------------------
+-- SELECT (coalesce(order_date, created_at) at time zone 'Asia/Shanghai')::date AS d,
+--        sum(coalesce(total_amount, 0)) AS s, count(*) AS c
+-- FROM public.orders
+-- WHERE is_deleted = false
+--   AND coalesce(status, '') NOT IN ('待处理','待审核','pending','pending_review','已取消','cancelled')
+--   AND (coalesce(order_date, created_at) at time zone 'Asia/Shanghai')::date
+--       BETWEEN (date_trunc('month', now() - interval '11 months'))::date AND now()::date
+-- GROUP BY 1 ORDER BY 1;

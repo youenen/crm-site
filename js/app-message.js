@@ -118,11 +118,15 @@ function hideBacklogPanel(){ const p = document.getElementById('backlogPanel'); 
 async function startNotifyEngine(){
   if(_notifyTimer) clearInterval(_notifyTimer);
   await scanDueNotifications(true);
-  _notifyTimer = setInterval(() => { if(me && _appBooted) scanDueNotifications(false); }, 60000);
+  _notifyTimer = setInterval(() => {
+    if(me && _appBooted) scanDueNotifications(false);
+    if(isMsgOpen()) loadMessages(); // 面板开着时顺带刷新列表与未读角标
+  }, 60000);
   try{
     if(_notifyChannel) _notifyChannel.unsubscribe();
     _notifyChannel = db.channel('crm-notify-channel')
-      .on('postgres_changes', { event:'INSERT', schema:'public', table:'messages' }, () => scanDueNotifications(false))
+      .on('postgres_changes', { event:'INSERT', schema:'public', table:'messages' }, () => { scanDueNotifications(false); if(isMsgOpen()) loadMessages(); })
+
       .on('postgres_changes', { event:'INSERT', schema:'public', table:'reminders' }, () => scanDueNotifications(false))
       .on('postgres_changes', { event:'INSERT', schema:'public', table:'sop_tasks' }, () => scanDueNotifications(false))
       .subscribe();
@@ -150,6 +154,8 @@ async function loadMessages(){
   const unread = rows.filter(m => !m.is_read).length;
   if(badge){ badge.textContent = unread; badge.style.display = unread ? 'flex' : 'none'; }
   if(unreadPill){ unreadPill.textContent = unread; unreadPill.classList.toggle('empty', unread === 0); }
+  const hint = document.getElementById('msgRefreshHint');
+  if(hint){ const n = new Date(); hint.textContent = `最近更新 ${pad2(n.getHours())}:${pad2(n.getMinutes())}:${pad2(n.getSeconds())}`; }
   if(!rows.length){ list.innerHTML = '<div class="msg-empty">暂无消息</div>'; return; }
   list.innerHTML = rows.map((m,i) => {
     const t = fmtMsgTime(m.created_at);
@@ -158,14 +164,52 @@ async function loadMessages(){
       <div class="msg-dot"></div>
       <div class="msg-body" onclick="markOneMessageRead(${m.id})">
         <div class="msg-top"><span class="msg-no">#${i+1}</span><span class="msg-from">${esc(m.from_name||'系统')}</span></div>
-        <div class="msg-content">${esc(m.content)}</div>
+        <div class="msg-content">${linkifyMsgContent(m.content)}</div>
         <div class="msg-time"><span class="msg-relative">${t.rel}</span><span>${t.abs}</span></div>
       </div>
       <button class="msg-del" title="删除本条" onclick="event.stopPropagation();deleteOneMessage(${m.id})">🗑</button>
     </div>`;
   }).join('');
 }
-function toggleMsg(){ const d = document.getElementById('msgDropdown'); d.style.display = d.style.display === 'block' ? 'none' : 'block'; }
+function isMsgOpen(){ const d = document.getElementById('msgDropdown'); return !!(d && d.style.display === 'block'); }
+function toggleMsg(){
+  const d = document.getElementById('msgDropdown');
+  const willOpen = d.style.display !== 'block';
+  d.style.display = willOpen ? 'block' : 'none';
+  // 每次打开都拉一次最新消息，避免看到的是上次打开时的旧列表
+  if (willOpen) loadMessages();
+}
+/** 手动刷新消息（🔔 面板里的「🔄 刷新」按钮） */
+async function refreshMessages(btn){
+  const el = btn || document.getElementById('msgRefreshBtn');
+  if (el) { el.disabled = true; el.textContent = '刷新中…'; }
+  try { await loadMessages(); toast('消息已刷新', 'success'); }
+  catch (e) { console.warn('刷新消息失败', e); toast('刷新失败，请稍后再试', 'error'); }
+  finally { if (el) { el.disabled = false; el.textContent = '🔄 刷新'; } }
+}
+/**
+ * 消息正文里的手机号做成可点：点了直接跳到客户页按该手机号搜索。
+ * 客户页对「完整手机号」搜索是不过归属过滤的，所以即使客户是别人的，销售也能搜出来走临时接待。
+ */
+function linkifyMsgContent(text){
+  const safe = esc(text || '');
+  return safe.replace(/(^|[^0-9])(1[3-9][0-9]{9})(?![0-9])/g,
+    '$1<a href="javascript:;" style="color:var(--brand);text-decoration:underline;" ' +
+    'onclick="event.stopPropagation();searchCustomerByPhone(\'$2\')">$2</a>');
+}
+function searchCustomerByPhone(phone){
+  const d = document.getElementById('msgDropdown');
+  if (d) d.style.display = 'none';
+  try { if (typeof clearDrillFilter === 'function') clearDrillFilter(); } catch (e) { console.warn('清除下钻筛选失败', e.message); }
+  if (typeof switchPage === 'function') switchPage('customers');
+  const kw = document.getElementById('custSearch');
+  if (kw) {
+    kw.value = phone;
+    const clr = document.getElementById('clearCustSearch');
+    if (clr) clr.style.display = 'inline';
+  }
+  if (typeof loadCustomers === 'function') loadCustomers();
+}
 function closeMsg(e){ if(!e.target.closest('#msgDropdown') && !e.target.closest('#msgToggleBtn')) document.getElementById('msgDropdown').style.display = 'none'; }
 async function markAllRead(){
   if(!me || !me.email) return;

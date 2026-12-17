@@ -86,7 +86,13 @@
 </div>
 </div>
 <div class="msg-dropdown" id="msgDropdown" style="display: none;">
-<div class="msg-header"><span>内部消息 <span id="msgUnreadCount" class="msg-unread-pill empty">0</span></span><span class="msg-actions"><button onclick="markAllRead()">全部已读</button><button onclick="clearMyMessages()" style="color:var(--danger)">清空收件箱</button></span></div>
+<div class="msg-header">
+<div class="msg-head-l">
+<div class="msg-head-title">内部消息<span id="msgUnreadCount" class="msg-unread-pill empty">0</span></div>
+<div class="msg-hint" id="msgRefreshHint">最近更新 --:--:--</div>
+</div>
+<div class="msg-actions"><button id="msgRefreshBtn" onclick="refreshMessages(this)" title="重新拉取最新消息">🔄 刷新</button><button onclick="markAllRead()">全部已读</button><button onclick="clearMyMessages()" style="color:var(--danger)" title="清空收件箱">清空</button></div>
+</div>
 <div class="msg-list" id="msgList"><div class="msg-empty">暂无消息</div></div>
 </div>
 <div class="main-scroll" onclick="closeMsg(event)">
@@ -184,10 +190,23 @@
   <div id="biDevPoolBody" style="overflow-x:auto;"></div>
 </div>
 
+<!-- 团队跟进动态：店长/超管看得到销售今天跟进了谁、都聊了什么 -->
+<div class="chart-panel" id="biTeamFeed" style="margin-bottom:18px;padding:18px 20px;display:none;">
+  <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:8px;margin-bottom:12px;">
+    <div style="font-size:15px;font-weight:600;color:var(--text);">👀 团队跟进动态<span style="font-size:12px;font-weight:400;color:var(--text-5);margin-left:8px;">谁在跟进谁、聊了什么</span></div>
+    <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap;">
+      <select id="tfRange" onchange="loadTeamFollowFeed()" style="padding:6px 10px;border:1px solid var(--line);border-radius:8px;font-size:12px;"><option value="0">今天</option><option value="7" selected>近7天</option><option value="30">近30天</option></select>
+      <select id="tfStaff" onchange="loadTeamFollowFeed()" style="padding:6px 10px;border:1px solid var(--line);border-radius:8px;font-size:12px;max-width:160px;"><option value="">全部顾问</option></select>
+    </div>
+  </div>
+  <div id="tfSummary" style="display:flex;gap:10px;flex-wrap:wrap;margin-bottom:14px;"></div>
+  <div id="tfBody" style="max-height:min(62vh,620px);overflow-y:auto;padding-right:6px;"></div>
+</div>
+
 <!-- 业绩提成报表 -->
 <div class="chart-panel" id="commReportBody" style="margin-bottom:18px;padding:18px 20px;">
   <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:8px;margin-bottom:14px;">
-    <div style="font-size:15px;font-weight:600;color:var(--text);">业绩提成报表</div>
+    <div style="font-size:15px;font-weight:600;color:var(--text);">业绩提成报表<span style="font-size:12px;font-weight:400;color:var(--text-5);margin-left:8px;">含旧料回收提成（独立回收单按克计提）</span></div>
     <div style="display:flex;gap:8px;align-items:center;">
       <select id="commMonthSel" onchange="loadCommissionReport()" style="padding:6px 10px;border:1px solid var(--line);border-radius:8px;font-size:12px;max-width:180px;"></select>
       <button id="exportStaffRankBtn" onclick="exportStaffRank()" style="padding:6px 12px;border:1px solid var(--line);border-radius:8px;background:#fff;font-size:12px;cursor:pointer;">📥 导出业绩排行</button>
@@ -220,6 +239,7 @@
 <select id="custLC" onchange="clearDrillFilter();loadCustomers()"><option value="">全部生命周期</option><option>潜客期</option><option>新客期</option><option>成长期</option><option>成熟期</option><option>衰退期</option><option>流失期</option></select>
 <select id="custRFM" onchange="clearDrillFilter();loadCustomers()"><option value="">全部RFM</option><option value="重要价值客户">重要价值客户</option><option value="重要发展客户">重要发展客户</option><option value="重要保持客户">重要保持客户</option><option value="重要挽留客户">重要挽留客户</option><option value="一般价值客户">一般价值客户</option><option value="一般发展客户">一般发展客户</option><option value="一般保持客户">一般保持客户</option><option value="一般挽留客户">一般挽留客户</option></select>
 <select id="custSource" onchange="clearDrillFilter();loadCustomers()"><option value="">全部渠道</option><option>自然进店</option><option>老带新</option><option>朋友圈/小红书</option><option>商场引流</option><option>未填写</option></select>
+<select id="custStaff" onchange="clearDrillFilter();loadCustomers()" style="display:none;"><option value="">全部顾问（全店）</option></select>
 <button class="btn-search" onclick="clearDrillFilter();loadCustomers()">搜索</button>
 <button class="btn-add" onclick="openAddCustomer()">+ 新增客户</button>
 <button class="btn-secondary" onclick="openSearchCustomerModal('search')">📞 手机号查客户</button>
@@ -250,6 +270,9 @@
       <option value="pending_review">待审核</option>
       <option value="completed">已完成</option>
       <option value="cancelled">已取消</option>
+    </select>
+    <select id="orderStaff" onchange="loadOrdersSoon()" style="display:none;">
+      <option value="">全部顾问（全店）</option>
     </select>
     <div class="search-wrap">
       <input type="text" id="orderSearch" placeholder="搜索订单号 / 客户名 / 手机号..." oninput="debounceSearchOrders()">
@@ -292,6 +315,9 @@
     <div class="search-wrap">
       <input type="text" id="recycleSearch" placeholder="搜索客户名 / 手机号 / 回收单号..." oninput="debounceSearchRecycle()">
     </div>
+    <select id="recycleStaff" onchange="loadRecycleOrders()" style="display:none;padding:8px 10px;border:1px solid var(--line-2);border-radius:6px;font-size:13px;background:var(--white);color:var(--text-2);">
+      <option value="">全部顾问（全店回收）</option>
+    </select>
     <div class="date-range-wrap">
       <input type="date" id="recycleFrom" title="开始日期" onchange="loadRecycleOrders()">
       <span class="date-separator">-</span>
@@ -311,6 +337,7 @@
           <th style="text-align:center;padding:10px 12px;font-size:12px;color:var(--text-7);">回收单号</th>
           <th style="text-align:center;padding:10px 12px;font-size:12px;color:var(--text-7);">客户</th>
           <th style="text-align:center;padding:10px 12px;font-size:12px;color:var(--text-7);">克重</th>
+          <th style="text-align:center;padding:10px 12px;font-size:12px;color:var(--text-7);">成色</th>
           <th style="text-align:center;padding:10px 12px;font-size:12px;color:var(--text-7);">回收金额</th>
           <th style="text-align:center;padding:10px 12px;font-size:12px;color:var(--text-7);">支付方式</th>
           <th style="text-align:center;padding:10px 12px;font-size:12px;color:var(--text-7);">经办人</th>
@@ -322,10 +349,13 @@
       <tbody id="recycleTbody"></tbody>
     </table>
   </div>
+
+  <div id="recyclePuritySummary" style="margin-top:14px;"></div>
+  <div id="recycleStaffSummary" style="margin-top:14px;"></div>
 </div>
 
 <div class="page-content" id="page-scripts">
-<div class="perm-tip" id="scriptPermTip">🔒 销售顾问仅可编辑本人创建且 2 天内的话术；店长可编辑全部话术但不能删除；超管拥有全部权限。</div>
+<div class="perm-tip" id="scriptPermTip">🔒 销售顾问仅可编辑本人创建且 2 天内的话术；店长可编辑全部话术但不能删除。</div>
 <div class="scripts-layout">
 <div class="script-cat-nav" id="scriptCatNav"></div>
 <div class="scripts-main">
@@ -496,11 +526,16 @@
 <script src="js/config.js"></script>
 <script src="js/app-core.js"></script>
 <script src="js/app-shared.js"></script>
-<script src="js/app-order.js"></script>
+<script src="js/app-order-list.js"></script>
+<script src="js/app-order-form.js"></script>
+<script src="js/app-order-detail.js"></script>
+<script src="js/app-order-ai.js"></script>
+<script src="js/app-script.js"></script>
+<script src="js/app-calendar.js"></script>
 <script src="js/app-recycle.js"></script>
-<script src="js/app-ui.js"></script>
 <script src="js/app-customer.js"></script>
 <script src="js/app-bi.js"></script>
+<script src="js/app-bi-reports.js"></script>
 <script src="js/app-aftersales.js"></script>
 <script src="js/app-system.js"></script>
 <script src="js/app-message.js"></script>
