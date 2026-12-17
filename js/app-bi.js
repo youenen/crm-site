@@ -361,13 +361,6 @@ function mountPaged(key, host, cards, step) {
   renderPagedNext(key);
 }
 
-function _isTouchLayout() {
-  try {
-    return (window.matchMedia && window.matchMedia('(max-width: 768px)').matches)
-      || ('ontouchstart' in window && window.innerWidth <= 1024);
-  } catch (e) { return false; }
-}
-
 /** 解绑自动加载监听（重渲染、换容器时必须先解，否则多个监听叠加会一次跳好几批） */
 function _unbindPagedAuto(key) {
   const st = _pagedState[key];
@@ -375,38 +368,6 @@ function _unbindPagedAuto(key) {
   if (st.obs) { st.obs.disconnect(); st.obs = null; }
   if (st.onScroll) { try { st.scroller.removeEventListener('scroll', st.onScroll); } catch (e) { /* 容器已销毁 */ } st.onScroll = null; }
   if (st.onScrollWin) { window.removeEventListener('scroll', st.onScrollWin); st.onScrollWin = null; }
-}
-
-/**
- * 手机端自动加载：距「查看更多」按钮 240px 时追加下一批。
- * 用滚动距离判断而不是 IntersectionObserver —— 列表在 .main-scroll 内部滚动，
- * 观察器的 rootMargin 会被这层容器的裁剪吃掉，实际要等按钮露头才触发。
- */
-function _bindPagedAuto(key) {
-  const st = _pagedState[key];
-  if (!st || !_isTouchLayout()) return;
-  if (st.onScroll || st.onScrollWin) return;            // 已绑过，不重复绑
-  const scroller = st.host.closest('.main-scroll');
-  const handler = () => {
-    if (st.autoHold) { st.autoHold = false; return; }    // 刚「收起」的第一次滚动只解锁，不加载
-    if (st.firing) return;
-    if (!st.cards || st.shown >= st.cards.length) return;
-    const btn = st.host.querySelector('.paged-more [data-act="more"]');
-    if (!btn) return;
-    const viewBottom = scroller ? scroller.getBoundingClientRect().bottom : window.innerHeight;
-    if (btn.getBoundingClientRect().top - viewBottom > 240) return;   // 还差得远
-    st.firing = true;
-    setTimeout(() => { st.firing = false; }, 350);
-    renderPagedNext(key);
-  };
-  if (scroller) {
-    st.scroller = scroller;
-    st.onScroll = handler;
-    scroller.addEventListener('scroll', handler, { passive: true });
-  } else {
-    st.onScrollWin = handler;
-    window.addEventListener('scroll', handler, { passive: true });
-  }
 }
 
 function renderPagedNext(key) {
@@ -423,7 +384,8 @@ function renderPagedNext(key) {
   const left = st.cards.length - st.shown;
   const canCollapse = st.shown > st.step;      // 已经多放了才给「收起」
   if (left > 0 || canCollapse) {
-    // 电脑端必须点；手机端滚到距按钮 240px 自动加载，按钮同时保留当兜底
+    // 一律手动点「查看更多」加载，不做滚动自动触发：
+    // 页面滚动和卡片内部滚动是两回事，自动触发容易让人以为自己在滑整页
     moreEl.innerHTML = `<div style="text-align:center;margin:14px 0 6px;">
       <div style="font-size:11px;color:var(--text-4);margin-bottom:6px;">已显示 ${st.shown} / ${st.cards.length} 条${left > 0 ? `，还有 ${left} 条` : ''}</div>
       <div style="display:flex;gap:8px;justify-content:center;flex-wrap:wrap;">
@@ -432,10 +394,9 @@ function renderPagedNext(key) {
       </div>
     </div>`;
     const moreBtn = moreEl.querySelector('[data-act="more"]');
-    if (moreBtn) moreBtn.addEventListener('click', () => { st.autoHold = false; renderPagedNext(key); });
+    if (moreBtn) moreBtn.addEventListener('click', () => renderPagedNext(key));
     const lessBtn = moreEl.querySelector('[data-act="less"]');
     if (lessBtn) lessBtn.addEventListener('click', () => collapsePaged(key));
-    if (left > 0) _bindPagedAuto(key);
   } else {
     moreEl.innerHTML = '';
   }
@@ -451,8 +412,7 @@ function collapsePaged(key) {
   const listEl = st.host.querySelector('.paged-list');
   if (listEl) listEl.innerHTML = '';
   renderPagedNext(key);
-  // 收起后先锁住自动加载：否则列表一收，滚动位置正好在按钮附近，会立刻把下一批填回来
-  st.autoHold = true;
+  // 收起后不加任何自动加载，纯手动点按钮，收起效果才稳
   try { st.host.scrollIntoView({ behavior: 'smooth', block: 'start' }); } catch (e) { /* 老浏览器忽略 */ }
   toast(`已收起：${before} 条 → 只留前 ${st.step} 条`);
 }
@@ -981,9 +941,9 @@ async function renderWarnings(){
     };
 
     if(list.length){
-      // 异常监控：一次 20 条，手机端滚到距底部按钮 240px 自动追加下一批 20 条
+      // 异常监控：首次 10 条，之后每次点「查看更多」再放 10 条（不自动触发）
       warnBox.innerHTML = '<div id="warnHost"></div>';
-      mountPaged('warn', warnBox.querySelector('#warnHost'), list.map(warnCardOf), 20);
+      mountPaged('warn', warnBox.querySelector('#warnHost'), list.map(warnCardOf), 10);
     } else {
       delete _pagedState.warn;
       warnBox.innerHTML = '<div class="empty-state"><div class="empty-text">暂无异常提醒</div></div>';
