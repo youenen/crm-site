@@ -719,7 +719,7 @@ async function renderSOPTasks() {
       const loadText = Object.entries(loadMap).sort((a, b) => b[1] - a[1])
         .slice(0, 8).map(([n, c]) => `${esc(n)} ${c}`).join(' · ');
       const loadBar = loadText
-        ? `<div style="font-size:11px;color:var(--text-2);margin:0 0 8px 2px;padding:6px 10px;background:#f8fafc;border:1px solid #eef1f5;border-radius:8px;">👥 积压合计（共 ${rawData.length} 条）：${loadText}</div>`
+        ? `<div class="sop-loadbar" style="font-size:11px;color:var(--text-2);margin:0 0 8px 2px;padding:6px 10px;background:#f8fafc;border:1px solid #eef1f5;border-radius:8px;">👥 积压合计（共 ${rawData.length} 条）：${loadText}</div>`
         : '';
 
       sopBox.innerHTML = sopNotice + loadBar + todoHint + '<div id="sopTodoHost"></div>' + assignedBlock;
@@ -1096,15 +1096,11 @@ function bdAssignBtn(cid, big){
   if(asg){
     const who = bdStaffName(asg);
     const label = (who && who !== '待认领') ? '· ' + who : '';
-    return big
-      ? `<span title="已指派${label}" style="flex:0 0 auto;background:#ecfdf5;color:#047857;border:1px solid #a7f3d0;font-size:11px;font-weight:700;padding:5px 10px;border-radius:999px;white-space:nowrap;">✅ 已指派${esc(label)}</span>`
-      : `<b title="已指派${esc(label)}" style="margin-left:4px;cursor:default;color:#047857;font-size:11px;">✅</b>`;
+    if(big) return `<span class="bd-act bd-done" title="已指派${label}"><i>✅</i><em><span class="bd-done-full">已指派${esc(label)}</span><span class="bd-done-short">已指派</span></em></span>`;
+    return `<b class="bd-mini bd-done" title="已指派${label}">✅</b>`;
   }
-  return big
-    ? `<span onclick="event.stopPropagation();assignBirthdayTask('${cid}')" title="指派给销售去发祝福"
-        style="flex:0 0 auto;cursor:pointer;background:#fff;color:#b91c1c;border:1px solid #fecaca;font-size:11px;font-weight:700;padding:4px 10px;border-radius:999px;white-space:nowrap;">👤 指派</span>`
-    : `<b onclick="event.stopPropagation();assignBirthdayTask('${cid}')" title="指派给销售去发祝福"
-        style="margin-left:4px;cursor:pointer;background:#fff;border:1px solid #fde68a;border-radius:999px;padding:0 5px;font-size:11px;color:#b45309;">👤</b>`;
+  if(big) return `<span class="bd-act bd-assign" onclick="event.stopPropagation();assignBirthdayTask('${cid}')" title="指派给销售去发祝福"><i>👤</i><em>指派</em></span>`;
+  return `<b class="bd-mini" onclick="event.stopPropagation();assignBirthdayTask('${cid}')" title="指派给销售去发祝福">👤</b>`;
 }
 
 /**
@@ -1238,6 +1234,92 @@ async function doAssignBirthdayTask(cid){
   }
 }
 
+/** 生日板块样式（只注入一次）
+ *  2026-12-18：原来全用内联 style，手机上按钮把名字挤成三行、3 天内小卡一人占一行，
+ *  电脑上卡片宽度又参差不齐。改成 class + 一套媒体查询，电脑三列、手机单列紧凑。 */
+function _bdEnsureCss(){
+  if(document.getElementById('bdBoardStyle')) return;
+  const st = document.createElement('style');
+  st.id = 'bdBoardStyle';
+  st.textContent = `
+  #birthdayBoardBox{margin-bottom:14px;}
+  .bd-panel{border:1px solid #fecaca;border-radius:14px;padding:14px 16px;background:linear-gradient(135deg,#fff1f2 0%,#fff7ed 55%,#fffdf8 100%);box-shadow:0 3px 14px rgba(220,38,38,.09);}
+  .bd-panel.is-soon{border-color:#fde68a;box-shadow:none;}
+  .bd-head{display:flex;align-items:center;gap:8px;flex-wrap:wrap;margin-bottom:12px;}
+  .bd-cake{font-size:22px;line-height:1;}
+  .bd-count{font-size:17px;font-weight:800;color:#b91c1c;letter-spacing:.3px;white-space:nowrap;}
+  .bd-panel.is-soon .bd-count{color:#b45309;}
+  .bd-tip{font-size:11px;color:#9f1239;background:#fff;border:1px solid #fecaca;border-radius:999px;padding:2px 10px;}
+  .bd-today{display:grid;grid-template-columns:repeat(auto-fill,minmax(320px,1fr));gap:10px;}
+  .bd-card{display:flex;align-items:center;gap:10px;background:#fff;border:1px solid #fecaca;border-radius:12px;padding:10px 12px;cursor:pointer;min-width:0;}
+  .bd-ava{flex:0 0 38px;width:38px;height:38px;border-radius:50%;background:linear-gradient(135deg,#fb7185,#dc2626);color:#fff;display:flex;align-items:center;justify-content:center;font-size:13px;font-weight:700;}
+  .bd-main{flex:1 1 auto;min-width:0;}
+  .bd-name{font-size:15px;font-weight:800;color:#b91c1c;line-height:1.25;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;}
+  .bd-name-row{display:flex;align-items:center;gap:5px;min-width:0;}
+  .bd-name-row .bd-name{min-width:0;}
+  .bd-meta{font-size:11px;color:#9f1239;opacity:.8;margin-top:1px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;}
+  .bd-meta-short{display:none;}
+  .bd-contact{font-size:12px;color:var(--text-2);margin-top:3px;display:flex;gap:8px;align-items:center;overflow:hidden;}
+  .bd-contact>span{white-space:nowrap;overflow:hidden;text-overflow:ellipsis;font-weight:600;}
+  .bd-contact .bd-ph{flex:0 0 auto;}
+  .bd-contact .bd-wx{flex:1 1 auto;min-width:0;}
+  .bd-tag{font-size:10px;border-radius:6px;padding:0 5px;background:#f3f4f6;color:#4b5563;white-space:nowrap;flex:0 0 auto;font-weight:600;}
+  .bd-tag.is-work{background:#e8f0fe;color:#1a73e8;}
+  .bd-tag.is-both{background:#ecfdf5;color:#047857;}
+  .bd-acts{display:flex;flex-direction:column;gap:6px;flex:0 0 auto;}
+  .bd-act{display:inline-flex;align-items:center;justify-content:center;gap:4px;font-size:11px;font-weight:700;border-radius:999px;padding:5px 10px;white-space:nowrap;cursor:pointer;line-height:1.2;}
+  .bd-act i{font-style:normal;}
+  .bd-copy{background:#dc2626;color:#fff;}
+  .bd-assign{background:#fff;color:#b91c1c;border:1px solid #fecaca;}
+  .bd-done{background:#ecfdf5;color:#047857;border:1px solid #a7f3d0;cursor:default;}
+  .bd-done-short{display:none;}
+  .bd-soon{margin-top:12px;padding-top:10px;border-top:1px dashed #fecdd3;}
+  .bd-soon-label{font-size:11px;color:var(--text-3);margin-bottom:8px;display:flex;align-items:center;gap:4px;}
+  .bd-chips{display:grid;grid-template-columns:repeat(auto-fill,minmax(178px,1fr));gap:8px;}
+  .bd-chip{background:#fffbeb;border:1px solid #fde68a;border-radius:10px;padding:6px 9px;cursor:pointer;min-width:0;}
+  .bd-chip-l1{display:flex;align-items:center;gap:5px;min-width:0;font-size:12px;font-weight:700;color:#92400e;}
+  .bd-chip-nm{min-width:0;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;}
+  .bd-chip-day{font-size:10px;font-weight:700;color:#b45309;background:#fef3c7;border-radius:5px;padding:0 4px;line-height:15px;white-space:nowrap;flex:0 0 auto;margin-left:2px;}
+  .bd-chip-act{margin-left:auto;display:flex;gap:4px;align-items:center;flex:0 0 auto;}
+  .bd-mini{display:inline-flex;align-items:center;justify-content:center;min-width:22px;height:20px;padding:0 5px;border-radius:999px;background:#fff;border:1px solid #fde68a;font-size:11px;color:#b45309;cursor:pointer;font-weight:600;}
+  .bd-mini.bd-done{background:#ecfdf5;border-color:#a7f3d0;color:#047857;}
+  .bd-chip-l2{font-size:11px;color:#a16207;margin-top:3px;display:flex;gap:8px;align-items:center;overflow:hidden;}
+  .bd-chip-l2>span{white-space:nowrap;overflow:hidden;text-overflow:ellipsis;font-weight:600;}
+  .bd-chip-l2 .bd-ph{flex:1 1 auto;min-width:0;}
+  .bd-chip-l2 .bd-wx{flex:1 1 auto;min-width:0;}
+  .bd-chip-ch{font-style:normal;opacity:.85;font-weight:500;}
+  .bd-more{font-size:11px;color:var(--text-4);margin-top:8px;}
+  @media (max-width:640px){
+    .bd-panel{padding:12px;border-radius:12px;}
+    .bd-head{gap:6px;margin-bottom:10px;}
+    .bd-cake{font-size:19px;}
+    .bd-count{font-size:16px;}
+    .bd-tip{display:none;}
+    .bd-today{grid-template-columns:1fr;gap:8px;}
+    .bd-card{padding:9px 10px;gap:9px;}
+    .bd-ava{flex:0 0 34px;width:34px;height:34px;font-size:12px;}
+    .bd-name{font-size:14px;}
+    .bd-meta{font-size:10.5px;}
+    .bd-meta-full{display:none;}
+    .bd-meta-short{display:inline;}
+    .bd-contact{font-size:12px;gap:6px;}
+    .bd-contact .bd-tag{display:none;}
+    /* 手机一行放不下「手机号 + 微信」时，先保手机号完整，微信收到 360 画像里看 */
+    .bd-contact.has-ph .bd-wx{display:none;}
+    .bd-acts{flex-direction:column;gap:5px;}
+    .bd-act{padding:4px 8px;font-size:10.5px;}
+    .bd-done-full{display:none;}
+    .bd-done-short{display:inline;}
+    .bd-chips{grid-template-columns:repeat(2,minmax(0,1fr));gap:6px;}
+    .bd-chip{padding:6px 7px;}
+    .bd-chip-l1{font-size:12px;}
+    .bd-chip-l2{gap:3px;margin-top:2px;}
+    .bd-chip-act{gap:3px;}
+    .bd-mini{min-width:20px;height:19px;padding:0 4px;font-size:10px;}
+  }`;
+  document.head.appendChild(st);
+}
+
 /** 姓名清洗：既处理「曾丽车曾丽车」这种重复录入，也处理占位的「未填写」 */
 function _bdCleanName(n){
   let s = String(n || '').trim();
@@ -1254,6 +1336,7 @@ function _bdCleanName(n){
  * 现在独立成驾驶舱顶部一整块：今天的寿星大卡片，3 天内的排小胶囊，点一下复制祝福。
  */
 async function renderBirthdayBoard(){
+  _bdEnsureCss();
   // 容器可能因为 index.html 传的是旧包而不存在 → 自己补一个，别整块消失
   let box = document.getElementById('birthdayBoardBox');
   if(!box){
@@ -1304,53 +1387,57 @@ async function renderBirthdayBoard(){
     const phoneTail = (c) => (c.phone && String(c.phone).length >= 4) ? String(c.phone).slice(-4) : '';
     // 今天的寿星：整张卡点进 360 画像；头像和右侧按钮才复制祝福
     const bigCard = (x) => {
+      const cid = x.c.id;
       const nm = _bdCleanName(x.c[S.cName] || x.c.name);
       const initial = nm.replace(/[（(].*?[)）]/g, '').slice(-2) || '🎂';
       const ph = String(x.c.phone || '').trim();
       const wx = String(x.c[S.cWechat] || x.c.wechat_id || '').trim();
       const wxr = String(x.c.wechat_remark || '').trim();
       const ch = String(x.c.wechat_channel || '').trim();
-      const chTag = ch ? `<span style="font-size:10px;border-radius:6px;padding:0 5px;background:${ch.includes('企业') ? '#e8f0fe' : ch === '两个都加' ? '#ecfdf5' : '#f3f4f6'};color:${ch.includes('企业') ? '#1a73e8' : ch === '两个都加' ? '#047857' : '#4b5563'};">${esc(ch)}</span>` : '';
-      return `<div onclick="openProfile('${x.c.id}')" title="点卡片看 360 画像"
-        style="cursor:pointer;flex:1 1 250px;min-width:230px;display:flex;align-items:center;gap:10px;background:#fff;border:1px solid #fecaca;border-radius:12px;padding:10px 12px;box-shadow:0 1px 4px rgba(220,38,38,.08);">
-        <div onclick="event.stopPropagation();openProfile('${x.c.id}')" title="点头像看 360 画像"
-          style="cursor:pointer;width:38px;height:38px;flex:0 0 38px;border-radius:50%;background:linear-gradient(135deg,#fb7185,#dc2626);color:#fff;display:flex;align-items:center;justify-content:center;font-size:13px;font-weight:700;">${esc(initial)}</div>
-        <div style="flex:1;min-width:0;">
-          <div style="font-size:16px;font-weight:800;color:#b91c1c;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;">${esc(nm)}</div>
-          <div style="font-size:11px;color:var(--text-3);margin-top:2px;">归属 ${esc(ownerName(x.c))} · 今天就过生日</div>
-          <div style="font-size:12px;color:var(--text-2);margin-top:3px;display:flex;gap:8px;flex-wrap:wrap;align-items:center;">
-            ${ph ? `<span onclick="event.stopPropagation();phoneTap('${jsAttr(ph)}')" title="${isMobileDevice() ? '点击拨号' : '点击复制手机号'}" style="cursor:pointer;font-weight:600;">📞 ${esc(ph)}</span>` : ''}
-            ${(wxr || wx) ? `<span onclick="event.stopPropagation();copyText('${jsAttr(wx || wxr)}')" title="点击复制微信号，去微信搜他" style="cursor:pointer;">💬 ${esc(wxr || wx)}</span>` : ''}
+      const chTag = ch ? `<span class="bd-tag ${ch.includes('企业') ? 'is-work' : (ch === '两个都加' ? 'is-both' : '')}">${esc(ch)}</span>` : '';
+      return `<div class="bd-card" onclick="openProfile('${cid}')" title="点卡片看 360 画像">
+        <div class="bd-ava" onclick="event.stopPropagation();openProfile('${cid}')" title="点头像看 360 画像">${esc(initial)}</div>
+        <div class="bd-main">
+          <div class="bd-name-row">
+            <span class="bd-name">${esc(nm)}</span>
             ${chTag}
-            ${!ph && !wxr && !wx ? '<span style="color:var(--text-4);">未留联系方式</span>' : ''}
+          </div>
+          <div class="bd-meta"><span class="bd-meta-full">归属 ${esc(ownerName(x.c))} · 今天就过生日</span><span class="bd-meta-short">${esc(ownerName(x.c))} · 今天生日</span></div>
+          <div class="bd-contact${ph ? ' has-ph' : ''}">
+            ${ph ? `<span class="bd-ph" onclick="event.stopPropagation();phoneTap('${jsAttr(ph)}')" title="${isMobileDevice() ? '点击拨号' : '点击复制手机号'}">📞 ${esc(ph)}</span>` : ''}
+            ${(wxr || wx) ? `<span class="bd-wx" onclick="event.stopPropagation();copyText('${jsAttr(wx || wxr)}')" title="点击复制微信号，去微信搜他">💬 ${esc(wxr || wx)}</span>` : ''}
+            ${!ph && !wxr && !wx ? '<span class="bd-ph" style="color:var(--text-4);font-weight:500;">未留联系方式</span>' : ''}
           </div>
         </div>
-        <span onclick="event.stopPropagation();copyBirthdayWish('${x.c.id}')" title="复制生日祝福"
-          style="flex:0 0 auto;background:#dc2626;color:#fff;font-size:11px;font-weight:700;padding:5px 10px;border-radius:999px;white-space:nowrap;">复制祝福</span>
-        ${isAdmin() ? bdAssignBtn(x.c.id, true) : ''}
+        <div class="bd-acts">
+          <span class="bd-act bd-copy" onclick="event.stopPropagation();copyBirthdayWish('${cid}')" title="复制生日祝福话术"><i>📋</i><em>复制祝福</em></span>
+          ${isAdmin() ? bdAssignBtn(cid, true) : ''}
+        </div>
       </div>`;
     };
 
     // 3 天内的寿星：小卡（名字 + 电话/微信一行），点卡进画像，点 📋 才复制
     const chip = (x) => {
+      const cid = x.c.id;
       const nm = _bdCleanName(x.c[S.cName] || x.c.name);
       const ph = String(x.c.phone || '').trim();
       const wx = String(x.c[S.cWechat] || x.c.wechat_id || '').trim();
       const wxr = String(x.c.wechat_remark || '').trim();
       const ch = String(x.c.wechat_channel || '').trim();
-      return `<div onclick="openProfile('${x.c.id}')" title="${esc(nm)}（归属 ${esc(ownerName(x.c))}）· ${x.diff} 天后生日，点一下看画像"
-        style="cursor:pointer;background:#fffbeb;border:1px solid #fde68a;border-radius:10px;padding:6px 10px;min-width:158px;">
-        <div style="display:flex;align-items:center;gap:5px;font-size:12px;font-weight:700;color:#92400e;">
-          <span style="white-space:nowrap;">🗓️ ${esc(nm)}</span>
-          <span style="font-size:11px;font-weight:600;color:#b45309;white-space:nowrap;">· ${x.diff}天后</span>
-          <b onclick="event.stopPropagation();copyBirthdayWish('${x.c.id}')" title="复制生日祝福"
-            style="margin-left:auto;cursor:pointer;background:#fff;border:1px solid #fde68a;border-radius:999px;padding:0 6px;font-size:11px;font-weight:600;color:#b45309;">📋</b>
-          ${isAdmin() ? bdAssignBtn(x.c.id, false) : ''}
+      const chShort = ch ? (ch.includes('企业') ? '企微' : ch === '两个都加' ? '双微' : '个人') : '';
+      return `<div class="bd-chip" onclick="openProfile('${cid}')" title="${esc(nm)}（归属 ${esc(ownerName(x.c))}）· ${x.diff} 天后生日，点一下看画像">
+        <div class="bd-chip-l1">
+          <span class="bd-chip-nm">${esc(nm.replace('（未填姓名）', '未填'))}</span>
+          <span class="bd-chip-day">${x.diff}天后</span>
+          <span class="bd-chip-act">
+            <b class="bd-mini" onclick="event.stopPropagation();copyBirthdayWish('${cid}')" title="复制生日祝福">📋</b>
+            ${isAdmin() ? bdAssignBtn(cid, false) : ''}
+          </span>
         </div>
-        <div style="font-size:11px;color:#a16207;margin-top:3px;display:flex;gap:8px;flex-wrap:wrap;">
-          ${ph ? `<span onclick="event.stopPropagation();phoneTap('${jsAttr(ph)}')" title="${isMobileDevice() ? '点击拨号' : '点击复制手机号'}" style="cursor:pointer;font-weight:600;">📞 ${esc(ph)}</span>` : ''}
-          ${(wxr || wx) ? `<span onclick="event.stopPropagation();copyText('${jsAttr(wx || wxr)}')" title="点击复制微信号">💬 ${esc(wxr || wx)}${ch ? `<span style="font-size:10px;opacity:.85;"> ${ch.includes('企业') ? '企微' : ch === '两个都加' ? '双微' : '个人'}</span>` : ''}</span>` : ''}
-          ${!ph && !wxr && !wx ? '<span style="color:#ca8a04;">未留联系方式</span>' : ''}
+        <div class="bd-chip-l2">
+          ${ph ? `<span class="bd-ph" onclick="event.stopPropagation();phoneTap('${jsAttr(ph)}')" title="${isMobileDevice() ? '点击拨号' : '点击复制手机号'}">📞 ${esc(ph)}</span>` : ''}
+          ${(wxr || wx) ? `<span class="bd-wx" onclick="event.stopPropagation();copyText('${jsAttr(wx || wxr)}')" title="点击复制微信号">💬 ${esc(wxr || wx)}${chShort ? `<em class="bd-chip-ch"> ${chShort}</em>` : ''}</span>` : ''}
+          ${!ph && !wxr && !wx ? '<span class="bd-ph" style="color:#ca8a04;font-weight:500;">未留联系方式</span>' : ''}
         </div>
       </div>`;
     };
@@ -1358,20 +1445,18 @@ async function renderBirthdayBoard(){
     const soonMore = soon.length - soonShown.length;
 
     box.innerHTML = `
-      <div style="border:1px solid ${today.length ? '#fecaca' : '#fde68a'};border-radius:14px;padding:14px 16px;margin-bottom:14px;background:linear-gradient(135deg,#fff1f2 0%,#fff7ed 55%,#fffdf8 100%);${today.length ? 'box-shadow:0 3px 14px rgba(220,38,38,.09);' : ''}">
-        <div style="display:flex;align-items:center;gap:10px;flex-wrap:wrap;margin-bottom:${today.length ? '12px' : '8px'};">
-          <span style="font-size:24px;line-height:1;">🎂</span>
-          <span style="font-size:17px;font-weight:800;color:${today.length ? '#b91c1c' : '#b45309'};letter-spacing:.3px;white-space:nowrap;">
-            ${today.length ? `今日寿星 ${today.length} 人` : `3 天内生日 ${soon.length} 人`}
-          </span>
-          <span style="font-size:11px;color:#9f1239;background:#fff;border:1px solid #fecaca;border-radius:999px;padding:2px 10px;white-space:nowrap;">点卡片或头像看 360 画像 · 点「复制祝福」发话术</span>
+      <div class="bd-panel${today.length ? '' : ' is-soon'}">
+        <div class="bd-head">
+          <span class="bd-cake">🎂</span>
+          <span class="bd-count">${today.length ? `今日寿星 ${today.length} 人` : `3 天内生日 ${soon.length} 人`}</span>
+          <span class="bd-tip">点卡片或头像看 360 画像 · 点「复制祝福」发话术</span>
         </div>
-        ${today.length ? `<div style="display:flex;gap:10px;flex-wrap:wrap;">${today.map(bigCard).join('')}</div>` : ''}
+        ${today.length ? `<div class="bd-today">${today.map(bigCard).join('')}</div>` : ''}
         ${soon.length ? `
-          <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap;${today.length ? 'margin-top:12px;padding-top:10px;border-top:1px dashed #fecdd3;' : ''}">
-            <span style="font-size:11px;color:var(--text-3);white-space:nowrap;">🗓️ 3 天内生日：</span>
-            ${soonShown.map(chip).join('')}
-            ${soonMore > 0 ? `<span style="font-size:11px;color:var(--text-4);">还有 ${soonMore} 人</span>` : ''}
+          <div class="bd-soon">
+            <div class="bd-soon-label">🗓️ 3 天内生日 · ${soon.length} 人</div>
+            <div class="bd-chips">${soonShown.map(chip).join('')}</div>
+            ${soonMore > 0 ? `<div class="bd-more">还有 ${soonMore} 人（这里只显示最近的 10 位）</div>` : ''}
           </div>` : ''}
       </div>`;
   } catch (e) {
