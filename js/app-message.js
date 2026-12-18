@@ -461,58 +461,19 @@ function renderReminderList(){
    以前销售在「我的待办」里看不到。这里把 assignee=自己 的待完成挑出来，
    能复制话术、能勾完成，勾完同步回 sop_tasks。 */
 let _sopAssignedRows = [];
-let _sopAExpanded = false;
 
 function _sopAEnsureCss(){
   if(document.getElementById('sopAStyle')) return;
   const s = document.createElement('style');
   s.id = 'sopAStyle';
   s.textContent = `
-#sopAssignedPanel{max-width:560px;margin:0 auto 20px;}
-.sop-a-card{display:flex;align-items:center;gap:10px;padding:9px 12px;border:1px solid var(--line-3);border-radius:10px;background:var(--white);margin-bottom:8px;cursor:pointer;transition:border-color .15s,box-shadow .15s;}
-.sop-a-card:hover{border-color:var(--brand);box-shadow:0 1px 6px rgba(26,115,232,.10);}
-.sop-a-main{flex:1;min-width:0;}
-.sop-a-title{display:flex;align-items:baseline;gap:8px;min-width:0;}
-.sop-a-cust{font-size:14px;font-weight:600;color:var(--text);cursor:pointer;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;}
-.sop-a-cust:hover{color:var(--brand);}
-.sop-a-due{font-size:12px;font-weight:500;white-space:nowrap;flex-shrink:0;}
-.sop-a-owner{font-size:12px;color:var(--brand);background:var(--brand-bg,#e8f0fe);border-radius:6px;padding:1px 6px;white-space:nowrap;flex-shrink:0;}
-.sop-a-sub{font-size:12px;color:var(--text-3);margin-top:2px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;}
-.sop-a-acts{display:flex;gap:6px;flex-shrink:0;}
-.sop-a-btn{padding:5px 9px;font-size:12px;line-height:1.25;border-radius:8px;border:1px solid var(--line);background:var(--white);color:var(--text-2);cursor:pointer;white-space:nowrap;}
-.sop-a-btn.primary{background:var(--brand);border-color:var(--brand);color:#fff;}
-.sop-a-btn.primary:hover{filter:brightness(.94);}
-.sop-a-btn.done{color:#137333;border-color:#c6e5cf;background:#eef8f1;}
-.sop-a-more{text-align:center;font-size:12px;color:var(--brand);cursor:pointer;padding:6px 0;user-select:none;}
-.sop-a-go{color:var(--text-4);font-size:18px;line-height:1;flex-shrink:0;margin-left:-2px;}
-.sop-a-card:hover .sop-a-go{color:var(--brand);transform:translateX(2px);}
-.sop-a-go{transition:color .15s,transform .15s;}
-.sop-a-btn{transition:background .15s,border-color .15s,color .15s,filter .15s;}
-.sop-a-btn:hover{background:var(--bg-2);border-color:var(--brand);color:var(--brand);}
-.sop-a-btn.done:hover{background:#dcf3e4;border-color:#9fd9b4;color:#0f6b32;}
-.sop-a-more{border-radius:8px;transition:background .15s,color .15s;}
-.sop-a-more:hover{background:#eef3fe;color:var(--brand-dark,#1557b0);}
+#sopAssignedPanel{max-width:100%;margin:0 0 20px;}
+#sopAssignedList .paged-list{display:flex;flex-direction:column;gap:10px;}
 #sopAFilterBar input,#sopAFilterBar select{transition:border-color .15s,box-shadow .15s;}
 #sopAFilterBar input:focus,#sopAFilterBar select:focus{outline:none;border-color:var(--brand);box-shadow:0 0 0 3px rgba(26,115,232,.12);}
-#sopAFilterBar label:hover input,#sopAFilterBar label:hover span{color:var(--brand);}
-@media (max-width:560px){
-  .sop-a-foot{display:grid!important;grid-template-columns:1fr 1fr;gap:8px;}
-  .sop-a-foot>*{width:100%;text-align:center;box-sizing:border-box;}
-  .sop-a-foot>.wide{grid-column:1/-1;}
-}
-@media (hover:none){
-  .sop-a-card:hover{box-shadow:none;}
-  .sop-a-card:hover .sop-a-go{transform:none;}
-}
-@media (min-width:900px){
-  #sopAssignedPanel{max-width:880px;}
-  #sopAssignedList{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:8px;}
-  .sop-a-card{margin-bottom:0;}
-  .sop-a-more{grid-column:1/-1;}
-}`;
+#sopAFilterBar label:hover input,#sopAFilterBar label:hover span{color:var(--brand);}`;
   document.head.appendChild(s);
 }
-
 async function loadSopAssigned(){
   const panel = document.getElementById('sopAssignedPanel');
   const box = document.getElementById('sopAssignedList');
@@ -596,59 +557,13 @@ async function refreshTodoBadge(){
   }catch(e){ console.warn('[角标] 异常', e && e.message); }
 }
 
-function sopAToggle(){
-  _sopAExpanded = !_sopAExpanded;
-  renderSopAssigned();
-}
-
-/* 任务详情弹窗：从列表点一行进来，看完整信息 + 话术全文 + 操作 */
-function openSopTaskDetail(id){
-  const t = _sopAssignedGet(id); if(!t) return;
-  const today = todayLocal();
-  const overdue = t.task_date && t.task_date < today;
-  const isToday = t.task_date === today;
-  const dueColor = overdue ? 'var(--danger)' : (isToday ? '#e37400' : 'var(--text-2)');
-  const dueText = t.task_date ? (overdue ? dateStr(t.task_date) + '（已逾期）' : (isToday ? '今天到期' : dateStr(t.task_date))) : '无日期';
-  const raw = String(t.script_snippet || '').replace(/^【[^】]*】\s*/, '').trim();
-  let ownerName = '';
-  try{ ownerName = (typeof _biStaffNameOf === 'function' && _biStaffNameOf(t.assignee_user_id)) || ''; }catch(e){}
-  if(!ownerName && t.assignee_email) ownerName = String(t.assignee_email).split('@')[0];
-  const row = (k, v, color) => `<div style="display:flex;justify-content:space-between;gap:12px;padding:6px 0;border-bottom:1px dashed var(--line-3);">
-    <span style="color:var(--text-5);font-size:13px;flex-shrink:0;">${k}</span>
-    <span style="font-weight:600;font-size:13px;text-align:right;${color ? 'color:' + color + ';' : ''}">${v}</span></div>`;
-  const taH = Math.min(320, Math.max(96, Math.ceil(raw.length / 24) * 25 + 30));
-  const ttl = '📋 ' + (t.customer_name ? esc(t.customer_name) + ' · ' : '') + '任务详情';
-  openModal(ttl, `
-    <div style="margin-bottom:14px;">
-      ${row('任务', esc(t.task_name || 'SOP 任务'))}
-      ${row('客户', t.customer_name ? `<button class="link-btn blue" style="padding:0;font-size:13px;" onclick="closeModal();openProfile('${t.customer_id}')">${esc(t.customer_name)}</button>` : '未填')}
-      ${row('到期', dueText, dueColor)}
-      ${row('状态', '待完成', '#e37400')}
-      ${ownerName ? row('负责人', esc(ownerName)) : ''}
-    </div>
-    ${raw
-      ? `<div class="fg"><label>话术（可直接复制发微信）</label>
-           <textarea readonly style="width:100%;height:${taH}px;font-size:13px;line-height:1.8;resize:vertical;">${esc(raw)}</textarea></div>`
-      : `<div style="padding:14px;background:var(--bg-2,#f6f7f9);border-radius:8px;font-size:13px;color:var(--text-4);text-align:center;margin-bottom:14px;">这条任务没有附带话术，直接去跟进客户即可</div>`}
-    <div class="sop-a-foot" style="display:flex;gap:8px;justify-content:flex-end;flex-wrap:wrap;margin-top:6px;">
-      <button style="padding:9px 16px;border:1px solid var(--line);border-radius:8px;background:var(--white);color:var(--text-2);font-size:13px;cursor:pointer;" onclick="closeModal()">关闭</button>
-      ${t.customer_id ? `<button style="padding:9px 16px;border:1px solid var(--line);border-radius:8px;background:var(--white);color:var(--text-2);font-size:13px;cursor:pointer;" onclick="closeModal();openProfile('${t.customer_id}')">👤 客户档案</button>` : ''}
-      <a href="${wechatHref('wechat')}" onclick="return openAppLink('wechat')" style="padding:9px 16px;border:1px solid var(--wechat);border-radius:8px;background:var(--white);color:var(--wechat);font-size:13px;font-weight:600;text-decoration:none;">💬 微信</a>
-      <a href="${wechatHref('wxwork')}" onclick="return openAppLink('wxwork')" style="padding:9px 16px;border:1px solid var(--wxwork);border-radius:8px;background:var(--white);color:var(--wxwork);font-size:13px;font-weight:600;text-decoration:none;">🏢 企业微信</a>
-      <button style="padding:9px 16px;border:1px solid #c6e5cf;border-radius:8px;background:#eef8f1;color:#137333;font-size:13px;cursor:pointer;" onclick="sopAssignedDone('${t.id}')">✅ 直接标记完成</button>
-      ${raw ? `<button class="btn-primary wide" style="padding:9px 16px;font-size:13px;" onclick="sopAssignedCopy('${t.id}')">📋 复制话术并完成</button>` : ''}
-    </div>`);
-}
-
 function sopAFilterChanged(){
-  _sopAExpanded = false;
   renderSopAssigned();
 }
 
-function renderSopAssigned(){
+async function renderSopAssigned(){
   const box = document.getElementById('sopAssignedList'); if(!box) return;
   const today = todayLocal();
-  const PAGE = 12;
   const adminAll = typeof isAdmin === 'function' && isAdmin();
   const kwEl = document.getElementById('sopASearch');
   const kw = ((kwEl && kwEl.value) || '').trim().toLowerCase();
@@ -668,107 +583,51 @@ function renderSopAssigned(){
     tip.textContent = `（${adminAll ? '全店 ' : ''}${_sopAssignedRows.length} 条待完成${past ? '，' + past + ' 条已逾期' : ''}）`;
   }
   if(!rows.length){
+    try{ delete _pagedState.sopAMine; }catch(e){}
     box.innerHTML = '<div class="empty-state"><div class="empty-text">没有匹配的 SOP 任务</div></div>';
     return;
   }
-  const shown = _sopAExpanded ? rows : rows.slice(0, PAGE);
-  const cards = shown.map(t => {
-    const overdue = t.task_date && t.task_date < today;
-    const isToday = t.task_date === today;
-    const dueColor = overdue ? '#d93025' : (isToday ? '#e37400' : '#80868b');
-    const dueText = t.task_date ? (overdue ? dateStr(t.task_date) + ' 逾期' : (isToday ? '今天到期' : dateStr(t.task_date))) : '无日期';
-    let ownerName = '';
-    if(adminAll){
-      try{ ownerName = (typeof _biStaffNameOf === 'function' && _biStaffNameOf(t.assignee_user_id)) || ''; }catch(e){}
-      if(!ownerName && t.assignee_email) ownerName = String(t.assignee_email).split('@')[0];
-    }
-    const rawScript = String(t.script_snippet || '').replace(/^【[^】]*】\s*/, '').trim();
-    const copyBtn = rawScript
-      ? `<button class="sop-a-btn primary" title="复制话术并标记完成" onclick="event.stopPropagation();sopAssignedCopy('${t.id}')">📋 复制</button>`
-      : '';
-    return `<div class="sop-a-card" onclick="if(event.target.closest('button')) return; openSopTaskDetail('${t.id}')" title="点开看任务详情">
-  <div class="sop-a-main">
-    <div class="sop-a-title">
-      <span class="sop-a-cust" title="打开客户档案" onclick="event.stopPropagation();openProfile('${t.customer_id}')">${esc(t.customer_name || '未填客户')}</span>
-      ${ownerName ? `<span class="sop-a-owner">👤 ${esc(ownerName)}</span>` : ''}
-      <span class="sop-a-due" style="color:${dueColor};">${dueText}</span>
-    </div>
-    <div class="sop-a-sub" title="${esc(t.task_name || '')}">${esc(t.task_name || 'SOP 任务')}</div>
-  </div>
-  <div class="sop-a-acts">
-    ${copyBtn}
-    <button class="sop-a-btn done" onclick="event.stopPropagation();sopAssignedDone('${t.id}')">✅ 完成</button>
-  </div>
-  <span class="sop-a-go" title="点开看任务详情">›</span>
-</div>`;
-  }).join('');
-  const more = rows.length > PAGE
-    ? `<div class="sop-a-more" onclick="sopAToggle()">${_sopAExpanded ? '收起（只看前 ' + PAGE + ' 条）' : '还有 ' + (rows.length - PAGE) + ' 条，点此展开全部'}</div>`
-    : '';
-  box.innerHTML = cards + more;
-}
 
-async function sopAssignedCopy(id){
-  const t = _sopAssignedGet(id); if(!t) return;
-  const raw = String(t.script_snippet || '').replace(/^【[^】]*】\s*/, '').trim();
-  if(!raw){ toast('这条任务没有话术，用「直接完成」即可'); return; }
-  const copied = await copyText(raw);
-  if(!copied){
-    const force = await appConfirm('❌ 剪贴板被浏览器拦了，话术没复制上。\n是否仍然标记为已完成？', { title:'复制失败', okText:'强制完成' });
-    if(!force){ return; }
+  // 卡片要显示「目标客户 / 指派顾问 / 原归属」，还要判断能不能跳微信 → 先把客户档案捞回来。
+  // wechat_remark 这类新列没建时自动少查一列，不让整块白屏。
+  const custMap = {};
+  const cids = [...new Set(rows.map(t => t.customer_id).filter(Boolean))];
+  if(cids.length){
+    let res = await db.from(S.cust).select('id,name,owner_id,last_visit_staff_id,phone,wechat_id,wechat_remark').in('id', cids);
+    if(res.error) res = await db.from(S.cust).select('id,name,owner_id,last_visit_staff_id,phone,wechat_id').in('id', cids);
+    if(res.error) res = await db.from(S.cust).select('id,name,owner_id,last_visit_staff_id,phone').in('id', cids);
+    if(!res.error) (res.data || []).forEach(c => { custMap[String(c.id)] = c; });
+    else console.warn('[sopAssigned] 客户档案读取失败：', res.error.message);
   }
-  await _sopAssignedFinish(t, copied, raw);
-}
 
-async function sopAssignedDone(id){
-  const t = _sopAssignedGet(id); if(!t) return;
-  if(!await appConfirm('确认这条任务已经做完了？', { title:'标记完成', okText:'已完成' })) return;
-  await _sopAssignedFinish(t, false);
-}
+  // 员工姓名（指派顾问 / 归属 / 原接待）——店长视图才用得到
+  let staffAll = [];
+  try{
+    if(typeof _staffRows === 'undefined' || !_staffRows || !_staffRows.length){
+      if(typeof loadStaffCache === 'function') await loadStaffCache();
+    }
+    staffAll = (typeof _staffRows !== 'undefined' && _staffRows) ? _staffRows : [];
+  }catch(e){}
+  const staffNameMap = {}, staffPkMap = {}, staffEmailMap = {};
+  staffAll.forEach(x => {
+    const uid = x.user_id || (x[S && S.sUserId]);
+    const nm = x.full_name || (x[S && S.sName]);
+    const em = x.email || (x[S && S.sEmail]);
+    if(uid) staffNameMap[String(uid)] = nm || '';
+    if(x.id != null) staffPkMap[String(x.id)] = nm || '';
+    if(em) staffEmailMap[String(em).toLowerCase()] = nm || '';
+  });
 
-async function _sopAssignedFinish(t, copied, raw){
-  const { error } = await updateWithAudit('sop_tasks',
-    { status:'已完成', updated_at: new Date().toISOString() },
-    { completed_by: (me&&me.id)||null, completed_by_name: (me&&me.name)||'', completed_at: new Date().toISOString() },
-    q => q.eq('id', t.id));
-  if(error){ toast('标记失败：' + (error.message || '权限不足'), 'error'); return; }
-  try{ if(typeof _sopCache !== 'undefined') window._sopCache = null; }catch(e){}
-  toast(copied ? '✅ 话术已复制，任务已完成' : '✅ 任务已完成', 'success');
-  try{ if(typeof closeModal === 'function') closeModal(); }catch(e){}
-  await loadSopAssigned();
-  refreshTodoBadge();
-  if(typeof renderSOPTasks === 'function'){ try{ renderSOPTasks(); }catch(e){} }
-  // 复制成功的，接着给「去微信 / 去企微」跳板（和驾驶舱 SOP 卡同一个动作）
-  if(copied && raw) setTimeout(() => _sopJumpToApp(t.customer_name, raw), 220);
-}
+  // 与驾驶舱「SOP 待办」同一个卡片模板：超时角标、话术块、查看画像 / 去微信 / 换个说法 /
+  // 指派跟进 / 复制并完成，以及复制后「打开微信 · 打开企业微信 · 再复制一次」全一致。
+  const builder = makeSopCardBuilder({
+    custMap, lastVisitorMap: {}, staffNameMap, staffPkMap, staffEmailMap,
+    salesView: (typeof isSales === 'function' && isSales()),
+    idPrefix: 'td-'
+  });
 
-/* ===== 复制完话术 → 一键去微信 / 企业微信 =====
-   待办页原来复制完只弹一句 toast，销售还得自己切 App、翻客户。
-   这里跟驾驶舱 SOP 卡对齐：打开 App 由系统唤起，客户搜索键已复制进剪贴板。 */
-function _sopJumpToApp(name, raw){
-  window._sopJumpScript = raw || '';
-  openModal('✅ 话术已复制', `
-    <div style="font-size:13px;color:var(--text-2);line-height:1.8;margin-bottom:14px;">
-      <b style="color:var(--text);">${esc(name || '这位客户')}</b> 的话术已经在剪贴板，任务也标记完成了。<br>
-      点下面按钮打开 App，找到 TA 的对话框，粘贴发送就行。
-    </div>
-    <div style="display:flex;gap:10px;flex-wrap:wrap;margin-bottom:14px;">
-      <a href="${wechatHref('wechat')}" onclick="return openAppLink('wechat')" style="flex:1 1 140px;text-align:center;padding:11px 16px;border-radius:8px;background:var(--wechat);color:#fff;font-size:14px;font-weight:600;text-decoration:none;">💬 打开微信</a>
-      <a href="${wechatHref('wxwork')}" onclick="return openAppLink('wxwork')" style="flex:1 1 140px;text-align:center;padding:11px 16px;border-radius:8px;background:var(--wxwork);color:#fff;font-size:14px;font-weight:600;text-decoration:none;">🏢 打开企业微信</a>
-    </div>
-    ${raw ? `<div class="fg"><label>已复制的话术</label>
-      <textarea readonly style="width:100%;height:120px;font-size:12.5px;line-height:1.7;resize:vertical;">${esc(raw)}</textarea></div>` : ''}
-    <div class="sop-a-foot" style="display:flex;gap:8px;justify-content:flex-end;flex-wrap:wrap;margin-top:6px;">
-      <button style="padding:9px 16px;border:1px solid var(--line);border-radius:8px;background:var(--white);color:var(--text-2);font-size:13px;cursor:pointer;" onclick="sopReCopy()">📋 再复制一次</button>
-      <button class="btn-primary" style="padding:9px 16px;font-size:13px;" onclick="closeModal()">关闭</button>
-    </div>`);
-}
-
-async function sopReCopy(){
-  const s = window._sopJumpScript || '';
-  if(!s){ toast('没有可复制的内容', 'warning'); return; }
-  const ok = await copyText(s);
-  toast(ok ? '已重新复制到剪贴板' : '复制失败，请手动选中复制', ok ? 'success' : 'error');
+  box.innerHTML = '<div id="sopAMineHost"></div>';
+  mountPaged('sopAMine', box.querySelector('#sopAMineHost'), rows.map(builder.cardOf), 6);
 }
 
 function openReminderDialog(custId){

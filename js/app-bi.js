@@ -432,6 +432,162 @@ function revealPagedItem(key, findFn) {
   return !!findFn();
 }
 
+/**
+ * SOP 任务卡模板（驾驶舱「SOP 待办」和「我的待办」共用同一份）
+ * 2026-12-19：原来这套卡片写死在 renderSOPTasks 里，「我的待办」用的是另一套
+ * 精简版，两边按钮和复制后的行为都不一致。现在抽成工厂函数，谁要谁建一份，
+ * 样式、按钮、超时角标、复制完跳微信/企微的行为天然一致。
+ * @param {object} o custMap / lastVisitorMap / staffNameMap / staffPkMap / staffEmailMap / salesView
+ * @returns {{cardOf:Function, assigneeNameOf:Function, isAssignedToOther:Function}}
+ */
+function makeSopCardBuilder(o){
+  o = o || {};
+  const custMap = o.custMap || {};
+  const lastVisitorMap = o.lastVisitorMap || {};
+  const staffNameMap = o.staffNameMap || {};
+  const staffPkMap = o.staffPkMap || {};
+  const staffEmailMap = o.staffEmailMap || {};
+  const salesView = !!o.salesView;
+  const pfx = o.idPrefix || '';   // 驾驶舱和待办同时存在同一批任务，id 加前缀避免重复
+
+    // 员工姓名查询：优先 user_id，退回员工表主键
+    function lookupStaffName(ownerId) {
+      if (ownerId == null) return '';
+      const k = String(ownerId);
+      return staffNameMap[k] || staffPkMap[k] || '';
+    }
+
+    function resolveCustomer(t) { return custMap[String(t.customer_id)] || null; }
+
+    const getTaskColor = name => {
+      if (!name) return '#1a73e8';
+      if (name.includes('潜客')) return '#1a73e8';
+      if (name.includes('沉睡') || name.includes('唤醒')) return '#d93025';
+      if (name.includes('生日')) return '#e37400';
+      if (name.includes('纪念')) return '#9334e6';
+      if (name.includes('新手') || name.includes('售后')) return '#1e8e3e';
+      if (name.includes('高价值') || name.includes('月度')) return '#00897b';
+      if (name.includes('挽留') || name.includes('流失') || name.includes('预警')) return '#c5221f';
+      if (name.includes('保持') || name.includes('发展')) return '#1a73e8';
+      return '#5f6368';
+    };
+
+    const getTaskBadge = name => {
+      if (!name) return '';
+      const color = getTaskColor(name);
+      return `<span class="sop-task-badge" style="background:${color}1a;color:${color};font-size:11px;font-weight:bold;padding:3px 8px;border-radius:12px;">${esc(name)}</span>`;
+    };
+
+    const formatDate = dateString => {
+      if (!dateString) return '';
+      try { return new Date(dateString).toLocaleString('zh-CN', { year: 'numeric', month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit' }).replace(/\//g, '-'); } 
+      catch { return ''; }
+    };
+
+    // 指派顾问名（店长/超管视图用）：先按 user_id 查，再退回邮箱查
+    const assigneeNameOf = t => {
+      const uid = t.assignee_user_id ? String(t.assignee_user_id) : '';
+      const em = t.assignee_email ? String(t.assignee_email).toLowerCase() : '';
+      let n = uid ? (staffNameMap[uid] || staffPkMap[uid] || '') : '';
+      if (!n && em) n = staffEmailMap[em] || '';
+      return n || '';
+    };
+    // 「已指派给别人」= 归属人不是自己。挂在自己名下/没归属的都算待派
+    const meUid = String(me.id || '');
+    const meEmailLc = String(me.email || '').toLowerCase();
+    const isAssignedToOther = t => {
+      const uid = t.assignee_user_id ? String(t.assignee_user_id) : '';
+      const em = t.assignee_email ? String(t.assignee_email).toLowerCase() : '';
+      if (uid) return uid !== meUid;
+      if (em) return em !== meEmailLc;
+      return false;
+    };
+
+    const cardOf = t => {
+      const scriptContent = t.script_snippet || '您好，好久不见，最近天气降温了注意保暖，有空来店里喝杯茶呀~';
+      const custName = t.customer_name || '未知客户';
+      const previewScript = `【${custName}】${scriptContent}`;
+      const encodedScript = btoa(unescape(encodeURIComponent(previewScript)));
+      const taskColor = getTaskColor(t.task_name);
+
+      const rec = resolveCustomer(t);
+      // 客户名点击进 360 画像：优先用档案 id，档案缺失时退回任务自带的 customer_id
+      const custIdForProfile = (rec && rec.id) ? rec.id : (t.customer_id || null);
+      const ownerId = rec ? rec.owner_id : null;
+      const recentId = rec ? rec.last_visit_staff_id : null;
+      const fallbackRecentId = rec ? lastVisitorMap[String(rec.id)] : null;
+      const activeId = recentId || ownerId || fallbackRecentId;
+      const activeSource = recentId ? 'recent' : (fallbackRecentId && !ownerId ? 'recent' : 'owner');
+      const activeName = lookupStaffName(activeId);
+      const ownerName = lookupStaffName(ownerId);
+
+      let ownerBadge = '';
+      if (!salesView) {
+        let label, color, prefix, ownerExtra = '';
+        const assigneeUid = t.assignee_user_id ? String(t.assignee_user_id) : '';
+        const assigneeEmail = t.assignee_email ? String(t.assignee_email).toLowerCase() : '';
+        let assigneeName = assigneeUid ? (staffNameMap[assigneeUid] || staffPkMap[assigneeUid] || '') : '';
+        if (!assigneeName && assigneeEmail) assigneeName = staffEmailMap[assigneeEmail] || '';
+
+        if ((assigneeUid || assigneeEmail) && assigneeName) {
+          prefix = '指派顾问：'; color = 'var(--purple)'; label = assigneeName;
+          if (activeName && activeName !== label) {
+            const refPrefix = activeSource === 'recent' ? '接待' : '归属';
+            ownerExtra = `<span style="font-size:10px;color:var(--text-4);margin-left:6px;">（原${refPrefix}：${esc(activeName)}）</span>`;
+          }
+        } else if (!rec) { label = '客户档案缺失'; color = 'var(--text-3)'; prefix = '负责顾问：'; }
+        else if (activeId && activeName) {
+          if (activeSource === 'recent') { prefix = '最近接待：'; color = 'var(--warn)'; }
+          else { prefix = '归属顾问：'; color = 'var(--brand)'; }
+          label = activeName;
+          if (activeSource === 'recent' && ownerName && ownerName !== activeName) {
+            ownerExtra = `<span style="font-size:10px;color:var(--text-4);margin-left:6px;">（归属：${esc(ownerName)}）</span>`;
+          }
+        } else if (activeId && !activeName) { label = '员工档案缺失'; color = 'var(--warn)'; prefix = '负责顾问：'; }
+        else { label = '未分配'; color = 'var(--danger)'; prefix = '负责顾问：'; }
+        ownerBadge = `<span style="font-size:10px;color:var(--text-2);white-space:nowrap;">${prefix}<span style="font-size:12px;color:${color};font-weight:600;">${esc(label)}</span>${ownerExtra}</span>`;
+      }
+
+      const profileCustId = rec ? rec.id : t.customer_id;
+      const assignBtn = !salesView ? `<button class="btn-sop-ghost" style="border-color:var(--purple);color:var(--purple);" onclick="openAssignSopTask(${t.id})">🎯 指派跟进</button>` : '';
+      // 销售看到「别人名下客户」的任务时说明白：这是代跟进，跟进记录记你名下，归属不变
+      const actingHint = (salesView && ownerId && String(ownerId) !== meUid)
+        ? `<div style="font-size:10px;color:var(--text-4);margin-top:2px;line-height:1.4;">代跟进：归属 ${esc(lookupStaffName(ownerId) || '其他顾问')}，本次跟进与接待记录记在你名下，客户归属不变</div>`
+        : '';
+
+      const _overdueH = (t.status === '待完成') ? _sopOverdueHours(t) : 0;
+      // 与异常监控同一口径：超 1 天（24h）标红，超 3 天（72h）升级为重点
+      const _isKeyOverdue = _overdueH >= 72;
+      const _overdueBadge = _overdueH >= 24
+        ? `<span style="background:${_isKeyOverdue ? '#dc2626' : 'var(--danger-bg-2)'};color:${_isKeyOverdue ? '#fff' : 'var(--danger)'};font-size:10px;font-weight:bold;padding:2px 8px;border-radius:10px;white-space:nowrap;">${_isKeyOverdue ? '🔥 重点' : '⏰ 超时'} ${_sopOverdueText(_overdueH)}</span>`
+        : '';
+
+      return `
+        <div class="sop-card advanced" id="${pfx}sopTask-${t.id}" data-task-id="${t.id}" style="--task-color:${taskColor}${_overdueH >= 24 ? `;box-shadow:0 0 0 ${_isKeyOverdue ? 2 : 1}px var(--danger-line) inset;` : ''}">
+          <div class="sop-head" style="display:flex;justify-content:space-between;align-items:flex-start;margin-bottom:12px;gap:12px;">
+            <div class="sop-head-main" style="display:flex;align-items:center;gap:6px;flex-wrap:wrap;flex:1;min-width:0;">
+              ${getTaskBadge(t.task_name)}
+              <span class="sop-meta" style="font-size:10px;color:var(--text-2);white-space:nowrap;">目标客户：<span class="sop-cust-link"${custIdForProfile ? ` onclick="event.stopPropagation();openProfile('${custIdForProfile}')" title="查看 360 画像"` : ''} style="${custIdForProfile ? '' : 'font-size:12px;color:var(--text);cursor:default;text-decoration:none;'}">${esc(custName)}</span></span>
+              ${ownerBadge}
+              ${actingHint}
+            </div>
+            <span class="sop-head-side" style="display:flex;align-items:center;gap:8px;white-space:nowrap;">${_overdueBadge}<span class="sop-created" style="font-size:9px;color:var(--text-4);">创建时间：${formatDate(t.created_at)}</span></span>
+          </div>
+          <div class="sop-script" id="${pfx}sopScript-${t.id}" data-task-id="${t.id}" style="background:var(--white);padding:14px 16px;border-radius:8px;font-size:13px;color:var(--text-8);line-height:1.7;margin-bottom:14px;border-left:4px solid ${taskColor};max-height:120px;overflow-y:auto;white-space:pre-wrap;word-break:break-all;box-shadow:0 1px 2px rgba(0,0,0,.04);">${esc(previewScript)}</div>
+          <div class="sop-acts" style="display:flex;justify-content:flex-end;gap:8px;flex-wrap:wrap;">
+            <button class="btn-sop-ghost" onclick="${profileCustId ? "openProfile('${profileCustId}')" : "toast('这条任务没有关联客户档案','warning')"}">👤 查看画像</button>
+            ${(rec && (rec.wechat_id || rec.wechat_remark || rec.phone)) ? `<a class="btn-sop-ghost" href="${wechatHref('wechat')}" onclick="return jumpWechatLink('wechat','${profileCustId}')" title="复制微信号/备注名并打开微信搜索" style="text-decoration:none;border-color:var(--wechat);color:var(--wechat);">💬 去微信找他</a>` : ''}
+            <button class="btn-sop-ghost" style="border-color:var(--purple);color:var(--purple);" onclick="rewordSopScript(${t.id}, this)">✨ 换个说法</button>
+            ${assignBtn}
+            <button class="btn-sop-primary" data-task-id="${t.id}" data-script="${encodedScript}" onclick="markSopCompleteAndCopy(this)">📋 复制并完成</button>
+          </div>
+        </div>`;
+    };
+
+
+  return { cardOf, assigneeNameOf, isAssignedToOther };
+}
+
 async function renderSOPTasks() {
   const sopBox = document.getElementById('sopTaskList');
   if (!sopBox) return;
@@ -516,34 +672,6 @@ async function renderSOPTasks() {
       } catch (e) { console.warn('获取跟进记录失败', e); }
     }
 
-    function resolveCustomer(t) { return custMap[String(t.customer_id)] || null; }
-
-    const getTaskColor = name => {
-      if (!name) return '#1a73e8';
-      if (name.includes('潜客')) return '#1a73e8';
-      if (name.includes('沉睡') || name.includes('唤醒')) return '#d93025';
-      if (name.includes('生日')) return '#e37400';
-      if (name.includes('纪念')) return '#9334e6';
-      if (name.includes('新手') || name.includes('售后')) return '#1e8e3e';
-      if (name.includes('高价值') || name.includes('月度')) return '#00897b';
-      if (name.includes('挽留') || name.includes('流失') || name.includes('预警')) return '#c5221f';
-      if (name.includes('保持') || name.includes('发展')) return '#1a73e8';
-      return '#5f6368';
-    };
-
-    const getTaskBadge = name => {
-      if (!name) return '';
-      const color = getTaskColor(name);
-      return `<span class="sop-task-badge" style="background:${color}1a;color:${color};font-size:11px;font-weight:bold;padding:3px 8px;border-radius:12px;">${esc(name)}</span>`;
-    };
-
-    const formatDate = dateString => {
-      if (!dateString) return '';
-      try { return new Date(dateString).toLocaleString('zh-CN', { year: 'numeric', month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit' }).replace(/\//g, '-'); } 
-      catch { return ''; }
-    };
-
-    // 查询条件修好后，属于销售的任务会补回来，数量会明显变多，先说一句免得以为系统出错
     const sopNotice = isSales()
       ? `<div style="background:var(--warn-bg);border:1px solid #ffe082;border-radius:8px;padding:8px 12px;margin-bottom:10px;font-size:12px;color:var(--warn);line-height:1.6;">
            ⓘ 待办变多是正常的：之前查询漏了客户归属条件，属于你的任务没显示出来，现已修复。这些都是你名下或你接待过的客户。
@@ -575,105 +703,7 @@ async function renderSOPTasks() {
       return new Date(a.created_at || 0) - new Date(b.created_at || 0);
     });
 
-    // 指派顾问名（店长/超管视图用）：先按 user_id 查，再退回邮箱查
-    const assigneeNameOf = t => {
-      const uid = t.assignee_user_id ? String(t.assignee_user_id) : '';
-      const em = t.assignee_email ? String(t.assignee_email).toLowerCase() : '';
-      let n = uid ? (staffNameMap[uid] || staffPkMap[uid] || '') : '';
-      if (!n && em) n = staffEmailMap[em] || '';
-      return n || '';
-    };
-    // 「已指派给别人」= 归属人不是自己。挂在自己名下/没归属的都算待派
-    const meUid = String(me.id || '');
-    const meEmailLc = String(me.email || '').toLowerCase();
-    const isAssignedToOther = t => {
-      const uid = t.assignee_user_id ? String(t.assignee_user_id) : '';
-      const em = t.assignee_email ? String(t.assignee_email).toLowerCase() : '';
-      if (uid) return uid !== meUid;
-      if (em) return em !== meEmailLc;
-      return false;
-    };
-
-    const cardOf = t => {
-      const scriptContent = t.script_snippet || '您好，好久不见，最近天气降温了注意保暖，有空来店里喝杯茶呀~';
-      const custName = t.customer_name || '未知客户';
-      const previewScript = `【${custName}】${scriptContent}`;
-      const encodedScript = btoa(unescape(encodeURIComponent(previewScript)));
-      const taskColor = getTaskColor(t.task_name);
-
-      const rec = resolveCustomer(t);
-      // 客户名点击进 360 画像：优先用档案 id，档案缺失时退回任务自带的 customer_id
-      const custIdForProfile = (rec && rec.id) ? rec.id : (t.customer_id || null);
-      const ownerId = rec ? rec.owner_id : null;
-      const recentId = rec ? rec.last_visit_staff_id : null;
-      const fallbackRecentId = rec ? lastVisitorMap[String(rec.id)] : null;
-      const activeId = recentId || ownerId || fallbackRecentId;
-      const activeSource = recentId ? 'recent' : (fallbackRecentId && !ownerId ? 'recent' : 'owner');
-      const activeName = lookupStaffName(activeId);
-      const ownerName = lookupStaffName(ownerId);
-
-      let ownerBadge = '';
-      if (!isSales()) {
-        let label, color, prefix, ownerExtra = '';
-        const assigneeUid = t.assignee_user_id ? String(t.assignee_user_id) : '';
-        const assigneeEmail = t.assignee_email ? String(t.assignee_email).toLowerCase() : '';
-        let assigneeName = assigneeUid ? (staffNameMap[assigneeUid] || staffPkMap[assigneeUid] || '') : '';
-        if (!assigneeName && assigneeEmail) assigneeName = staffEmailMap[assigneeEmail] || '';
-
-        if ((assigneeUid || assigneeEmail) && assigneeName) {
-          prefix = '指派顾问：'; color = 'var(--purple)'; label = assigneeName;
-          if (activeName && activeName !== label) {
-            const refPrefix = activeSource === 'recent' ? '接待' : '归属';
-            ownerExtra = `<span style="font-size:10px;color:var(--text-4);margin-left:6px;">（原${refPrefix}：${esc(activeName)}）</span>`;
-          }
-        } else if (!rec) { label = '客户档案缺失'; color = 'var(--text-3)'; prefix = '负责顾问：'; }
-        else if (activeId && activeName) {
-          if (activeSource === 'recent') { prefix = '最近接待：'; color = 'var(--warn)'; }
-          else { prefix = '归属顾问：'; color = 'var(--brand)'; }
-          label = activeName;
-          if (activeSource === 'recent' && ownerName && ownerName !== activeName) {
-            ownerExtra = `<span style="font-size:10px;color:var(--text-4);margin-left:6px;">（归属：${esc(ownerName)}）</span>`;
-          }
-        } else if (activeId && !activeName) { label = '员工档案缺失'; color = 'var(--warn)'; prefix = '负责顾问：'; }
-        else { label = '未分配'; color = 'var(--danger)'; prefix = '负责顾问：'; }
-        ownerBadge = `<span style="font-size:10px;color:var(--text-2);white-space:nowrap;">${prefix}<span style="font-size:12px;color:${color};font-weight:600;">${esc(label)}</span>${ownerExtra}</span>`;
-      }
-
-      const profileCustId = rec ? rec.id : t.customer_id;
-      const assignBtn = !isSales() ? `<button class="btn-sop-ghost" style="border-color:var(--purple);color:var(--purple);" onclick="openAssignSopTask(${t.id})">🎯 指派跟进</button>` : '';
-      // 销售看到「别人名下客户」的任务时说明白：这是代跟进，跟进记录记你名下，归属不变
-      const actingHint = (isSales() && ownerId && String(ownerId) !== String(me.id))
-        ? `<div style="font-size:10px;color:var(--text-4);margin-top:2px;line-height:1.4;">代跟进：归属 ${esc(lookupStaffName(ownerId) || '其他顾问')}，本次跟进与接待记录记在你名下，客户归属不变</div>`
-        : '';
-
-      const _overdueH = (t.status === '待完成') ? _sopOverdueHours(t) : 0;
-      // 与异常监控同一口径：超 1 天（24h）标红，超 3 天（72h）升级为重点
-      const _isKeyOverdue = _overdueH >= 72;
-      const _overdueBadge = _overdueH >= 24
-        ? `<span style="background:${_isKeyOverdue ? '#dc2626' : 'var(--danger-bg-2)'};color:${_isKeyOverdue ? '#fff' : 'var(--danger)'};font-size:10px;font-weight:bold;padding:2px 8px;border-radius:10px;white-space:nowrap;">${_isKeyOverdue ? '🔥 重点' : '⏰ 超时'} ${_sopOverdueText(_overdueH)}</span>`
-        : '';
-
-      return `
-        <div class="sop-card advanced" id="sopTask-${t.id}" data-task-id="${t.id}" style="--task-color:${taskColor}${_overdueH >= 24 ? `;box-shadow:0 0 0 ${_isKeyOverdue ? 2 : 1}px var(--danger-line) inset;` : ''}">
-          <div class="sop-head" style="display:flex;justify-content:space-between;align-items:flex-start;margin-bottom:12px;gap:12px;">
-            <div class="sop-head-main" style="display:flex;align-items:center;gap:6px;flex-wrap:wrap;flex:1;min-width:0;">
-              ${getTaskBadge(t.task_name)}
-              <span class="sop-meta" style="font-size:10px;color:var(--text-2);white-space:nowrap;">目标客户：<span class="sop-cust-link"${custIdForProfile ? ` onclick="event.stopPropagation();openProfile('${custIdForProfile}')" title="查看 360 画像"` : ''} style="${custIdForProfile ? '' : 'font-size:12px;color:var(--text);cursor:default;text-decoration:none;'}">${esc(custName)}</span></span>
-              ${ownerBadge}
-              ${actingHint}
-            </div>
-            <span class="sop-head-side" style="display:flex;align-items:center;gap:8px;white-space:nowrap;">${_overdueBadge}<span class="sop-created" style="font-size:9px;color:var(--text-4);">创建时间：${formatDate(t.created_at)}</span></span>
-          </div>
-          <div class="sop-script" id="sopScript-${t.id}" style="background:var(--white);padding:14px 16px;border-radius:8px;font-size:13px;color:var(--text-8);line-height:1.7;margin-bottom:14px;border-left:4px solid ${taskColor};max-height:120px;overflow-y:auto;white-space:pre-wrap;word-break:break-all;box-shadow:0 1px 2px rgba(0,0,0,.04);">${esc(previewScript)}</div>
-          <div class="sop-acts" style="display:flex;justify-content:flex-end;gap:8px;flex-wrap:wrap;">
-            <button class="btn-sop-ghost" onclick="openProfile('${profileCustId}')">👤 查看画像</button>
-            ${(rec && (rec.wechat_id || rec.wechat_remark || rec.phone)) ? `<a class="btn-sop-ghost" href="${wechatHref('wechat')}" onclick="return jumpWechatLink('wechat','${profileCustId}')" title="复制微信号/备注名并打开微信搜索" style="text-decoration:none;border-color:var(--wechat);color:var(--wechat);">💬 去微信找他</a>` : ''}
-            <button class="btn-sop-ghost" style="border-color:var(--purple);color:var(--purple);" onclick="rewordSopScript(${t.id}, this)">✨ 换个说法</button>
-            ${assignBtn}
-            <button class="btn-sop-primary" data-task-id="${t.id}" data-script="${encodedScript}" onclick="markSopCompleteAndCopy(this)">📋 复制并完成</button>
-          </div>
-        </div>`;
-    };
+    const { cardOf, assigneeNameOf, isAssignedToOther } = makeSopCardBuilder({ custMap, lastVisitorMap, staffNameMap, staffPkMap, staffEmailMap, salesView: isSales() });
 
     // 店长/超管视图：已派人给销售的任务折起来，别和「还没派出去的」挤在一起。
     // 用 <details> 原生折叠，不写额外 CSS/JS；展开状态不记忆，刷新后回到收起。
@@ -1742,6 +1772,13 @@ async function markSopCompleteAndCopy(btn){
     </div>
   </div>`;
     }
+    // 这张卡可能出现在「我的待办」页（同一套模板），完成一条要顺手把角标和列表对一下
+    try{ if(typeof refreshTodoBadge === 'function') refreshTodoBadge(); }catch(e){}
+    try{
+      if(typeof _sopAssignedRows !== 'undefined' && Array.isArray(_sopAssignedRows)){
+        _sopAssignedRows = _sopAssignedRows.filter(r => String(r.id) !== String(taskId));
+      }
+    }catch(e){}
   }catch(err){ toast('操作失败：'+err.message, 'error'); }
 }
 
