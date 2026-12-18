@@ -1091,35 +1091,112 @@ function bdStaffName(uid){
   return s ? (s[S.sName] || '') : '';
 }
 
-/** 今天已经派出去的生日待办：customer_id → assignee_user_id（避免重复指派） */
+/** 今天已经派出去的生日待办：customer_id → assignee_user_id（避免重复指派）
+ *  2026-12-19 修正：原来只认「生日祝福：%」——那是手派任务的名字，
+ *  SOP 引擎生成的是「生日当天祝福：…」，两边都没命中，于是卡片上
+ *  只有刚手派过的那一个人变成「已指派」，其余（引擎已经派过人的）还显示「指派」。
+ *  现在统一用「生日%」，和下面去重判断同一个口径。 */
 async function loadBdAssigned(){
   window._bdAssigned = window._bdAssigned || {};
   try{
     const { data, error } = await db.from('sop_tasks')
-      .select('customer_id, task_name, assignee_user_id')
+      .select('id, customer_id, task_name, assignee_user_id')
       .eq('status', '待完成')
-      .like('task_name', '生日祝福：%')
+      .like('task_name', '生日%')
       .limit(800);
     if(error) throw error;
-    const map = {};
-    (data || []).forEach(t => { map[String(t.customer_id)] = t.assignee_user_id || '待认领'; });
+    const map = {}; const tmap = {};
+    (data || []).forEach(t => {
+      const k = String(t.customer_id);
+      map[k] = t.assignee_user_id || '待认领';
+      tmap[k] = { id: t.id, uid: t.assignee_user_id || '', name: t.task_name || '' };
+    });
     window._bdAssigned = map;
+    window._bdAssignedTask = tmap;
   }catch(e){
     console.warn('生日指派状态读取失败（不影响其它功能）：', e && e.message);
   }
 }
 
-/** 生日卡上的「指派」按钮：只对店长/超管显示，销售自己看不到 */
+/** 生日卡上的「指派」按钮：只对店长/超管显示，销售自己看不到
+ *  2026-12-19：已指派的卡改成可点（改派），不然引擎按归属派完人之后，
+ *  店长想换人完全没入口，只能干看着「已指派」。 */
 function bdAssignBtn(cid, big){
   const asg = (window._bdAssigned || {})[String(cid)];
   if(asg){
     const who = bdStaffName(asg);
     const label = (who && who !== '待认领') ? '· ' + who : '';
-    if(big) return `<span class="bd-act bd-done" title="已指派${label}"><i>✅</i><em><span class="bd-done-full">已指派${esc(label)}</span><span class="bd-done-short">已指派</span></em></span>`;
-    return `<b class="bd-mini bd-done" title="已指派${label}">✅</b>`;
+    if(big) return `<span class="bd-act bd-done bd-done-click" onclick="event.stopPropagation();reassignBirthdayTask('${cid}')" title="已指派${label}，点一下改派"><i>✅</i><em><span class="bd-done-full">已指派${esc(label)}</span><span class="bd-done-short">已指派</span></em></span>`;
+    return `<b class="bd-mini bd-done bd-done-click" onclick="event.stopPropagation();reassignBirthdayTask('${cid}')" title="已指派${label}，点一下改派">✅</b>`;
   }
   if(big) return `<span class="bd-act bd-assign" onclick="event.stopPropagation();assignBirthdayTask('${cid}')" title="指派给销售去发祝福"><i>👤</i><em>指派</em></span>`;
   return `<b class="bd-mini" onclick="event.stopPropagation();assignBirthdayTask('${cid}')" title="指派给销售去发祝福">👤</b>`;
+}
+
+/** 改派：把已经派出去的那条生日待办换个人（不新建任务，避免一人两条） */
+async function reassignBirthdayTask(cid){
+  if(typeof isAdmin === 'function' && !isAdmin()){ toast('只有店长/超管可以改派', 'warn'); return; }
+  const t = (window._bdAssignedTask || {})[String(cid)];
+  const rec = (window._bdRecMap || {})[String(cid)] || {};
+  const nm = _bdCleanName(rec[S.cName] || rec.name);
+  const curUid = t ? String(t.uid || '') : String((window._bdAssigned || {})[String(cid)] || '');
+  if(!t || !t.id){
+    // 本地没有任务 id（比如页面开着放了很久）→ 重新读一遍再让用户点
+    await loadBdAssigned();
+    renderBirthdayBoard();
+    toast('刚刷新了指派状态，请再点一次', 'warn');
+    return;
+  }
+  const info = await _bdAssignCandidates(rec);
+  window._bdAssignCands = info.cands.map(x => x.uid);
+  const opts = info.cands.map(x =>
+    `<option value="${esc(x.uid)}" ${x.uid === curUid ? 'selected' : ''}>${esc(x.nm)}（${esc(x.tag)}）</option>`
+  ).join('');
+  const curName = bdStaffName(curUid) || '（已离职/档案缺失）';
+  const noCand = info.cands.length ? '' :
+    `<div style="font-size:12px;color:var(--danger);line-height:1.6;margin-top:6px;">系统里没有可用的在职销售顾问，暂时改派不了。</div>`;
+  openModal(`🔄 改派生日祝福 · ${nm}`, `
+    <div style="margin-bottom:12px;padding:12px;background:var(--bg);border-radius:8px;border-left:4px solid var(--purple);">
+      <div style="display:flex;justify-content:space-between;margin-bottom:6px;"><span style="color:var(--text-7);">目标客户</span><span style="font-weight:600;">${esc(nm)}</span></div>
+      <div style="display:flex;justify-content:space-between;margin-bottom:6px;"><span style="color:var(--text-7);">当前指派人</span><span style="font-weight:600;color:var(--success);">${esc(curName)}</span></div>
+      <div style="display:flex;justify-content:space-between;"><span style="color:var(--text-7);">任务</span><span style="font-weight:600;font-size:12px;text-align:right;max-width:60%;">${esc(t.name || '生日祝福')}</span></div>
+      ${noCand}
+      <div style="font-size:12px;color:var(--text-4);line-height:1.5;margin-top:8px;">改派只是把这条待办转给别人，不会新建第二条；话术和到期日都不变。</div>
+    </div>
+    <div class="fg"><label>改派给 *</label><select id="bdReassignTo">${opts || '<option value="">（没有可改派的人）</option>'}</select></div>
+    <div style="display:flex;justify-content:flex-end;gap:8px;margin-top:12px;">
+      <button style="padding:9px 16px;border:1px solid var(--line);border-radius:8px;background:var(--white);color:var(--text-2);font-size:13px;cursor:pointer;" onclick="closeModal()">取消</button>
+      <button class="btn-primary" style="padding:9px 16px;font-size:13px;" onclick="doReassignBirthdayTask('${cid}')">保存改派</button>
+    </div>`);
+}
+
+async function doReassignBirthdayTask(cid){
+  const t = (window._bdAssignedTask || {})[String(cid)];
+  const sel = document.getElementById('bdReassignTo');
+  const uid = sel ? sel.value : '';
+  if(!uid){ toast('请先选择改派给谁', 'error'); return; }
+  if(!t || !t.id){ toast('任务信息过期了，请关掉面板刷新后再试', 'error'); return; }
+  if(uid === String(t.uid || '')){ closeModal(); toast('还是原来的负责人，没有改动'); return; }
+  const cands = window._bdAssignCands || [];
+  if(cands.length && !cands.includes(uid)){ toast('只能派给归属顾问或最近接待（公海除外）', 'error'); return; }
+  const staffRow = (_staffRows || []).find(r => String(r[S.sUserId]) === String(uid)) || {};
+  try{
+    const { error } = await db.from('sop_tasks')
+      .update({ assignee_user_id: uid, assignee_email: staffRow[S.sEmail] || null, updated_at: new Date().toISOString() })
+      .eq('id', t.id);
+    if(error) throw error;
+    window._bdAssigned = window._bdAssigned || {};
+    window._bdAssigned[String(cid)] = uid;
+    if(window._bdAssignedTask && window._bdAssignedTask[String(cid)]) window._bdAssignedTask[String(cid)].uid = uid;
+    closeModal();
+    toast('已改派给 ' + (staffRow[S.sName] || '销售'), 'success');
+    await loadBdAssigned();
+    renderBirthdayBoard();
+    if(typeof renderSOPTasks === 'function') renderSOPTasks().catch(()=>{});
+  }catch(e){
+    console.error('生日改派失败：', e);
+    toast('改派失败：' + ((e && e.message) || '未知错误'), 'error');
+  }
 }
 
 /**
@@ -1231,7 +1308,15 @@ async function doAssignBirthdayTask(cid){
       // 所以用「生日%」一起命中，避免同一客户重复派单
       .like('task_name', '生日%').limit(1);
     if(dupErr) throw dupErr;
-    if(dup && dup.length){ toast('这位客户已经有一条生日待办了（SOP 引擎派的也在内），不用重复指派', 'warn'); closeModal(); return; }
+    if(dup && dup.length){
+      // 已经有待办了（多数是 SOP 引擎按归属顾问派的）：刷新一下状态，
+      // 让这张卡立刻显示「已指派 · 谁」，别让人以为没派成功又去点一次。
+      closeModal();
+      await loadBdAssigned();
+      renderBirthdayBoard();
+      toast('这位客户已经有一条生日待办了（SOP 引擎派的也在内），不用重复指派', 'warn');
+      return;
+    }
 
     const { error } = await db.from('sop_tasks').insert({
       customer_id: cid,
@@ -1244,6 +1329,9 @@ async function doAssignBirthdayTask(cid){
       task_date: localDateStr(new Date())
     });
     if(error) throw error;
+    // 先就地记一笔：万一后面 loadBdAssigned 读不到（权限/网络），这张卡也别退回「指派」
+    window._bdAssigned = window._bdAssigned || {};
+    window._bdAssigned[String(cid)] = uid;
     closeModal();
     toast('已指派给 ' + (staffRow[S.sName] || '销售') + '，对方「我的待办」里会出现', 'success');
     await loadBdAssigned();
@@ -1324,7 +1412,11 @@ function _bdEnsureCss(){
   .bd-copy:active{transform:translateY(0);box-shadow:none;}
   .bd-assign:hover{background:#fef2f2;border-color:#fca5a5;transform:translateY(-1px);}
   .bd-assign:active{transform:translateY(0);}
-  .bd-done:hover{transform:none;box-shadow:none;}
+  .bd-done:not(.bd-done-click):hover{transform:none;box-shadow:none;}
+  /* 已指派 = 可点改派 */
+  .bd-done-click{cursor:pointer;}
+  .bd-done-click:hover{background:#d7f5e3;border-color:#7fcfa4;transform:translateY(-1px);box-shadow:0 3px 10px rgba(4,120,87,.16);}
+  .bd-done-click:active{transform:translateY(0);box-shadow:none;}
   .bd-chip{transition:border-color .15s ease,box-shadow .15s ease,transform .15s ease;}
   .bd-chip:hover{border-color:#f59e0b;box-shadow:0 3px 10px rgba(180,83,9,.16);transform:translateY(-1px);}
   .bd-chip:active{transform:translateY(0);}
