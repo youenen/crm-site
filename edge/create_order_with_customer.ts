@@ -246,7 +246,11 @@ serve(async (req) => {
         if (!activeSet.has(uid)) return bad(`业绩分配中存在不存在或已停用的员工`);
       }
 
-      const base = round2(totalAmount);
+      // 业绩基数 = 原价 − 换货抵扣（2026-12-19 与开单页口径对齐）
+      // 不能用 total_amount：那是「实收」，里面已经扣掉了积分抵现和抹零，
+      // 积分/抹零只是收款方式，不该压低业绩，否则开单页显示 9000、入库变成 8950。
+      // 回收款本来就不进 total_amount，所以这里天然不含回收。
+      const base = Math.max(0, round2(originalAmount - tradeInAmount));
       let allocated = 0;
       cleanCommissions.forEach(c => {
         const amt = round2(base * (c.commission_rate as number) / 100);
@@ -269,7 +273,8 @@ serve(async (req) => {
       cleanCommissions = [{
         staff_user_id: staffUserId,
         commission_rate: 100,
-        commission_amount: round2(totalAmount),
+        // 与上面同一口径：原价 − 换货，不含积分抵现 / 抹零 / 回收
+        commission_amount: Math.max(0, round2(originalAmount - tradeInAmount)),
         role: 'main',
       }];
     }
