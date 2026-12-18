@@ -482,7 +482,7 @@ function _sopAEnsureCss(){
 .sop-a-acts{grid-column:2;grid-row:1 / span 2;align-self:center;display:flex;gap:6px;justify-content:flex-end;flex-wrap:wrap;margin-top:0;}
 .sop-a-btn{padding:6px 11px;font-size:12px;line-height:1.25;border-radius:8px;border:1px solid var(--line);background:var(--white);color:var(--text-2);cursor:pointer;white-space:nowrap;transition:background .15s,border-color .15s,color .15s,filter .15s;}
 .sop-a-btn.primary{background:var(--brand);border-color:var(--brand);color:#fff;}
-.sop-a-btn.primary:hover{filter:brightness(.94);}
+.sop-a-btn.primary:hover{filter:brightness(.94);color:#fff;}
 .sop-a-btn.done{color:#137333;border-color:#c6e5cf;background:#eef8f1;}
 .sop-a-btn:hover{border-color:var(--brand);color:var(--brand);}
 .sop-a-btn.done:hover{background:#dcf3e4;border-color:#9fd9b4;color:#0f6b32;}
@@ -519,8 +519,10 @@ function _sopAEnsureCss(){
   .sop-a-card:hover{box-shadow:none;}
   .sop-a-card:hover .sop-a-go{transform:none;}
 }
-/* 分桶后：分组竖排，只有每组的卡片区在宽屏走两列 */
-@media (min-width:1440px){
+/* 分桶后：分组竖排，只有每组的卡片区在够宽时走两列。
+   1820 起才两列：待办页右栏常驻，1440 时每张卡只剩 330px，
+   客户名会被压成一个字、按钮也挤。单列时卡片能拿到 700+，读起来更顺。 */
+@media (min-width:1820px){
   #sopAssignedList .bk-body{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:10px;}
   .sop-a-card{margin-bottom:0;}
 }
