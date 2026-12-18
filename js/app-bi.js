@@ -1008,16 +1008,30 @@ async function renderWarnings(){
 }
 
 /** 分页拉全量（Supabase 单次默认最多返 1000 行，不翻页会漏人、
- *  而且 window._bdTotal 会被截成 1000，看着像「总共就 1000 个」） */
+ *  而且 window._bdTotal 会被截成 1000，看着像「总共就 1000 个」）
+ *  2026-12-19：销售顾问只看「归属自己」或「最近接待是自己」的寿星；
+ *  店长 / 超管看全店，不加这层过滤。 */
 async function _bdFetchAll(cols){
   const pageSize = 1000;
   const out = [];
+  const adminAll = typeof isAdmin === 'function' && isAdmin();
+  const myId = (typeof me !== 'undefined' && me && me.id) ? me.id : null;
+  // both = 归属或最近接待都算；owner = 只认归属（万一 last_visit_staff_id 这一列没建）
+  let scopeMode = (!adminAll && myId) ? 'both' : 'none';
   for(let from = 0; from < 20000; from += pageSize){
-    const res = await db.from(S.cust).select(cols)
-      .not('birthday', 'is', null)
-      .order('id', { ascending: true })
-      .range(from, from + pageSize - 1);
-    if(res.error) return { data: out, error: res.error };
+    let q = db.from(S.cust).select(cols).not('birthday', 'is', null);
+    if(scopeMode === 'both') q = q.or(`owner_id.eq.${myId},last_visit_staff_id.eq.${myId}`);
+    else if(scopeMode === 'owner') q = q.eq('owner_id', myId);
+    const res = await q.order('id', { ascending: true }).range(from, from + pageSize - 1);
+    if(res.error){
+      if(scopeMode === 'both' && /last_visit_staff_id/i.test(res.error.message || '')){
+        console.warn('寿星名单：last_visit_staff_id 不可用，改用「归属自己」过滤');
+        scopeMode = 'owner';
+        from -= pageSize;   // 退一页重来（for 的更新表达式会再加回去）
+        continue;
+      }
+      return { data: out, error: res.error };
+    }
     const rows = res.data || [];
     out.push(...rows);
     if(rows.length < pageSize) return { data: out, error: null };
@@ -1032,7 +1046,11 @@ async function _bdFetchAll(cols){
  *  并把错误原因留在 window._bdBoardErr 里，界面上会明确写出来。 */
 async function loadBirthdayBoard(){
   const now = Date.now();
-  if (window._bdBoard && now - (window._bdBoardAt || 0) < 5 * 60000) return window._bdBoard;
+  // 缓存按「谁在看」分开存：同一个浏览器换账号登录，不能把上一位的寿星名单端出来
+  const scopeKey = (typeof isAdmin === 'function' && isAdmin())
+    ? 'admin'
+    : ('u:' + ((typeof me !== 'undefined' && me && me.id) || 'anon'));
+  if (window._bdBoard && window._bdBoardKey === scopeKey && now - (window._bdBoardAt || 0) < 5 * 60000) return window._bdBoard;
   const FULL = 'id,name,phone,wechat_id,wechat_remark,wechat_channel,gender,birthday,owner_id,last_visit,rfm';
   const BASE = 'id,name,phone,gender,birthday,owner_id,last_visit,rfm';
   window._bdBoardErr = '';
@@ -1057,6 +1075,7 @@ async function loadBirthdayBoard(){
       .sort((a, b) => a.diff - b.diff);
     window._bdBoard = board;
     window._bdBoardAt = now;
+    window._bdBoardKey = scopeKey;
     return board;
   } catch (e) {
     window._bdBoardErr = (e && e.message) || String(e);
@@ -1449,7 +1468,7 @@ async function renderBirthdayBoard(){
         <div class="bd-head">
           <span class="bd-cake">🎂</span>
           <span class="bd-count">${today.length ? `今日寿星 ${today.length} 人` : `3 天内生日 ${soon.length} 人`}</span>
-          <span class="bd-tip">点卡片或头像看 360 画像 · 点「复制祝福」发话术</span>
+          <span class="bd-tip">${(typeof isAdmin === 'function' && isAdmin()) ? '点卡片或头像看 360 画像 · 点「复制祝福」发话术' : '只看归属你 / 最近接待是你的客户'}</span>
         </div>
         ${today.length ? `<div class="bd-today">${today.map(bigCard).join('')}</div>` : ''}
         ${soon.length ? `
