@@ -696,6 +696,6 @@ a:hover{opacity:.86;}
   .ab-card:hover{box-shadow:none;transform:none;}
   .profile-sop-row:hover{background:var(--warn-bg);border-color:#ffe082;box-shadow:none;transform:none;}
   .profile-sop-row:hover .psr-go{transform:none;color:var(--text-5);}
-  button:not(:disabled):hover{filter:none;}
+  button:not(:disabled):hover{filter:none;transform:none;box-shadow:none;}
   a:hover{opacity:1;}
 }
