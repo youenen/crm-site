@@ -467,35 +467,34 @@ function _sopAEnsureCss(){
   if(document.getElementById('sopAStyle')) return;
   const s = document.createElement('style');
   s.id = 'sopAStyle';
-  s.textContent = `
-#sopAssignedPanel{max-width:560px;margin:0 auto 20px;}
-.sop-a-card{display:flex;align-items:center;gap:10px;padding:9px 12px;border:1px solid var(--line-3);border-radius:10px;background:var(--white);margin-bottom:8px;cursor:pointer;transition:border-color .15s,box-shadow .15s;}
+  s.textContent = `#sopAssignedPanel{max-width:100%;margin:0 0 20px;}
+/* 列表行：第一行客户 / 归属 / 到期，第二行任务名 + 按钮靠右。
+   这样在宽屏两列（每列约 340px）里也不会把「复制并完成」挤到第三行去。 */
+.sop-a-card{display:grid;grid-template-columns:minmax(0,1fr) auto;align-items:center;gap:2px 10px;padding:9px 12px;border:1px solid var(--line-3);border-radius:10px;background:var(--white);margin-bottom:8px;cursor:pointer;transition:border-color .15s,box-shadow .15s;}
 .sop-a-card:hover{border-color:var(--brand);box-shadow:0 1px 6px rgba(26,115,232,.10);}
-.sop-a-main{flex:1;min-width:0;}
-.sop-a-title{display:flex;align-items:baseline;gap:8px;min-width:0;}
-.sop-a-cust{font-size:14px;font-weight:600;color:var(--text);cursor:pointer;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;}
+.sop-a-main{grid-column:1;grid-row:1;min-width:0;}
+.sop-a-title{display:flex;align-items:baseline;gap:8px;min-width:0;flex-wrap:wrap;}
+.sop-a-cust{font-size:14px;font-weight:600;color:var(--text);cursor:pointer;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;max-width:100%;}
 .sop-a-cust:hover{color:var(--brand);}
 .sop-a-due{font-size:12px;font-weight:500;white-space:nowrap;flex-shrink:0;}
 .sop-a-owner{font-size:12px;color:var(--brand);background:var(--brand-bg,#e8f0fe);border-radius:6px;padding:1px 6px;white-space:nowrap;flex-shrink:0;}
-.sop-a-sub{font-size:12px;color:var(--text-3);margin-top:2px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;}
-.sop-a-acts{display:flex;gap:6px;flex-shrink:0;}
-.sop-a-btn{padding:5px 9px;font-size:12px;line-height:1.25;border-radius:8px;border:1px solid var(--line);background:var(--white);color:var(--text-2);cursor:pointer;white-space:nowrap;}
+.sop-a-sub{grid-column:1;grid-row:2;font-size:12px;color:var(--text-3);margin-top:0;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;}
+.sop-a-acts{grid-column:1;grid-row:3;display:flex;gap:6px;justify-content:flex-end;flex-wrap:wrap;margin-top:5px;}
+.sop-a-btn{padding:6px 11px;font-size:12px;line-height:1.25;border-radius:8px;border:1px solid var(--line);background:var(--white);color:var(--text-2);cursor:pointer;white-space:nowrap;transition:background .15s,border-color .15s,color .15s,filter .15s;}
 .sop-a-btn.primary{background:var(--brand);border-color:var(--brand);color:#fff;}
 .sop-a-btn.primary:hover{filter:brightness(.94);}
 .sop-a-btn.done{color:#137333;border-color:#c6e5cf;background:#eef8f1;}
-.sop-a-more{text-align:center;font-size:12px;color:var(--brand);cursor:pointer;padding:6px 0;user-select:none;}
-.sop-a-go{color:var(--text-4);font-size:18px;line-height:1;flex-shrink:0;margin-left:-2px;}
-.sop-a-card:hover .sop-a-go{color:var(--brand);transform:translateX(2px);}
-.sop-a-go{transition:color .15s,transform .15s;}
-.sop-a-btn{transition:background .15s,border-color .15s,color .15s,filter .15s;}
-.sop-a-btn:hover{background:var(--bg-2);border-color:var(--brand);color:var(--brand);}
+.sop-a-btn:hover{border-color:var(--brand);color:var(--brand);}
 .sop-a-btn.done:hover{background:#dcf3e4;border-color:#9fd9b4;color:#0f6b32;}
-.sop-a-more{border-radius:8px;transition:background .15s,color .15s;}
+.sop-a-go{grid-column:2;grid-row:1 / span 3;align-self:center;color:var(--text-4);font-size:18px;line-height:1;flex-shrink:0;transition:color .15s,transform .15s;}
+.sop-a-card:hover .sop-a-go{color:var(--brand);transform:translateX(2px);}
+.sop-a-more{text-align:center;font-size:12px;color:var(--brand);cursor:pointer;padding:8px 0;user-select:none;border-radius:8px;transition:background .15s,color .15s;}
 .sop-a-more:hover{background:#eef3fe;color:var(--brand-dark,#1557b0);}
+/* 复制完：整行变绿，下面长出「打开微信 / 打开企业微信 / 再复制一次」 */
 .sop-a-card.copied{display:block;background:#f4fbf6;border-color:#c6e5cf;cursor:default;}
 .sop-a-card.copied:hover{border-color:#c6e5cf;box-shadow:none;}
-.sop-a-copied-note{font-size:12.5px;color:#137333;font-weight:600;line-height:1.55;word-break:break-all;}
-.sop-a-card.copied .sop-a-acts{display:flex;flex-wrap:wrap;gap:8px;margin-top:9px;justify-content:flex-start;}
+.sop-a-copied-note{font-size:12.5px;color:#137333;font-weight:600;line-height:1.55;}
+.sop-a-card.copied .sop-a-acts{display:flex;flex-wrap:wrap;gap:8px;margin-top:9px;justify-content:flex-start;grid-row:auto;}
 .sop-a-jump{padding:7px 13px;font-size:12.5px;border-radius:8px;text-decoration:none;font-weight:600;white-space:nowrap;line-height:1.4;text-align:center;box-sizing:border-box;}
 .sop-a-jump.wx{background:var(--wechat);color:#fff;}
 .sop-a-jump.wx:hover{filter:brightness(.94);}
@@ -503,26 +502,14 @@ function _sopAEnsureCss(){
 .sop-a-jump.wxw:hover{filter:brightness(.94);}
 .sop-a-jump.re{border:1px solid var(--line);background:#fff;color:var(--text-2);cursor:pointer;}
 .sop-a-jump.re:hover{border-color:var(--brand);color:var(--brand);}
-@media (max-width:560px){
-  .sop-a-card.copied .sop-a-jump{flex:1 1 calc(50% - 4px);}
-  .sop-a-card.copied .sop-a-jump.re{flex:1 1 100%;}
-}
-/* 手机竖屏：一行放不下「客户 + 归属 + 到期 + 两个按钮」，改成上下两行，
-   名字和日期不再被按钮压掉 */
-@media (max-width:560px){
-  .sop-a-card{flex-wrap:wrap;align-items:flex-start;}
-  .sop-a-card .sop-a-main{flex:1 1 100%;}
-  .sop-a-card .sop-a-acts{width:100%;margin-top:8px;}
-  .sop-a-card .sop-a-btn{flex:1 1 auto;text-align:center;padding:8px 10px;font-size:12.5px;}
-  .sop-a-card .sop-a-go{display:none;}
-  .sop-a-title{flex-wrap:wrap;gap:6px;}
-  .sop-a-cust{white-space:normal;}
-  .sop-a-sub{white-space:normal;}
-}
 #sopAFilterBar input,#sopAFilterBar select{transition:border-color .15s,box-shadow .15s;}
 #sopAFilterBar input:focus,#sopAFilterBar select:focus{outline:none;border-color:var(--brand);box-shadow:0 0 0 3px rgba(26,115,232,.12);}
 #sopAFilterBar label:hover input,#sopAFilterBar label:hover span{color:var(--brand);}
 @media (max-width:560px){
+  .sop-a-card.copied .sop-a-jump{flex:1 1 calc(50% - 4px);}
+  .sop-a-card.copied .sop-a-jump.re{flex:1 1 100%;}
+  .sop-a-btn{padding:8px 12px;font-size:12.5px;}
+  .sop-a-acts{justify-content:flex-start;}
   .sop-a-foot{display:grid!important;grid-template-columns:1fr 1fr;gap:8px;}
   .sop-a-foot>*{width:100%;text-align:center;box-sizing:border-box;}
   .sop-a-foot>.wide{grid-column:1/-1;}
@@ -532,11 +519,11 @@ function _sopAEnsureCss(){
   .sop-a-card:hover .sop-a-go{transform:none;}
 }
 @media (min-width:1200px){
-  #sopAssignedPanel{max-width:880px;}
-  #sopAssignedList{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:8px;}
+  #sopAssignedList{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:10px;}
   .sop-a-card{margin-bottom:0;}
   .sop-a-more{grid-column:1/-1;}
-}`;
+}
+`;
   document.head.appendChild(s);
 }
 

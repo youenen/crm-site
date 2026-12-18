@@ -596,8 +596,10 @@ body.app-booting #loginPage{display:flex!important}
     align-items:start;
   }
   #page-remind .chart-panel{max-width:none !important;margin:0 !important;}
-  #sopAssignedPanel{grid-column:1;grid-row:1 / span 2;}
-  #broadcastPanel{grid-column:2;}
+  #sopAssignedPanel{grid-column:1;grid-row:1;}
+  /* 右栏（待办提醒 + 群发）用一列竖排，自己算高度：
+     左边 SOP 列表点「展开」变多高都不会把群发挤到页面中间去 */
+  #page-remind .rem-side{grid-column:2;grid-row:1;display:flex;flex-direction:column;gap:18px;align-self:start;min-width:0;}
 }
 
 /* ===== 「我的待办」未完成数角标（侧栏 / 更多面板 / 底栏） ===== */
