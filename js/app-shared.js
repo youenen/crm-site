@@ -836,13 +836,36 @@ const ANNIV_PRE_SCRIPT     = '您好，您的纪念日临近，我们为您提�
 const ANNIV_DAY_SCRIPT     = '纪念日快乐！感谢一路相伴，店里为您准备了专属关怀礼，欢迎到店领取。';
 const SLEEP_WAKE_SCRIPT    = '好久不见，最近店里上了不少新款，为您留了一份专属礼遇，有空来看看呀~';
 
+/** 称呼兜底（没加载 app-order-ai.js 时用） */
+function _bdCall(name, gender){
+  const nm = String(name || '').trim();
+  if(!nm) return '您';
+  const surname = nm.charAt(0);
+  if(gender === '女') return surname + '姐';
+  if(gender === '男') return nm.length >= 3 ? surname + '先生' : surname + '哥';
+  return nm.length <= 3 ? nm : '您';
+}
+
+/** 量词：手链说「条」、戒指说「枚」，说错一眼假 */
+const _BD_MEASURE = [['手链','条'],['手镯','只'],['戒指','枚'],['项链','条'],['耳钉','对'],['耳环','对'],['吊坠','个'],['金条','根'],['转运珠','颗'],['镯','只'],['戒','枚'],['链','条'],['坠','个'],['珠','颗'],['耳','对']];
+function _bdMeasure(item){
+  const s = String(item || '');
+  for(const [k, v] of _BD_MEASURE) if(s.includes(k)) return v;
+  return '件';
+}
+
 /**
- * 生日祝福话术生成器（2026-12-17）
- * 不再是「一条文案发所有人」，按客户的性别、上次买的品类、多久没到店，
- * 拼出三种语气的版本，销售点一下就能复制去发微信。
+ * 生日祝福话术生成器（2026-12-17 首版，2026-12-18 重写）
  *
- * @param {object} c     客户对象（至少要有 name，可选 gender/last_visit/birthday）
- * @param {object} opt   { days: 距生日天数(0=今天), lastItem: 上次买的品类, storeName }
+ * 不再「一条文案发全店」。现在的做法：
+ *   ① 先分场景：今天 / 提前 N 天 × 有上次购买 / 很久没来（≥120 天）/ 信息很少
+ *   ② 每个场景 3 句，重要客户（核心/重要/VIP）再多一句更亲近的
+ *   ③ 同一客户稳定命中同一句（按 id 做种子），换客户才换语气——
+ *      每次刷新都随机换一句反而像机器人在试模板
+ *   ④ 语气基调：短、像人说话、只留一句轻邀约，不硬推销
+ *
+ * @param {object} c     客户对象（name/gender/last_visit/rfm 可选）
+ * @param {object} opt   { days: 距生日天数(0=今天), lastItem: 上次买的品类, rfm, storeName, variant }
  * @returns {string}
  */
 function buildBlessingScript(c, opt) {
@@ -850,39 +873,57 @@ function buildBlessingScript(c, opt) {
   const cust = c || {};
   const name = String(cust[S.cName] || cust.name || '').trim();
   const gender = String(cust.gender || '');
-  // 称呼：张姐 / 李先生；姓名不全就直接用「您」
-  let call = '您';
-  if (name) {
-    const surname = name.length <= 2 ? name.charAt(0) : name.slice(0, 1);
-    const isLady = gender === '女' || (!gender && false);
-    call = isLady ? `${surname}姐` : (gender === '男' ? `${surname}哥` : `${name}`);
-    if (gender === '男' && name.length >= 3) call = `${surname}先生`;
-  }
+  const call = (typeof _aiSalutation === 'function') ? _aiSalutation(name, gender) : _bdCall(name, gender);
   const store = opt.storeName || '周大福双塔路店';
-  const meName = (typeof me !== 'undefined' && me && isSales()) ? (me[S.sName] || '') : '';
-  const intro = meName ? `我是${store}的${meName}。` : '';
+  const meName = (typeof me !== 'undefined' && me && typeof isSales === 'function' && isSales()) ? (me[S.sName] || '') : '';
+  const intro = meName ? `我是${store}的${meName}，` : '';
   const lastVisit = cust[S.cLast] || cust.last_visit;
   const daysSince = lastVisit ? Math.floor((Date.now() - new Date(lastVisit).getTime()) / 86400000) : null;
   const item = String(opt.lastItem || '').trim();
-  const isToday = opt.days === 0 || opt.days == null;
+  const thing = item ? `那${_bdMeasure(item)}${item}` : '';
+  const isToday = (opt.days == null) || Number(opt.days) === 0;
+  const n = Math.max(1, Math.round(Number(opt.days) || 0));
+  const rfm = String(opt.rfm || cust.rfm || cust['RFM'] || '');
+  const isVip = /核心|重要|VIP|金卡|钻石/i.test(rfm);
+  const far = daysSince != null && daysSince >= 120;
+  const bank = [];
 
-  // ① 生日当天：短、真诚、不推销
   if (isToday) {
     if (item) {
-      return `${call}，祝您生日快乐！${intro}上次您挑的${item}戴着还顺吗？生日月回来可以免费清洗保养，我给您留着位置。`;
+      bank.push(`${call}，生日快乐！今天想起您了。上次您挑的${thing}还喜欢吧？生日月过来我帮您免费清洗保养一次，顺带看看新到的款，位置我给您留着。`);
+      bank.push(`${call}，祝您生日快乐！新的一岁，愿您被生活温柔对待。${intro}店里给寿星备了份小心意，不着急，哪天路过进来拿就行。`);
+      bank.push(`${call}，生日快乐！不打扰您过节，就说一句真心的：一年比一年顺。生日礼我给您留着，什么时候方便什么时候来。`);
+    } else if (far) {
+      bank.push(`${call}，生日快乐！算了算有 ${daysSince} 天没见您了，不知道最近忙不忙。今天先祝您顺顺当当，有空回店里坐坐，我还记得您喜欢什么样的。`);
+      bank.push(`${call}，今天是您生日，先祝您生日快乐。好久没见，不推销，就想说声祝福。要是首饰想做次保养，随时来，我给您排个不用等的时段。`);
+      bank.push(`${call}，生日快乐！这一年辛苦了。生日月给自己挑点什么也好，什么都不买也行，进来喝杯茶我都高兴。`);
+    } else {
+      bank.push(`${call}，生日快乐！${intro}没什么事，就想跟您说声祝福：新的一岁，平安、健康、心里踏实。店里有份生日小礼，您哪天方便过来拿就好。`);
+      bank.push(`${call}，今天您生日，先祝您生日快乐！愿这一年少操心、多开心。生日礼我给您留着，随时来取，不用特意挑日子。`);
+      bank.push(`${call}，生日快乐！认识您挺开心的，谢谢您一直照顾生意。生日月到店有份专属礼遇，您有空时言语一声，我提前备好。`);
     }
-    if (daysSince != null && daysSince >= 90) {
-      return `${call}，生日快乐！${intro}好久没见您了（上次到店是${daysSince}天前），生日月回来看看新款吧，给您留了专属优惠。`;
+    if (isVip) bank.push(`${call}，生日快乐！您是我们最念着的老朋友，这天必须亲自说句祝福。专属礼遇已经给您备好，您定个时间，我等着您。`);
+  } else {
+    if (item) {
+      bank.push(`${call}，还有 ${n} 天就是您的生日，先提前说声生日快乐！生日月到店能免费给${thing}做次保养，还能用上生日工费礼，您看哪天方便，我提前留位置。`);
+      bank.push(`${call}，提前祝您生日快乐，还有 ${n} 天。我记着您上次挑的${thing}，生日月正好过来保养翻新一下，顺手看看新到的款，不催您买。`);
+    } else if (far) {
+      bank.push(`${call}，您的生日还有 ${n} 天，提前祝您生日快乐！好久没见您了，趁生日月回来看看？我留了份小心意，时间您定，我配合。`);
+      bank.push(`${call}，还有 ${n} 天就生日啦，先提前道声祝福。这段时间要是有首饰想保养、改圈，趁生日月一块儿过来，我帮您弄好。`);
+    } else {
+      bank.push(`${call}，还有 ${n} 天就是您生日，先提前祝您生日快乐！店里给寿星备了小心意，我先帮您留一份，您哪天空了过来拿。`);
+      bank.push(`${call}，提前祝您生日快乐，还有 ${n} 天。生日月的礼遇我给您记着了，等您有空过来，不着急。`);
+      bank.push(`${call}，您的生日快到了（还有 ${n} 天），先提前道一声祝福。生日礼我放在柜台，您什么时候方便什么时候来。`);
     }
-    return `${call}，祝您生日快乐！愿您新的一岁平安喜乐、所愿皆成。${intro}店里给寿星备了生日礼遇，您哪天方便过来坐坐，我给您留着。`;
+    if (isVip) bank.push(`${call}，还有 ${n} 天就是您生日，提前祝您生日快乐！老朋友的生日我们记着，专属礼遇已备好，您定时间我候着。`);
   }
 
-  // ② 生日前几天：邀约到店，给个理由
-  const n = opt.days || 3;
-  if (item) {
-    return `${call}，还有 ${n} 天就是您的生日啦，提前祝您生日快乐！${intro}生日月到店可以免费清洗保养${item}，也能叠加生日工费礼，您看哪天方便，我提前给您约好。`;
-  }
-  return `${call}，还有 ${n} 天就是您的生日，提前祝您生日快乐！${intro}店里给寿星准备了专属礼遇，我先帮您留一份，您哪天方便过来？`;
+  // 稳定轮换：同一客户固定命中同一句，换客户才换语气
+  const seedStr = String(cust.id || name || 'x');
+  let seed = 0;
+  for (let i = 0; i < seedStr.length; i++) seed = (seed * 31 + seedStr.charCodeAt(i)) % 100000;
+  const idx = (opt.variant != null) ? (Math.abs(Number(opt.variant)) % bank.length) : (seed % bank.length);
+  return bank[idx] || bank[0];
 }
 
 /**

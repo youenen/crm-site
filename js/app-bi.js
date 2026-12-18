@@ -1033,8 +1033,8 @@ async function _bdFetchAll(cols){
 async function loadBirthdayBoard(){
   const now = Date.now();
   if (window._bdBoard && now - (window._bdBoardAt || 0) < 5 * 60000) return window._bdBoard;
-  const FULL = 'id,name,phone,wechat_id,wechat_remark,wechat_channel,gender,birthday,owner_id,last_visit';
-  const BASE = 'id,name,phone,gender,birthday,owner_id';
+  const FULL = 'id,name,phone,wechat_id,wechat_remark,wechat_channel,gender,birthday,owner_id,last_visit,rfm';
+  const BASE = 'id,name,phone,gender,birthday,owner_id,last_visit,rfm';
   window._bdBoardErr = '';
   window._bdTotal = 0;
   try {
@@ -1224,7 +1224,7 @@ function copyBirthdayWish(cid){
   const rec = (window._bdRecMap || {})[String(cid)] || {};
   const d = (window._bdDiffMap || {})[String(cid)];
   const txt = (typeof buildBlessingScript === 'function')
-    ? buildBlessingScript(rec, { days: d == null ? 0 : d })
+    ? buildBlessingScript(rec, { days: d == null ? 0 : d, rfm: rec.rfm || rec['RFM'] })
     : (typeof BIRTHDAY_DAY_SCRIPT !== 'undefined' ? BIRTHDAY_DAY_SCRIPT : '生日快乐！');
   const ok = (typeof copyTextSync === 'function') ? copyTextSync(txt) : false;
   if (ok) {
