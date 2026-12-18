@@ -1310,6 +1310,31 @@ function _bdEnsureCss(){
   .bd-chip-l2 .bd-wx{flex:1 1 auto;min-width:0;}
   .bd-chip-ch{font-style:normal;opacity:.85;font-weight:500;}
   .bd-more{font-size:11px;color:var(--text-4);margin-top:8px;}
+  /* ---------- 悬停反馈（2026-12-19）：卡片、头像、电话/微信、按钮都要有回应 ---------- */
+  .bd-card{transition:border-color .15s ease,box-shadow .15s ease,transform .15s ease;}
+  .bd-card:hover{border-color:#fca5a5;box-shadow:0 4px 14px rgba(220,38,38,.16);transform:translateY(-1px);}
+  .bd-card:active{transform:translateY(0);box-shadow:0 1px 4px rgba(220,38,38,.12);}
+  .bd-ava{transition:box-shadow .15s ease,filter .15s ease;}
+  .bd-card:hover .bd-ava{box-shadow:0 0 0 3px rgba(220,38,38,.18);}
+  .bd-ph,.bd-wx{border-radius:6px;padding:0 3px;margin:0 -3px;transition:background .15s ease,color .15s ease;}
+  .bd-ph:hover{background:#fee2e2;color:#b91c1c;}
+  .bd-wx:hover{background:#e8f0fe;color:#1a73e8;}
+  .bd-act{transition:filter .15s ease,background .15s ease,border-color .15s ease,transform .15s ease,box-shadow .15s ease;}
+  .bd-copy:hover{filter:brightness(.92);transform:translateY(-1px);box-shadow:0 3px 10px rgba(220,38,38,.28);}
+  .bd-copy:active{transform:translateY(0);box-shadow:none;}
+  .bd-assign:hover{background:#fef2f2;border-color:#fca5a5;transform:translateY(-1px);}
+  .bd-assign:active{transform:translateY(0);}
+  .bd-done:hover{transform:none;box-shadow:none;}
+  .bd-chip{transition:border-color .15s ease,box-shadow .15s ease,transform .15s ease;}
+  .bd-chip:hover{border-color:#f59e0b;box-shadow:0 3px 10px rgba(180,83,9,.16);transform:translateY(-1px);}
+  .bd-chip:active{transform:translateY(0);}
+  .bd-chip:hover .bd-chip-nm{color:#b45309;}
+  .bd-mini{transition:background .15s ease,border-color .15s ease,color .15s ease;}
+  .bd-mini:hover{background:#fef3c7;border-color:#f59e0b;color:#92400e;}
+  .bd-mini.bd-done:hover{background:#ecfdf5;border-color:#a7f3d0;color:#047857;}
+  @media (hover:none){
+    .bd-card:hover,.bd-chip:hover,.bd-copy:hover,.bd-assign:hover{transform:none;box-shadow:none;}
+  }
   @media (max-width:640px){
     .bd-panel{padding:12px;border-radius:12px;}
     .bd-head{gap:6px;margin-bottom:10px;}

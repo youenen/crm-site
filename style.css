@@ -613,3 +613,21 @@ body.app-booting #loginPage{display:flex!important}
 .sidebar.collapsed .nav-item .nav-badge{
   position:absolute;top:8px;right:12px;min-width:8px;height:8px;padding:0;border-radius:50%;font-size:0;line-height:0;
 }
+
+/* =================================================================
+   悬停反馈统一（2026-12-19）
+   「我的待办」提醒卡、驾驶舱异常监控卡：鼠标移上去要有回应，
+   但卡片本身不可点，所以只做轻微浮起 + 投影，不加 pointer 光标。
+   ================================================================= */
+.rem-card{transition:border-color .15s ease,box-shadow .15s ease;}
+.rem-card:hover{border-color:#c7d8f5;box-shadow:0 3px 12px rgba(26,115,232,.10);}
+.rem-card:hover .link-btn.danger{background:rgba(217,48,37,.08);}
+
+.sop-card.danger{transition:box-shadow .15s ease,transform .15s ease;}
+.sop-card.danger:hover{box-shadow:0 4px 14px rgba(217,48,37,.13);transform:translateY(-1px);}
+.sop-card.danger:hover .sop-cust-link{text-decoration:underline;}
+
+@media (hover:none){
+  .rem-card:hover{box-shadow:none;}
+  .sop-card.danger:hover{transform:none;box-shadow:0 1px 4px rgba(0,0,0,.04);}
+}

@@ -442,7 +442,7 @@ function renderReminderList(){
     const dueText = r.due_date ? dateStr(r.due_date) + (overdue ? ' · 已逾期' : (r.due_date === today ? ' · 今天到期' : '')) : '无日期';
     const doneStyle = r.is_done ? 'opacity:.55;' : '';
     const statusTag = r.is_done ? `<span class="tag" style="background:var(--success-bg);color:#137333;">已完成</span>` : `<span class="tag tag-source">${esc(r.type||'其他')}</span>`;
-    return `<div style="display:flex;align-items:center;gap:10px;padding:12px;border:1px solid var(--line-3);border-radius:10px;margin-bottom:10px;background:var(--white);${doneStyle}">
+    return `<div class="rem-card" style="display:flex;align-items:center;gap:10px;padding:12px;border:1px solid var(--line-3);border-radius:10px;margin-bottom:10px;background:var(--white);${doneStyle}">
 <label style="flex-shrink:0;display:flex;align-items:center;cursor:pointer;" title="${r.is_done?'点击恢复为未完成':'点击标记完成（留痕不删除）'}"><input type="checkbox" ${r.is_done?'checked':''} onchange="toggleReminder(${r.id},this.checked)" style="width:18px;height:18px;"></label>
 <div style="flex:1;min-width:0;">
   <div style="font-weight:600;font-size:14px;color:var(--text);${r.is_done?'text-decoration:line-through;':''}">${esc(r.title)}</div>
@@ -485,7 +485,20 @@ function _sopAEnsureCss(){
 .sop-a-btn.done{color:#137333;border-color:#c6e5cf;background:#eef8f1;}
 .sop-a-more{text-align:center;font-size:12px;color:var(--brand);cursor:pointer;padding:6px 0;user-select:none;}
 .sop-a-go{color:var(--text-4);font-size:18px;line-height:1;flex-shrink:0;margin-left:-2px;}
-.sop-a-card:hover .sop-a-go{color:var(--brand);}
+.sop-a-card:hover .sop-a-go{color:var(--brand);transform:translateX(2px);}
+.sop-a-go{transition:color .15s,transform .15s;}
+.sop-a-btn{transition:background .15s,border-color .15s,color .15s,filter .15s;}
+.sop-a-btn:hover{background:var(--bg-2);border-color:var(--brand);color:var(--brand);}
+.sop-a-btn.done:hover{background:#dcf3e4;border-color:#9fd9b4;color:#0f6b32;}
+.sop-a-more{border-radius:8px;transition:background .15s,color .15s;}
+.sop-a-more:hover{background:#eef3fe;color:var(--brand-dark,#1557b0);}
+#sopAFilterBar input,#sopAFilterBar select{transition:border-color .15s,box-shadow .15s;}
+#sopAFilterBar input:focus,#sopAFilterBar select:focus{outline:none;border-color:var(--brand);box-shadow:0 0 0 3px rgba(26,115,232,.12);}
+#sopAFilterBar label:hover input,#sopAFilterBar label:hover span{color:var(--brand);}
+@media (hover:none){
+  .sop-a-card:hover{box-shadow:none;}
+  .sop-a-card:hover .sop-a-go{transform:none;}
+}
 @media (min-width:900px){
   #sopAssignedPanel{max-width:880px;}
   #sopAssignedList{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:8px;}
