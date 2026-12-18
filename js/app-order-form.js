@@ -248,7 +248,7 @@ async function openAddOrder(preselectCustId = null, orderId = null, isPreFilled 
         addOrderItemRow();
         const row = document.getElementById(`oItem_${_orderItemIdx - 1}`);
         row.querySelector('.oi-name').value = it.product_name;
-        row.querySelector('.oi-model').value = it.product_moldno || '';
+        row.querySelector('.oi-model').value = it.product_moldno || 'ZM';
         row.querySelector('.oi-mode').value = it.pricing_mode;
 
         if (it.pricing_mode === 'weight') {
@@ -280,7 +280,7 @@ async function openAddOrder(preselectCustId = null, orderId = null, isPreFilled 
           addOrderItemRow();
           const row = document.getElementById(`oItem_${_orderItemIdx - 1}`);
           row.querySelector('.oi-name').value = it.product_name || '';
-          row.querySelector('.oi-model').value = it.product_moldno || '';
+          row.querySelector('.oi-model').value = it.product_moldno || 'ZM';
           row.querySelector('.oi-mode').value = it.pricing_mode || 'piece';
           if (it.pricing_mode === 'weight') {
             onPricingModeChange(row.querySelector('.oi-mode'));
@@ -330,7 +330,7 @@ function addOrderItemRow() {
 
     <div class="fg" style="flex:1.5;min-width:120px;margin:0;">
       <label>商品牌仔/模号</label>
-      <input class="oi-model" placeholder="如：GZ-001" oninput="autoModeFromModel(this)">
+      <input class="oi-model" value="ZM" placeholder="中央模号 ZM…" onfocus="modelCaretEnd(this)" oninput="autoModeFromModel(this)">
     </div>
     <div class="fg" style="flex:1;min-width:110px;margin:0;">
       <label>计价方式</label>
@@ -631,6 +631,17 @@ function onOrderCustChange() {
 }
 
 /* ================== 提交订单 ================== */
+/**
+ * 模号输入框预置了 ZM（中央模号都是以 ZM 开头），
+ * 点进来时光标直接落到 ZM 后面，免得销售在 ZM 前面敲成 "Z9M123"。
+ */
+function modelCaretEnd(el) {
+  try {
+    const v = String(el.value || '');
+    if (/^ZM$/i.test(v)) el.setSelectionRange(v.length, v.length);
+  } catch (e) { /* 某些输入类型不支持 setSelectionRange，忽略 */ }
+}
+
 function collectOrderItemsFromDOM(containerSelector = '#orderItemsContainer > div[id^="oItem_"]') {
   const rows = document.querySelectorAll(containerSelector);
   const items = [];
@@ -638,7 +649,9 @@ function collectOrderItemsFromDOM(containerSelector = '#orderItemsContainer > di
 
   for (const row of rows) {
     const name = (row.querySelector('.oi-name')?.value || '').trim();
-    const model = row.querySelector('.oi-model')?.value?.trim() || null;
+    const modelRaw = (row.querySelector('.oi-model')?.value || '').trim();
+    // 模号框预置了 ZM，销售没敲字就提交时不能把光秃秃的 ZM 存成模号
+    const model = /^ZM$/i.test(modelRaw) ? null : (modelRaw || null);
     const mode = row.querySelector('.oi-mode')?.value || 'piece';
 
     if (!name) { toast('请填写所有商品名称，不能全部为空格', 'error'); return null; }
