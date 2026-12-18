@@ -537,6 +537,7 @@ async function loadSopAssigned(){
   const adminAll = typeof isAdmin === 'function' && isAdmin();
   if(!adminAll && !isSales()){ panel.style.display = 'none'; return; }   // 财务没有 sop_tasks 权限，直接不显示
   _sopAEnsureCss();
+  await _sopLoadWarnHour();
   // 口径 = 驾驶舱 SOP 看板：RLS 已经限定了「客户归属我 / 最近接待是我 / 指派给我」，
   // 这里不再自己加 assignee 过滤，否则会漏掉引擎按客户归属派给销售的任务。
   let q = db.from('sop_tasks')
@@ -665,6 +666,7 @@ function sopAFilterChanged(){
 
 function renderSopAssigned(){
   const box = document.getElementById('sopAssignedList'); if(!box) return;
+  const railBox = document.getElementById('sopFocusRail');
   const today = todayLocal();
   const adminAll = typeof isAdmin === 'function' && isAdmin();
   const kwEl = document.getElementById('sopASearch');
@@ -692,6 +694,7 @@ function renderSopAssigned(){
   const cardOf = t => {
     const overdue = t.task_date && t.task_date < today;
     const isToday = t.task_date === today;
+    const _urg = sopUrgentBadge(t, today);
     const dueColor = overdue ? '#d93025' : (isToday ? '#e37400' : '#80868b');
     const dueText = t.task_date ? (overdue ? dateStr(t.task_date) + ' 逾期' : (isToday ? '今天到期' : dateStr(t.task_date))) : '无日期';
     let ownerName = '';
@@ -703,12 +706,12 @@ function renderSopAssigned(){
     const copyBtn = rawScript
       ? `<button class="sop-a-btn primary" title="复制话术并标记完成" onclick="event.stopPropagation();sopAssignedCopy('${t.id}','list')">📋 复制并完成</button>`
       : '';
-    return `<div class="sop-a-card" data-task-id="${t.id}" onclick="if(event.target.closest('button')) return; openSopTaskDetail('${t.id}')" title="点开看任务详情">
+    return `<div class="sop-a-card ${sopUrgentCls(t, today)}" data-task-id="${t.id}" onclick="if(event.target.closest('button')) return; openSopTaskDetail('${t.id}')" title="点开看任务详情">
   <div class="sop-a-main">
     <div class="sop-a-title">
       <span class="sop-a-cust" title="打开客户档案" onclick="event.stopPropagation();openProfile('${t.customer_id}')">${esc(t.customer_name || '未填客户')}</span>
       ${ownerName ? `<span class="sop-a-owner">👤 ${esc(ownerName)}</span>` : ''}
-      <span class="sop-a-due" style="color:${dueColor};">${dueText}</span>
+      ${_urg.html || `<span class="sop-a-due" style="color:${dueColor};">${dueText}</span>`}
     </div>
     <div class="sop-a-sub" title="${esc(t.task_name || '')}">${esc(t.task_name || 'SOP 任务')}</div>
   </div>
@@ -720,6 +723,23 @@ function renderSopAssigned(){
 </div>`;
   };
 
+  // 「今天必须先做」：只放 p0，最多 3 条——销售一天先保这几件，做完再看下面
+  if(railBox){
+    const focus = sopFocusRows(rows, today, 3);
+    railBox.innerHTML = focus.length ? `<div class="focus-rail">
+      <div class="focus-head">🔥 今天必须先做 <b>${focus.length}</b> 件<span class="focus-sub">按紧急性排的，做完这段再看下面</span></div>
+      ${focus.map((t, i) => {
+        const raw = String(t.script_snippet || '').replace(/^【[^】]*】\s*/, '').trim();
+        const why = _sopOverdueHours(t) >= 24 ? '已拖 ' + _sopOverdueText(_sopOverdueHours(t)) : (_isEventTaskName(t.task_name) ? '今天生日/纪念' : '今天到期');
+        return `<div class="focus-row" onclick="openSopTaskDetail('${t.id}')" title="点开看任务详情">
+          <span class="focus-idx">${i + 1}</span>
+          <div class="focus-main"><b>${esc(t.customer_name || '未填客户')}</b> · ${esc(t.task_name || 'SOP 任务')} · <span class="focus-why">${esc(why)}</span></div>
+          ${raw ? `<button class="sop-a-btn primary" onclick="event.stopPropagation();sopAssignedCopy('${t.id}','list')">📋 复制并完成</button>` : ''}
+        </div>`;
+      }).join('')}
+    </div>` : '';
+  }
+
   // 搜索 / 只看逾期时回到平铺：这时候是「找那一条」，不再按日子分组
   if(kw || onlyOverdue){
     bkRender('todoSop', box, [{ key:'flat', icon:'🔎', label:'筛选结果', rows:rows.slice(), hint:'' }], cardOf, { limit: rows.length });
@@ -729,14 +749,7 @@ function renderSopAssigned(){
   // 平时分桶（2026-12-19）：逾期 → 今天 → 3 天内 → 7 天内 → 更晚 / 无日期，每组最多 3 条
   const groups = bucketByDue(rows, t => t.task_date, {
     today,
-    cmp: (a, b) => {
-      const da = String(a.task_date || '9999-12-31'), dbt = String(b.task_date || '9999-12-31');
-      if (da !== dbt) return da < dbt ? -1 : 1;
-      const ea = /生日|纪念/.test(String(a.task_name || '')) ? 0 : 1;
-      const eb = /生日|纪念/.test(String(b.task_name || '')) ? 0 : 1;
-      if (ea !== eb) return ea - eb;
-      return new Date(a.created_at || 0) - new Date(b.created_at || 0);
-    }
+    cmp: (a, b) => sopUrgentCmp(a, b, today)
   });
   bkRender('todoSop', box, groups, cardOf, { limit: 3 });
 }

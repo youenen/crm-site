@@ -446,7 +446,65 @@ function _bkEnsureCss(){
 .bk-today .bk-num{background:#fff7ed;color:#b45309;}
 .bk-done .bk-title{color:var(--text-4);}
 .bk-done .bk-num{background:var(--success-bg,#eef8f1);color:#137333;}
-@media (hover:none){.bk-toggle:hover{background:none;}}`;
+@media (hover:none){.bk-toggle:hover{background:none;}}
+/* 急度信号（2026-12-19）：左色条 + 角标，销售不读字也知道先做哪条 */
+.sop-urg{display:inline-flex;align-items:center;gap:3px;font-size:11px;font-weight:700;padding:2px 8px;border-radius:10px;white-space:nowrap;line-height:1.5;}
+.sop-urg-p0{background:#dc2626;color:#fff;box-shadow:0 1px 4px rgba(220,38,38,.28);}
+.sop-urg-p1{background:#fff7ed;color:#b45309;border:1px solid #fde3bd;}
+/* 待办列表行：左侧 4px 色条，列表里最容易"扫"的一种信号 */
+.sop-a-card.urg-p0{border-left:4px solid #dc2626;background:#fffafa;}
+.sop-a-card.urg-p1{border-left:4px solid #f59e0b;}
+.sop-a-card.urg-p0:hover{border-color:#dc2626;border-left-color:#dc2626;}
+/* 驾驶舱卡片：内阴影当色条，不破坏原有左下角任务色条 */
+.sop-card.urg-p0{box-shadow:inset 4px 0 0 #dc2626;}
+.sop-card.urg-p1{box-shadow:inset 4px 0 0 #f59e0b;}
+.sop-card.urg-p0 .sop-script{border-left-color:#dc2626;}
+/* 店长：待派徽标 */
+.sop-todo-badge{display:inline-flex;align-items:center;gap:3px;font-size:10.5px;font-weight:700;padding:2px 8px;border-radius:10px;background:#fef2f2;color:#b91c1c;border:1px solid #fecaca;white-space:nowrap;}
+.sop-todo-badge.mine{background:#f5f3ff;color:#6d28d9;border-color:#ddd6fe;}
+
+/* 「今天必须先做」聚焦条 */
+#sopFocusRail{margin:0 0 14px;}
+#sopFocusRail:empty{display:none;margin:0;}
+.focus-rail{border:1px solid #fecaca;background:#fff8f8;border-radius:12px;padding:10px 12px 11px;}
+.focus-head{display:flex;align-items:baseline;gap:8px;flex-wrap:wrap;font-size:12.5px;font-weight:700;color:#b91c1c;margin-bottom:8px;}
+.focus-head .focus-sub{font-size:11px;font-weight:400;color:var(--text-3);}
+.focus-row{display:flex;align-items:center;gap:9px;padding:7px 8px;border-radius:9px;background:#fff;border:1px solid #fee2e2;cursor:pointer;transition:border-color .15s,box-shadow .15s;}
+.focus-row+.focus-row{margin-top:6px;}
+.focus-row:hover{border-color:#dc2626;box-shadow:0 1px 6px rgba(220,38,38,.12);}
+.focus-idx{flex-shrink:0;width:18px;height:18px;border-radius:50%;background:#dc2626;color:#fff;font-size:11px;font-weight:700;line-height:18px;text-align:center;}
+.focus-main{flex:1;min-width:0;font-size:13px;color:var(--text);white-space:nowrap;overflow:hidden;text-overflow:ellipsis;}
+.focus-main b{font-weight:700;}
+.focus-why{color:#b91c1c;font-size:11.5px;font-weight:600;}
+.focus-row .sop-a-btn{flex-shrink:0;}
+@media (max-width:560px){
+  .focus-row{flex-wrap:wrap;}
+  .focus-main{white-space:normal;line-height:1.5;}
+  .focus-row .sop-a-btn{width:100%;margin-top:7px;justify-content:center;text-align:center;}
+}
+
+/* 店长「待派」条 */
+.sop-todo-bar{display:flex;align-items:center;gap:10px;flex-wrap:wrap;padding:8px 12px;margin:0 0 10px;border-radius:10px;background:#fff8f8;border:1px solid #fecaca;font-size:12.5px;}
+.sop-todo-bar b{color:#b91c1c;font-size:14px;}
+.sop-todo-bar .tbd-sub{font-size:11.5px;color:var(--text-3);}
+.sop-todo-bar label{margin-left:auto;display:inline-flex;align-items:center;gap:6px;font-size:12px;color:var(--text-2);cursor:pointer;}
+.sop-todo-bar label:hover{color:var(--brand);}
+
+/* 异常监控 A/B 两块 KPI */
+#warnKpi{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:10px;margin:0 0 14px;}
+@media (max-width:700px){#warnKpi{grid-template-columns:1fr;}}
+.ab-card{display:flex;align-items:center;gap:10px;padding:10px 13px;border-radius:12px;border:1px solid var(--line-3);background:var(--white);cursor:pointer;text-align:left;font:inherit;transition:border-color .15s,box-shadow .15s;}
+.ab-card:hover{border-color:#dc2626;box-shadow:0 2px 10px rgba(220,38,38,.10);}
+.ab-card.on{border-color:#dc2626;box-shadow:0 0 0 2px rgba(220,38,38,.14);}
+.ab-num{font-size:22px;font-weight:800;line-height:1;letter-spacing:-.5px;flex-shrink:0;}
+.ab-card.a .ab-num{color:#b91c1c;}
+.ab-card.b .ab-num{color:#c2410c;}
+.ab-main{min-width:0;}
+.ab-label{font-size:12.5px;font-weight:700;color:var(--text);}
+.ab-label span{display:block;font-size:10.5px;font-weight:400;color:var(--text-4);margin-top:2px;}
+.ab-sub{font-size:11px;color:var(--text-3);margin-top:2px;}
+.ab-who{grid-column:1 / -1;display:flex;gap:6px;flex-wrap:wrap;font-size:11px;color:var(--text-3);}
+.ab-who span{background:#fff;border:1px solid var(--line-3);border-radius:9px;padding:2px 8px;}`;
   document.head.appendChild(s);
 }
 
@@ -494,6 +552,116 @@ function bkToggle(ns, key){
   bkPaint(ns);
 }
 
+
+/* ===== SOP 急度 / 待派判定（2026-12-19）=====
+   一张卡上只留三个能"一眼"看出来的东西：左边色条、一个急度角标、一句为什么急。
+   急度口径（三处共用，别各写一套）：
+     p0 现在做：逾期满 24h / 今天是生日·纪念日 / 今天到期且已过提醒点（默认 18 点）
+     p1 今天做：今天到期但还没到提醒点
+     p2 3 天内 / p3 更晚
+   待派口径（店长视角）：
+     没负责人 / 负责人不是在职销售顾问（含店长自己接了、原顾问离职、公海客户） */
+let _sopWarnHourCache = null;
+function _sopWarnHourSync(){ return _sopWarnHourCache == null ? 18 : _sopWarnHourCache; }
+async function _sopLoadWarnHour(){
+  if(_sopWarnHourCache != null) return _sopWarnHourCache;
+  try{
+    const { data } = await db.from('system_settings').select('value').eq('key','sop_warn_hour').maybeSingle();
+    const v = Number(data && data.value);
+    _sopWarnHourCache = (Number.isFinite(v) && v >= 0 && v <= 23) ? v : 18;
+  }catch(e){ console.warn('读取 sop_warn_hour 失败，按 18 点算', e && e.message); _sopWarnHourCache = 18; }
+  return _sopWarnHourCache;
+}
+
+/** 驾驶舱「只看待派」开关（店长看惯了会一直开着，记在内存里就行） */
+let _sopOnlyUnassigned = false;
+function sopToggleOnlyUnassigned(v){ _sopOnlyUnassigned = !!v; renderSOPTasks(); }
+
+const SOP_URG_RANK = { p0:0, p1:1, p2:2, p3:3 };
+const _isEventTaskName = name => /生日|纪念/.test(String(name || ''));
+const _isHeavyTaskName = name => /高价值|沉睡|唤醒|流失|挽留|预警/.test(String(name || ''));
+
+function sopUrgentLevel(t, todayStr){
+  if(!t) return 'p3';
+  const today = todayStr || todayLocal();
+  const d = String(t.task_date || '').slice(0, 10);
+  const h = _sopOverdueHours(t);
+  if(h >= 24) return 'p0';                                  // 已经欠了一天以上
+  if(d === today){
+    if(_isEventTaskName(t.task_name)) return 'p0';           // 今天生日/纪念，过了今天就废
+    if(new Date().getHours() >= _sopWarnHourSync()) return 'p0';
+    return 'p1';
+  }
+  if(!d) return 'p3';
+  const diff = Math.round((Date.parse(d + 'T00:00:00') - Date.parse(today + 'T00:00:00')) / 86400000);
+  return diff <= 3 ? 'p2' : 'p3';
+}
+
+/** 急度角标：只给 p0/p1，其它不显示——角标多了就等于没有 */
+function sopUrgentBadge(t, todayStr){
+  const today = todayStr || todayLocal();
+  const lv = sopUrgentLevel(t, today);
+  const d = String(t.task_date || '').slice(0, 10);
+  const h = _sopOverdueHours(t);
+  if(lv === 'p0'){
+    let why;
+    if(h >= 24) why = '已拖 ' + Math.floor(h / 24) + ' 天';   // 角标只给天，小时留给卡片上的详情
+    else if(_isEventTaskName(t.task_name) && d === today) why = '今天生日/纪念';
+    else why = '今天到期·该动手了';
+    return { lv, html:`<span class="sop-urg sop-urg-p0">🔥 ${esc(why)}</span>` };
+  }
+  if(lv === 'p1') return { lv, html:'<span class="sop-urg sop-urg-p1">📅 今天到期</span>' };
+  return { lv, html:'' };
+}
+
+function sopUrgentCls(t, todayStr){
+  const lv = sopUrgentLevel(t, todayStr);
+  return lv === 'p0' ? 'urg-p0' : (lv === 'p1' ? 'urg-p1' : '');
+}
+
+/** 在职销售顾问的 user_id 集合（判断"待派"用；取不到时退回"负责人是不是我自己"） */
+function _sopActiveSalesUids(){
+  const set = new Set();
+  (_staffRows || []).forEach(s => {
+    const role = s[S.sRole] || s.role;
+    const uid = s[S.sUserId] || s.user_id;
+    if(uid && role === '销售顾问' && s.is_active !== false) set.add(String(uid));
+  });
+  return set;
+}
+
+/** 待派 = 没负责人 / 负责人不是在职销售（店长自己接了也算待派，她不做就得派出去） */
+function sopIsUnassigned(t){
+  const uid = t && t.assignee_user_id ? String(t.assignee_user_id) : '';
+  const sales = _sopActiveSalesUids();
+  if(!uid) return true;
+  if(sales.size === 0) return uid === String((me && me.id) || '');
+  return !sales.has(uid);
+}
+
+/** 统一排序：急度档位 → 逾期越久越前 → 生日纪念 → 重活（高价值/沉睡/挽留）→ 日期升序 */
+function sopUrgentCmp(a, b, todayStr){
+  const today = todayStr || todayLocal();
+  const la = sopUrgentLevel(a, today), lb = sopUrgentLevel(b, today);
+  if(la !== lb) return SOP_URG_RANK[la] - SOP_URG_RANK[lb];
+  const ha = _sopOverdueHours(a), hb = _sopOverdueHours(b);
+  if(ha !== hb) return hb - ha;
+  const ea = _isEventTaskName(a.task_name) ? 0 : 1, eb = _isEventTaskName(b.task_name) ? 0 : 1;
+  if(ea !== eb) return ea - eb;
+  const ta = _isHeavyTaskName(a.task_name) ? 0 : 1, tb = _isHeavyTaskName(b.task_name) ? 0 : 1;
+  if(ta !== tb) return ta - tb;
+  const da = String(a.task_date || '9999-12-31'), dbt = String(b.task_date || '9999-12-31');
+  if(da !== dbt) return da < dbt ? -1 : 1;
+  return new Date(a.created_at || 0) - new Date(b.created_at || 0);
+}
+
+/** 「今天必须先做」聚焦条：销售一天先保这几件，最多 3 条 */
+function sopFocusRows(rows, todayStr, max){
+  const today = todayStr || todayLocal();
+  return (rows || []).filter(t => sopUrgentLevel(t, today) === 'p0')
+    .sort((a, b) => sopUrgentCmp(a, b, today))
+    .slice(0, max || 3);
+}
 
 function mountPaged(key, host, cards, step) {
   if (!host) return;
@@ -686,7 +854,11 @@ function makeSopCardBuilder(o){
       }
 
       const profileCustId = rec ? rec.id : t.customer_id;
-      const assignBtn = !salesView ? `<button class="btn-sop-ghost" style="border-color:var(--purple);color:var(--purple);" onclick="openAssignSopTask(${t.id})">🎯 指派跟进</button>` : '';
+      const assignBtn = !salesView
+        ? (sopIsUnassigned(t)
+            ? `<button class="btn-sop-primary" style="background:var(--purple);" onclick="openAssignSopTask(${t.id})">🎯 指派给销售</button>`
+            : `<button class="btn-sop-ghost" style="border-color:var(--purple);color:var(--purple);" onclick="openAssignSopTask(${t.id})">🔄 改派</button>`)
+        : '';
       // 销售看到「别人名下客户」的任务时说明白：这是代跟进，跟进记录记你名下，归属不变
       const actingHint = (salesView && ownerId && String(ownerId) !== meUid)
         ? `<div style="font-size:10px;color:var(--text-4);margin-top:2px;line-height:1.4;">代跟进：归属 ${esc(lookupStaffName(ownerId) || '其他顾问')}，本次跟进与接待记录记在你名下，客户归属不变</div>`
@@ -695,17 +867,25 @@ function makeSopCardBuilder(o){
       const _overdueH = (t.status === '待完成') ? _sopOverdueHours(t) : 0;
       // 与异常监控同一口径：超 1 天（24h）标红，超 3 天（72h）升级为重点
       const _isKeyOverdue = _overdueH >= 72;
-      const _overdueBadge = _overdueH >= 24
-        ? `<span style="background:${_isKeyOverdue ? '#dc2626' : 'var(--danger-bg-2)'};color:${_isKeyOverdue ? '#fff' : 'var(--danger)'};font-size:10px;font-weight:bold;padding:2px 8px;border-radius:10px;white-space:nowrap;">${_isKeyOverdue ? '🔥 重点' : '⏰ 超时'} ${_sopOverdueText(_overdueH)}</span>`
+      // 急度角标取代原来的「⏰ 超时」：同一个信息只说一遍，并写清"为什么急"
+      const _urg = sopUrgentBadge(t);
+      const _overdueBadge = _urg.html;
+      // 店长侧：这条还没落到在职销售手里（公海 / 挂在她自己名下 / 原顾问离职）
+      const _unassigned = !salesView && sopIsUnassigned(t);
+      const _hangDays = _overdueH >= 24 ? Math.floor(_overdueH / 24) : 0;
+      const _isMine = String(t.assignee_user_id || '') === String(me.id || '');
+      const _todoBadge = _unassigned
+        ? `<span class="sop-todo-badge${_isMine ? ' mine' : ''}">⚠️ 待派${_isMine ? '（在你名下）' : ''}${_hangDays ? ' · 已挂 ' + _hangDays + ' 天' : ''}</span>`
         : '';
 
       return `
-        <div class="sop-card advanced" id="${pfx}sopTask-${t.id}" data-task-id="${t.id}" style="--task-color:${taskColor}${_overdueH >= 24 ? `;box-shadow:0 0 0 ${_isKeyOverdue ? 2 : 1}px var(--danger-line) inset;` : ''}">
+        <div class="sop-card advanced ${sopUrgentCls(t)}" id="${pfx}sopTask-${t.id}" data-task-id="${t.id}" style="--task-color:${taskColor}">
           <div class="sop-head" style="display:flex;justify-content:space-between;align-items:flex-start;margin-bottom:12px;gap:12px;">
             <div class="sop-head-main" style="display:flex;align-items:center;gap:6px;flex-wrap:wrap;flex:1;min-width:0;">
               ${getTaskBadge(t.task_name)}
               <span class="sop-meta" style="font-size:10px;color:var(--text-2);white-space:nowrap;">目标客户：<span class="sop-cust-link"${custIdForProfile ? ` onclick="event.stopPropagation();openProfile('${custIdForProfile}')" title="查看 360 画像"` : ''} style="${custIdForProfile ? '' : 'font-size:12px;color:var(--text);cursor:default;text-decoration:none;'}">${esc(custName)}</span></span>
               ${ownerBadge}
+              ${_todoBadge}
               ${actingHint}
             </div>
             <span class="sop-head-side" style="display:flex;align-items:center;gap:8px;white-space:nowrap;">${_overdueBadge}<span class="sop-created" style="font-size:9px;color:var(--text-4);">创建时间：${formatDate(t.created_at)}</span></span>
@@ -729,6 +909,7 @@ async function renderSOPTasks() {
   const sopBox = document.getElementById('sopTaskList');
   if (!sopBox) return;
   sopBox.innerHTML = '<div class="empty-state"><div class="empty-text">加载任务中...</div></div>';
+  await _sopLoadWarnHour();      // 急度口径（今天几点后算"该动手了"）全站统一
 
   try {
     let rawSopList = [];
@@ -817,18 +998,29 @@ async function renderSOPTasks() {
 
     const { cardOf, assigneeNameOf, isAssignedToOther } = makeSopCardBuilder({ custMap, lastVisitorMap, staffNameMap, staffPkMap, staffEmailMap, salesView: isSales() });
 
-    // 分桶（2026-12-19）：逾期 → 今天 → 3 天内 → 7 天内 → 更晚，每组最多 3 条，其余折叠
-    const _isEventTask = t => /生日|纪念|节日/.test(String(t.task_name || ''));
-    const groups = bucketByDue(rawData, t => t.task_date, {
+    // 店长：先算「待派」规模，再挂一条常驻提示条——她进这屏第一个决定就是该派谁
+    let todoBar = '';
+    let viewRows = rawData;
+    if (!isSales()) {
+      const un = rawData.filter(sopIsUnassigned);
+      const unOver = un.filter(t => _sopOverdueHours(t) >= 24);
+      const oldestH = un.reduce((m, t) => Math.max(m, _sopOverdueHours(t)), 0);
+      todoBar = `<div class="sop-todo-bar">
+        <span>⚠️ 待派 <b>${un.length}</b> 条</span>
+        <span class="tbd-sub">其中逾期 ${unOver.length} 条${oldestH >= 24 ? ' · 最久挂了 ' + Math.floor(oldestH / 24) + ' 天' : ''} · 公海客户和挂在你名下的都算</span>
+        <label><input type="checkbox" id="sopOnlyUnassigned" ${_sopOnlyUnassigned ? 'checked' : ''} onchange="sopToggleOnlyUnassigned(this.checked)" style="width:15px;height:15px;"> 只看待派</label>
+      </div>`;
+      if (_sopOnlyUnassigned) viewRows = un;
+    }
+
+    // 分桶：先按急度排（店长视角待派永远在最前），再落到"什么时候到期"的桶里
+    const groups = bucketByDue(viewRows, t => t.task_date, {
       cmp: (a, b) => {
-        const da = String(a.task_date || '9999-12-31').slice(0, 10);
-        const dbt = String(b.task_date || '9999-12-31').slice(0, 10);
-        if (da !== dbt) return da < dbt ? -1 : 1;
-        const ea = _isEventTask(a) ? 0 : 1, eb = _isEventTask(b) ? 0 : 1;
-        if (ea !== eb) return ea - eb;                    // 同一天的：生日/纪念日先做
-        const na = isAssignedToOther(a) ? 1 : 0, nb = isAssignedToOther(b) ? 1 : 0;
-        if (na !== nb) return na - nb;                    // 还没派的排前面，店长先派活
-        return new Date(a.created_at || 0) - new Date(b.created_at || 0);
+        if (!isSales()) {
+          const ua = sopIsUnassigned(a) ? 0 : 1, ub = sopIsUnassigned(b) ? 0 : 1;
+          if (ua !== ub) return ua - ub;
+        }
+        return sopUrgentCmp(a, b);
       }
     });
 
@@ -842,10 +1034,11 @@ async function renderSOPTasks() {
       if (loadText) loadBar = `<div class="sop-loadbar" style="font-size:11px;color:var(--text-2);margin:12px 0 0 2px;padding:6px 10px;background:#f8fafc;border:1px solid #eef1f5;border-radius:8px;">👥 积压合计（共 ${rawData.length} 条）：${loadText}</div>`;
     }
 
-    if (!rawData.length) {
-      sopBox.innerHTML = sopNotice + '<div class="empty-state"><div class="empty-text">当前没有待完成的 SOP 任务</div></div>';
+    if (!viewRows.length) {
+      sopBox.innerHTML = sopNotice + todoBar
+        + `<div class="empty-state"><div class="empty-text">${_sopOnlyUnassigned ? '没有待派的任务，都派出去了' : '当前没有待完成的 SOP 任务'}</div></div>`;
     } else {
-      sopBox.innerHTML = sopNotice + '<div id="sopBucketHost"></div>';
+      sopBox.innerHTML = sopNotice + todoBar + '<div id="sopBucketHost"></div>';
       bkRender('cockpitSop', sopBox.querySelector('#sopBucketHost'), groups, cardOf, { limit: 3 });
       if (loadBar) sopBox.insertAdjacentHTML('beforeend', loadBar);
     }
@@ -908,6 +1101,67 @@ function _focusSopCard(taskId, tries) {
   setTimeout(() => _focusSopCard(taskId, tries + 1), 250);
 }
 
+/* ===== 异常监控两块 KPI（2026-12-19）=====
+   A 没人管：店长忘了派，销售那边根本看不到 → 该她去派
+   B 派了没人做：已经派给销售，超时不短 → 该她催人或换人 */
+function _warnKpiHtml(ab){
+  const A = (ab && ab.A) || [], B = (ab && ab.B) || [];
+  const oldest = arr => arr.reduce((m, w) => Math.max(m, Number(w._hours || 0)), 0);
+  const overCnt = arr => arr.filter(w => Number(w._hours || 0) >= 24).length;
+  const byPerson = {};
+  B.forEach(w => { const n = w._assigneeName || '未命名顾问'; byPerson[n] = (byPerson[n] || 0) + 1; });
+  const who = Object.entries(byPerson).sort((a, b) => b[1] - a[1]).slice(0, 6)
+    .map(([n, c]) => `<span>${esc(n)} ${c} 条</span>`).join('');
+  const f = window._warnAbFilter;
+  return `<div class="ab-card a ${f === 'A' ? 'on' : ''}" onclick="warnAbFilter('A')">
+    <div class="ab-num">${A.length}</div>
+    <div class="ab-main">
+      <div class="ab-label">🚩 没人管<span>店长没派，销售那边也看不到</span></div>
+      <div class="ab-sub">逾期 ${overCnt(A)} 条${oldest(A) ? ' · 最久 ' + Math.floor(oldest(A) / 24) + ' 天' : ''}</div>
+    </div>
+  </div>
+  <div class="ab-card b ${f === 'B' ? 'on' : ''}" onclick="warnAbFilter('B')">
+    <div class="ab-num">${B.length}</div>
+    <div class="ab-main">
+      <div class="ab-label">🚨 派了没人做<span>已指派销售，超时还没完成</span></div>
+      <div class="ab-sub">逾期 ${overCnt(B)} 条${oldest(B) ? ' · 最久 ' + Math.floor(oldest(B) / 24) + ' 天' : ''}</div>
+    </div>
+  </div>
+  ${who ? `<div class="ab-who">👥 欠得最多：${who}</div>` : ''}`;
+}
+
+function warnAbFilter(k){
+  window._warnAbFilter = (window._warnAbFilter === k) ? null : k;
+  const kpi = document.getElementById('warnKpi');
+  if (kpi && window._warnAb) kpi.innerHTML = _warnKpiHtml(window._warnAb);
+  paintWarnBuckets();
+}
+
+/** 按当前筛选重画桶（不重新查库，点一下就看得到） */
+function paintWarnBuckets(){
+  const host = document.getElementById('warnBucketHost');
+  const cardOf = window._warnCardOf;
+  if (!host || typeof cardOf !== 'function') return;
+  const all = window._warnRowsAll || [];
+  const f = window._warnAbFilter;
+  const rows = f ? all.filter(w => w._isSopOverdue && w._ab === f) : all;
+  if (!rows.length) {
+    host.innerHTML = `<div class="empty-state"><div class="empty-text">${f === 'A' ? '没有人被漏掉，都派出去了' : (f === 'B' ? '暂没有派出去还没做的' : '暂无异常提醒')}</div></div>`;
+    return;
+  }
+  const groups = bucketByKey(rows, w => {
+    if (w._isSopOverdue) { const h = Number(w._hours || 0); return h >= 72 ? 'p2' : (h >= 24 ? 'p1' : 'p0'); }
+    if (w._kind === 'birthday' || w._kind === 'anniversary') return (w._diff != null && w._diff <= 7) ? 'p0' : 'p3';
+    return 'p3';
+  }, [
+    { key:'p0', icon:'🔥', label:'今天要动手', hint:'7 天内的生日纪念 + 24 小时内刚超时' },
+    { key:'p1', icon:'⏰', label:'超时 1–3 天' },
+    { key:'p2', icon:'🚨', label:'超时 3 天以上', hint:'拖最久的，先处理这些' },
+    { key:'p3', icon:'🕗', label:'更远 · 沉睡客户' }
+  ]);
+  bkRender('warn', host, groups, cardOf, { limit: 3 });
+}
+
 async function renderWarnings(){
   // 今日寿星先渲染：它不依赖告警容器，哪怕预警模块整个挂了，寿星卡也得在
   renderBirthdayBoard();
@@ -933,19 +1187,21 @@ async function renderWarnings(){
       const _v = Number(_wh && _wh.value);
       if (Number.isFinite(_v) && _v >= 0 && _v <= 23) _warnHour = _v;
     } catch (e) { console.warn('读取 sop_warn_hour 失败，按 18 点处理：', e && e.message); }
+    _sopWarnHourCache = _warnHour;   // 急度角标跟监控用同一个提醒点，别两套时间
 
     const _d1 = new Date(Date.now() - 1 * 86400000);
     const oneDayAgoStr = `${_d1.getFullYear()}-${String(_d1.getMonth()+1).padStart(2,'0')}-${String(_d1.getDate()).padStart(2,'0')}`;
+    const _todayStr = todayLocal();
     let _ovRes = await _sopActiveOnly(db.from('sop_tasks')
       .select('id, task_name, customer_id, customer_name, created_at, task_date, assignee_email, assignee_user_id')
-      .eq('status', '待完成').lte('task_date', oneDayAgoStr))
-      .order('task_date', { ascending: true }).limit(200);
+      .eq('status', '待完成').lte('task_date', _todayStr))
+      .order('task_date', { ascending: true }).limit(400);
     if (_ovRes.error && _sopExpiredColOk && /expired_at/i.test(_ovRes.error.message || '')) {
       _sopExpiredColOk = false;   // 迁移没跑：降级重查，不影响其它监控项
       _ovRes = await db.from('sop_tasks')
         .select('id, task_name, customer_id, customer_name, created_at, task_date, assignee_email, assignee_user_id')
-        .eq('status', '待完成').lte('task_date', oneDayAgoStr)
-        .order('task_date', { ascending: true }).limit(200);
+        .eq('status', '待完成').lte('task_date', _todayStr)
+        .order('task_date', { ascending: true }).limit(400);
     }
     const overdueSops = _ovRes.data;
 
@@ -965,7 +1221,12 @@ async function renderWarnings(){
           status: '待处理', customer_id: sop.customer_id ?? null, assignee_email: sop.assignee_email, created_at: sop.created_at,
           _isSopOverdue: true, _level: _lv, _hours: _h,
           _sopTaskId: sop.id, _sopTaskName: sop.task_name, _sopCustName: sop.customer_name,
-          _assigneeUid: sop.assignee_user_id || ''
+          _assigneeUid: sop.assignee_user_id || '',
+          _taskDate: sop.task_date || '',
+          // A = 还没落到在职销售手里（公海 / 挂店长名下 / 原顾问离职），B = 已派销售但一直没做
+          _ab: sopIsUnassigned(sop) ? 'A' : 'B',
+          _assigneeName: (wStaffNameMap[String(sop.assignee_user_id || '')]
+            || String(sop.assignee_email || '').split('@')[0] || '')
         });
       });
     }
@@ -1117,25 +1378,25 @@ async function renderWarnings(){
     };
 
     /* ---------- 今日寿星横条已独立成一块（见 renderBirthdayBoard） ---------- */
-    if(list.length){
-      // 异常监控按「拖了多久」分桶（2026-12-19）：今天要动手 → 超时 1–3 天 → 超时 3 天以上 → 更远
-      const warnGroups = bucketByKey(list, w => {
-        if(w._isSopOverdue){
-          const h = Number(w._hours || 0);
-          return h >= 72 ? 'p2' : (h >= 24 ? 'p1' : 'p0');
-        }
-        if(w._kind === 'birthday' || w._kind === 'anniversary'){
-          return (w._diff != null && w._diff <= 7) ? 'p0' : 'p3';
-        }
-        return 'p3';
-      }, [
-        { key:'p0', icon:'🔥', label:'今天要动手', hint:'7 天内的生日纪念 + 24 小时内刚超时' },
-        { key:'p1', icon:'⏰', label:'超时 1–3 天' },
-        { key:'p2', icon:'🚨', label:'超时 3 天以上', hint:'拖最久的，先处理这些' },
-        { key:'p3', icon:'🕗', label:'更远 · 沉睡客户' }
-      ]);
-      warnBox.innerHTML = '<div id="warnBucketHost"></div>';
-      bkRender('warn', warnBox.querySelector('#warnBucketHost'), warnGroups, warnCardOf, { limit: 3 });
+    // 店长视角：把「没人管」和「派了没人做」两个数字单独拎出来，能点、能钻
+    let ab = null;
+    if (!isSales()) {
+      const _isAbDue = w => (Number(w._hours || 0) >= 24)
+        || (String(w._taskDate || '').slice(0, 10) === _todayStr && new Date().getHours() >= _warnHour);
+      ab = {
+        A: list.filter(w => w._isSopOverdue && w._ab === 'A' && _isAbDue(w)),
+        B: list.filter(w => w._isSopOverdue && w._ab === 'B' && _isAbDue(w))
+      };
+    }
+    window._warnRowsAll = list;
+    window._warnAb = ab;
+    window._warnCardOf = warnCardOf;
+    if (window._warnAbFilter && !ab) window._warnAbFilter = null;
+
+    if (list.length) {
+      warnBox.innerHTML = (ab ? '<div id="warnKpi"></div>' : '') + '<div id="warnBucketHost"></div>';
+      if (ab) warnBox.querySelector('#warnKpi').innerHTML = _warnKpiHtml(ab);
+      paintWarnBuckets();
     } else {
       delete _pagedState.warn;
       warnBox.innerHTML = '<div class="empty-state"><div class="empty-text">暂无异常提醒</div></div>';
