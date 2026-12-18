@@ -590,3 +590,17 @@ body.app-booting #loginPage{display:flex!important}
 @media (min-width:900px){
   #page-remind .chart-panel{max-width:880px !important;}
 }
+
+/* ===== 「我的待办」未完成数角标（侧栏 / 更多面板 / 底栏） ===== */
+.nav-item,.sheet-item,.bottom-nav-item{position:relative}
+.nav-badge,.sheet-badge{
+  margin-left:auto;min-width:18px;height:18px;padding:0 5px;border-radius:9px;
+  background:var(--danger);color:#fff;font-size:11px;font-weight:600;line-height:18px;
+  text-align:center;flex-shrink:0;box-sizing:border-box;
+}
+.bottom-nav-item .nav-badge{
+  position:absolute;top:2px;right:2px;margin:0;min-width:16px;height:16px;line-height:16px;font-size:10px;
+}
+.sidebar.collapsed .nav-item .nav-badge{
+  position:absolute;top:8px;right:12px;min-width:8px;height:8px;padding:0;border-radius:50%;font-size:0;line-height:0;
+}

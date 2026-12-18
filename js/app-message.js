@@ -118,8 +118,9 @@ function hideBacklogPanel(){ const p = document.getElementById('backlogPanel'); 
 async function startNotifyEngine(){
   if(_notifyTimer) clearInterval(_notifyTimer);
   await scanDueNotifications(true);
+  refreshTodoBadge();   // 登录后先把侧栏角标点出来，不用等用户点进待办页
   _notifyTimer = setInterval(() => {
-    if(me && _appBooted) scanDueNotifications(false);
+    if(me && _appBooted){ scanDueNotifications(false); refreshTodoBadge(); }
     if(isMsgOpen()) loadMessages(); // 面板开着时顺带刷新列表与未读角标
   }, 60000);
   try{
@@ -474,6 +475,7 @@ function _sopAEnsureCss(){
 .sop-a-cust{font-size:14px;font-weight:600;color:var(--text);cursor:pointer;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;}
 .sop-a-cust:hover{color:var(--brand);}
 .sop-a-due{font-size:12px;font-weight:500;white-space:nowrap;flex-shrink:0;}
+.sop-a-owner{font-size:12px;color:var(--brand);background:var(--brand-bg,#e8f0fe);border-radius:6px;padding:1px 6px;white-space:nowrap;flex-shrink:0;}
 .sop-a-sub{font-size:12px;color:var(--text-3);margin-top:2px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;}
 .sop-a-acts{display:flex;gap:6px;flex-shrink:0;}
 .sop-a-btn{padding:6px 10px;font-size:12px;line-height:1.2;border-radius:8px;border:1px solid var(--line);background:var(--white);color:var(--text-2);cursor:pointer;white-space:nowrap;}
@@ -495,15 +497,18 @@ async function loadSopAssigned(){
   const box = document.getElementById('sopAssignedList');
   if(!panel || !box) return;
   if(!me || !me.id){ panel.style.display = 'none'; return; }
+  const adminAll = typeof isAdmin === 'function' && isAdmin();
+  if(!adminAll && !isSales()){ panel.style.display = 'none'; return; }   // 财务没有 sop_tasks 权限，直接不显示
   _sopAEnsureCss();
-  const ors = ['assignee_user_id.eq.' + me.id];
-  if(me.email) ors.push('assignee_email.eq."' + String(me.email) + '"');
   let q = db.from('sop_tasks')
     .select('id,task_name,customer_id,customer_name,task_date,status,script_snippet,assignee_user_id,assignee_email,created_at')
-    .eq('status', '待完成')
-    .or(ors.join(','))
-    .order('task_date', { ascending: true })
-    .limit(300);
+    .eq('status', '待完成');
+  if(!adminAll){
+    const ors = ['assignee_user_id.eq.' + me.id];
+    if(me.email) ors.push('assignee_email.eq."' + String(me.email) + '"');
+    q = q.or(ors.join(','));
+  }
+  q = q.order('task_date', { ascending: true }).limit(300);
   const { data, error } = await q;
   if(error){
     console.warn('[sopAssigned] 读取失败', error.message);
@@ -511,17 +516,50 @@ async function loadSopAssigned(){
     return;
   }
   _sopAssignedRows = data || [];
-  if(!_sopAssignedRows.length){ panel.style.display = 'none'; box.innerHTML = ''; return; }
+  if(!_sopAssignedRows.length){ panel.style.display = 'none'; box.innerHTML = ''; refreshTodoBadge(); return; }
   panel.style.display = '';
   const today = todayLocal();
   const past = _sopAssignedRows.filter(t => t.task_date && t.task_date < today).length;
+  const titleEl = document.getElementById('sopAssignedTitle');
+  if(titleEl) titleEl.textContent = adminAll ? '📋 全店 SOP 待办' : '📋 派给我的 SOP 任务';
   const tip = document.getElementById('sopAssignedTip');
-  if(tip) tip.textContent = `（${_sopAssignedRows.length} 条待完成${past ? '，' + past + ' 条已逾期' : ''}）`;
+  if(tip) tip.textContent = `（${adminAll ? '全店 ' : ''}${_sopAssignedRows.length} 条待完成${past ? '，' + past + ' 条已逾期' : ''}）`;
   renderSopAssigned();
+  refreshTodoBadge();
 }
 
 function _sopAssignedGet(id){
   return _sopAssignedRows.find(r => String(r.id) === String(id));
+}
+
+/* ---- 侧栏「我的待办」未完成数角标 ---- */
+function setTodoBadge(n){
+  const txt = n > 99 ? '99+' : String(n);
+  ['todoBadgeNav', 'todoBadgeSheet', 'todoBadgeMore'].forEach(id => {
+    const el = document.getElementById(id);
+    if(!el) return;
+    el.textContent = txt;
+    el.style.display = n > 0 ? (id === 'todoBadgeNav' ? 'inline-flex' : 'inline-block') : 'none';
+  });
+}
+
+async function refreshTodoBadge(){
+  if(!me || !me.id) return;
+  try{
+    const adminAll = typeof isAdmin === 'function' && isAdmin();
+    if(!adminAll && !isSales()){ setTodoBadge(0); return; }
+    let rq = db.from('reminders').select('id', { count: 'exact', head: true }).eq('is_done', false);
+    if(!adminAll) rq = rq.eq('created_by', me.id);
+    let sq = db.from('sop_tasks').select('id', { count: 'exact', head: true }).eq('status', '待完成');
+    if(!adminAll){
+      const ors = ['assignee_user_id.eq.' + me.id];
+      if(me.email) ors.push('assignee_email.eq."' + String(me.email) + '"');
+      sq = sq.or(ors.join(','));
+    }
+    const [r, s] = await Promise.all([rq, sq]);
+    if(r.error || s.error){ console.warn('[todoBadge] 计数失败', (r.error || s.error).message); return; }
+    setTodoBadge((r.count || 0) + (s.count || 0));
+  }catch(e){ console.warn('[todoBadge] 异常', e && e.message); }
 }
 
 function sopAToggle(){
@@ -533,6 +571,7 @@ function renderSopAssigned(){
   const box = document.getElementById('sopAssignedList'); if(!box) return;
   const today = todayLocal();
   const PAGE = 12;
+  const adminAll = typeof isAdmin === 'function' && isAdmin();
   const rows = _sopAssignedRows;
   const shown = _sopAExpanded ? rows : rows.slice(0, PAGE);
   const cards = shown.map(t => {
@@ -540,6 +579,11 @@ function renderSopAssigned(){
     const isToday = t.task_date === today;
     const dueColor = overdue ? '#d93025' : (isToday ? '#e37400' : '#80868b');
     const dueText = t.task_date ? (overdue ? dateStr(t.task_date) + ' 逾期' : (isToday ? '今天到期' : dateStr(t.task_date))) : '无日期';
+    let ownerName = '';
+    if(adminAll){
+      try{ ownerName = (typeof _biStaffNameOf === 'function' && _biStaffNameOf(t.assignee_user_id)) || ''; }catch(e){}
+      if(!ownerName && t.assignee_email) ownerName = String(t.assignee_email).split('@')[0];
+    }
     const rawScript = String(t.script_snippet || '').replace(/^【[^】]*】\s*/, '').trim();
     const copyBtn = rawScript
       ? `<button class="sop-a-btn primary" title="复制话术并标记完成" onclick="sopAssignedCopy('${t.id}')">📋 复制</button>`
@@ -548,6 +592,7 @@ function renderSopAssigned(){
   <div class="sop-a-main">
     <div class="sop-a-title">
       <span class="sop-a-cust" title="打开客户档案" onclick="openProfile('${t.customer_id}')">${esc(t.customer_name || '未填客户')}</span>
+      ${ownerName ? `<span class="sop-a-owner">👤 ${esc(ownerName)}</span>` : ''}
       <span class="sop-a-due" style="color:${dueColor};">${dueText}</span>
     </div>
     <div class="sop-a-sub" title="${esc(t.task_name || '')}">${esc(t.task_name || 'SOP 任务')}${rawScript ? ' · 💬 含话术' : ''}</div>
@@ -591,6 +636,7 @@ async function _sopAssignedFinish(t, copied){
   try{ if(typeof _sopCache !== 'undefined') window._sopCache = null; }catch(e){}
   toast(copied ? '✅ 话术已复制，任务已完成' : '✅ 任务已完成', 'success');
   await loadSopAssigned();
+  refreshTodoBadge();
   if(typeof renderSOPTasks === 'function'){ try{ renderSOPTasks(); }catch(e){} }
 }
 
