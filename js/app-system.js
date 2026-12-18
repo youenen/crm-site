@@ -388,6 +388,10 @@ function openSystemSettings(){
   <div style="flex:1;min-width:200px;"><div style="font-weight:600;margin-bottom:4px;color:#00897b;">⚙️ 系统健康度与自动巡检</div><div style="font-size:12px;color:var(--text-6);">每天凌晨 2:00 自动盘客派单。可手动强制触发。</div></div>
   <button class="btn-primary" style="background:#00897b;flex-shrink:0;" onclick="manualRunSopScan()">立即触发盘客</button></div>
 
+  <div style="border:1px solid #0f766e;border-radius:10px;padding:16px;display:flex;justify-content:space-between;align-items:center;background:#f0fdfa;flex-wrap:wrap;gap:10px;">
+  <div style="flex:1;min-width:200px;"><div style="font-weight:600;margin-bottom:4px;color:#0f766e;">⚙️ SOP 规则与阈值</div><div style="font-size:12px;color:var(--text-6);">开关哪条规则生效，调每天派几条、几天算过期、几点报警</div></div>
+  <button class="btn-primary" style="background:#0f766e;flex-shrink:0;" onclick="openSopSettings()">去设置</button></div>
+
   ${isSuper ? `
   <div style="border:1px solid #1a73e8;border-radius:10px;padding:16px;display:flex;justify-content:space-between;align-items:center;background:#e8f0fe;flex-wrap:wrap;gap:10px;">
   <div style="flex:1;min-width:200px;"><div style="font-weight:600;margin-bottom:4px;color:#1a73e8;">📈 BI 数据窗口</div><div style="font-size:12px;color:var(--text-6);">报表统计的时间范围（默认 400 天），影响同环比与沉睡分析</div></div>
@@ -428,6 +432,10 @@ function openSystemSettings(){
   <div style="border:1px solid var(--danger);border-radius:10px;padding:16px;display:flex;justify-content:space-between;align-items:center;background:var(--danger-bg);flex-wrap:wrap;gap:10px;">
   <div style="flex:1;min-width:200px;"><div style="font-weight:600;margin-bottom:4px;color:var(--danger);">🗑️ 一键清空业务数据</div><div style="font-size:12px;color:var(--text-6);">删除全部数据，不可恢复！请先备份</div></div>
   <button class="btn-primary" style="background:var(--danger);flex-shrink:0;" onclick="clearAllData()">清空</button></div>
+
+  <div style="border:1px solid #1a73e8;border-radius:10px;padding:16px;display:flex;justify-content:space-between;align-items:center;background:#eef4ff;flex-wrap:wrap;gap:10px;">
+  <div style="flex:1;min-width:200px;"><div style="font-weight:600;margin-bottom:4px;color:#1a73e8;">💬 企业微信侧边栏（待接入）</div><div style="font-size:12px;color:var(--text-6);">接口已预留：绑定 external_userid 后，在企微聊天窗口直接看客户档案</div></div>
+  <button class="btn-primary" style="background:#1a73e8;flex-shrink:0;" onclick="openWecomSettings()">查看状态</button></div>
   ` : ''}</div>`);
 }
 
@@ -688,6 +696,145 @@ async function savePointsSettings(){
     toast('积分规则已保存', 'success'); openSystemSettings(); 
   }
 }
+/* ================== SOP 规则与阈值（2026-12-18） ==================
+   以前这些参数只能改 SQL / 改 Edge 代码，店长自己调不了。
+   现在集中到一个面板：规则开关 + 六个阈值，保存即写 system_settings，
+   下一轮扫描（每天凌晨 2 点或手动「立即触发盘客」）就按新值跑。 */
+const SOP_NUM_FIELDS = [
+  { key: 'sop_daily_cap',       label: '每人每天最多派几条',       def: 8,   min: 1,   max: 100, tip: '同一个顾问一天最多接多少条新任务，防止一个客户挂 5 条' },
+  { key: 'sop_cooldown_days',   label: '同一客户多少天内不重派',   def: 30,  min: 1,   max: 365, tip: '同一条规则对同一个客户生效一次后，多少天内不再生成' },
+  { key: 'sop_touch_gap_days',  label: '两次触达最小间隔（天）',   def: 7,   min: 0,   max: 60,  tip: '同一客户两次任务之间至少隔几天；生日/节日这类重要日子不受限制' },
+  { key: 'sop_stale_days',      label: '待办超几天算过期',         def: 14,  min: 1,   max: 180, tip: '超过这个天数没完成的待办会被标记过期，驾驶舱不再显示' },
+  { key: 'sop_stale_keep_days', label: '过期后再保留几天删除',     def: 180, min: 0,   max: 730, tip: '过期任务先打标记留着，满这么多天才真正物理删除' },
+  { key: 'sop_warn_hour',       label: '当天几点后未完成就报警',   def: 18,  min: 0,   max: 23,  tip: '当天到期的任务，过了这个整点还没做就进异常监控' }
+];
+
+function _sopRuleName(r) {
+  return r.rule_name || r.task_name || r.name || ('规则 #' + r.id);
+}
+function _sopRuleDesc(r) {
+  const t = r.trigger_type || '';
+  const typeMap = {
+    lifecycle: '生命周期', anniversary: '纪念日', rfm: 'RFM 分层', rfm_upgrade: 'RFM 升级',
+    points_expire: '积分临期', days_since_last_order: '多久没开单', holiday: '节日关怀'
+  };
+  const tv = r.target_value ? String(r.target_value) : '';
+  const extra = [];
+  if (r.threshold_days != null) extra.push(r.threshold_days + ' 天');
+  if (r.days != null) extra.push(r.days + ' 天');
+  if (tv) extra.push(tv);
+  return (typeMap[t] || t || '未知触发') + (extra.length ? '：' + extra.join(' · ') : '');
+}
+
+async function openSopSettings() {
+  if (!isAdmin()) { toast('无权限', 'error'); return; }
+  closeModal();
+  const [{ data: rules, error: rErr }, { data: cfgs }] = await Promise.all([
+    db.from('sop_rules').select('*').order('id'),
+    db.from('system_settings').select('key, value').in('key', SOP_NUM_FIELDS.map(f => f.key))
+  ]);
+  if (rErr) { toast('读取 SOP 规则失败：' + rErr.message, 'error'); return; }
+  const cfg = {}; (cfgs || []).forEach(r => cfg[r.key] = r.value);
+
+  const ruleHtml = (rules || []).length ? (rules || []).map(r => {
+    const on = r.is_active === true || String(r.is_active) === 'true' || String(r.is_active) === '1';
+    return `<label style="display:flex;align-items:flex-start;gap:10px;padding:10px 12px;border:1px solid var(--line-3);border-radius:10px;margin-bottom:8px;background:${on ? '#fff' : '#fafafa'};cursor:pointer;">
+      <input type="checkbox" id="sopRuleActive_${r.id}" ${on ? 'checked' : ''} style="margin-top:3px;width:18px;height:18px;flex:0 0 18px;">
+      <span style="flex:1;min-width:0;">
+        <span style="display:block;font-size:13px;font-weight:600;color:${on ? 'var(--text)' : 'var(--text-4)'};">${esc(_sopRuleName(r))}</span>
+        <span style="display:block;font-size:11px;color:var(--text-4);margin-top:2px;">${esc(_sopRuleDesc(r))}</span>
+      </span>
+    </label>`;
+  }).join('') : '<div style="font-size:12px;color:var(--text-4);padding:8px 2px;">还没有任何 SOP 规则</div>';
+
+  const numHtml = SOP_NUM_FIELDS.map(f => `
+    <div class="fg">
+      <label>${f.label}</label>
+      <input id="sop_${f.key}" type="number" min="${f.min}" max="${f.max}" value="${Number(cfg[f.key]) || f.def}" style="font-size:15px;font-weight:600;">
+      <div style="font-size:11px;color:var(--text-4);margin-top:4px;line-height:1.5;">${f.tip}</div>
+    </div>`).join('');
+
+  openFormDrawer({
+    title: '⚙️ SOP 规则与阈值', submitText: '保存设置', accent: '#00897b',
+    onConfirm: async () => {
+      // 1) 阈值校验
+      const rows = [];
+      for (const f of SOP_NUM_FIELDS) {
+        const el = document.getElementById('sop_' + f.key);
+        const v = Number(el.value === '' ? NaN : el.value);
+        if (!Number.isFinite(v) || v < f.min || v > f.max) {
+          toast(`「${f.label}」需在 ${f.min} ~ ${f.max} 之间`, 'error'); return;
+        }
+        rows.push({ key: f.key, value: String(Math.round(v)), description: f.label });
+      }
+      const { error: cErr } = await db.from('system_settings').upsert(rows);
+      if (cErr) { toast('阈值保存失败：' + cErr.message, 'error'); return; }
+
+      // 2) 规则开关（只写改过的）
+      const changed = (rules || []).filter(r => {
+        const el = document.getElementById('sopRuleActive_' + r.id);
+        if (!el) return false;
+        const was = r.is_active === true || String(r.is_active) === 'true' || String(r.is_active) === '1';
+        return was !== el.checked;
+      });
+      for (const r of changed) {
+        const on = document.getElementById('sopRuleActive_' + r.id).checked;
+        const { error } = await db.from('sop_rules').update({ is_active: on }).eq('id', r.id);
+        if (error) { toast(`规则「${_sopRuleName(r)}」保存失败：${error.message}`, 'error'); return; }
+      }
+
+      closeFormDrawer();
+      toast(`已保存：阈值 ${rows.length} 项${changed.length ? '，规则开关 ' + changed.length + ' 条' : ''}`, 'success');
+    },
+    body: `
+      <div style="font-size:12px;color:var(--text-4);line-height:1.6;background:#f8fafc;border:1px solid #eef1f5;border-radius:10px;padding:10px 12px;margin-bottom:14px;">
+        保存后立即生效，但任务要等下一轮扫描（每天凌晨 2 点，或手动点「立即触发盘客」）才按新规则重算。
+        关掉的规则不会再生成新任务，已经派出去的不受影响。
+      </div>
+      <div style="font-size:13px;font-weight:700;margin-bottom:8px;">📋 规则开关（${(rules || []).length} 条）</div>
+      ${ruleHtml}
+      <div style="font-size:13px;font-weight:700;margin:16px 0 8px;">⏱️ 派单阈值</div>
+      ${numHtml}
+    `
+  });
+}
+
+/* ================== 企业微信侧边栏（预留） ================== */
+async function openWecomSettings() {
+  if (!isSuperAdmin()) { toast('仅超管可配置', 'error'); return; }
+  closeModal();
+  const [{ data: cfgs }, { count }] = await Promise.all([
+    db.from('system_settings').select('key, value').in('key', ['wecom_corp_id', 'wecom_agent_id', 'wecom_sidebar_enabled']),
+    db.from('wecom_contacts').select('external_userid', { count: 'exact', head: true })
+  ]).catch(() => [{ data: [] }, { count: 0 }]);
+  const cfg = {}; (cfgs || []).forEach(r => cfg[r.key] = r.value);
+  const ready = !!(cfg.wecom_corp_id && cfg.wecom_agent_id);
+  const sidebarUrl = location.origin + location.pathname.replace(/index\.html$/, '') + 'wecom.html';
+  const bound = (count == null) ? '（映射表还没建）' : count + ' 条';
+
+  openModal('💬 企业微信侧边栏', `
+    <div style="font-size:13px;line-height:1.8;color:var(--text-2);">
+      <div style="border:1px solid ${ready ? '#a7f3d0' : '#fde3bd'};background:${ready ? '#ecfdf5' : '#fff7ed'};border-radius:10px;padding:10px 12px;margin-bottom:14px;">
+        ${ready ? '✅ 已填写 CorpID / AgentId。' : '⏳ 接口已就绪，等企业微信认证后填下面两项即可接入。'}
+      </div>
+      <div class="kv" style="display:flex;justify-content:space-between;padding:6px 0;border-bottom:1px dashed var(--line-3);"><span>CorpID</span><b>${cfg.wecom_corp_id ? '已填' : '未填'}</b></div>
+      <div class="kv" style="display:flex;justify-content:space-between;padding:6px 0;border-bottom:1px dashed var(--line-3);"><span>AgentId</span><b>${cfg.wecom_agent_id ? '已填' : '未填'}</b></div>
+      <div class="kv" style="display:flex;justify-content:space-between;padding:6px 0;"><span>已绑定客户</span><b>${bound}</b></div>
+      <div style="margin:14px 0 6px;font-weight:700;color:var(--text);">侧边栏地址（企微后台登记用）</div>
+      <div style="font-family:monospace;font-size:12px;background:#f8fafc;border:1px solid var(--line-3);border-radius:8px;padding:8px 10px;word-break:break-all;">${esc(sidebarUrl)}</div>
+      <div style="margin-top:14px;font-weight:700;color:var(--text);">接入要做的三件事</div>
+      <ol style="margin:6px 0 0 18px;padding:0;font-size:12px;">
+        <li>企业微信后台建「自建应用」，可信域名填 ${esc(location.host)}</li>
+        <li>Supabase → Edge Functions → Secrets 加 <code>WECOM_CORP_ID</code> / <code>WECOM_SECRET</code> / <code>WECOM_AGENT_ID</code>，部署 <code>wecom_jsapi_sign</code></li>
+        <li>把 <code>wecom_contacts</code> 里的 external_userid 跟客户绑上（聊天侧边栏首次打开会显示未绑定提示）</li>
+      </ol>
+      <div style="display:flex;gap:8px;margin-top:16px;flex-wrap:wrap;">
+        <a class="btn-primary" href="wecom.html" target="_blank" style="text-decoration:none;padding:10px 14px;border-radius:8px;">预览侧边栏</a>
+        <button class="btn-primary" style="background:#fff;color:var(--brand);border:1px solid var(--brand);" onclick="copyText('${esc(sidebarUrl)}')">复制地址</button>
+      </div>
+    </div>`);
+}
+
 async function openPoolSettings(){
   closeModal();
   const { data } = await db.from('system_settings').select('key, value').in('key', ['pool_drop_days', 'pool_max_claim']);

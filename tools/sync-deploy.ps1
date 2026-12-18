@@ -21,7 +21,7 @@ if (-not (Test-Path -LiteralPath $Src)) { throw "源目录不存在: $Src" }
 if (-not (Test-Path -LiteralPath $Dst)) { throw "发布目录不存在: $Dst" }
 
 # 站点文件白名单（发布目录里实际存在的这些东西才同步）
-$siteFiles = @('index.html', 'style.css', 'sw.js', 'manifest.json', 'h5.html', '_worker.js')
+$siteFiles = @('index.html', 'style.css', 'sw.js', 'manifest.json', 'h5.html', 'wecom.html', '_worker.js')
 
 $pairs = @()
 foreach ($f in $siteFiles) {
