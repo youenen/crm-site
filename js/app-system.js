@@ -709,6 +709,8 @@ const SOP_NUM_FIELDS = [
   { key: 'sop_warn_hour',       label: '当天几点后未完成就报警',   def: 18,  min: 0,   max: 23,  tip: '当天到期的任务，过了这个整点还没做就进异常监控' }
 ];
 
+const SOP_GENDER_LABELS = { ALL: '全部客户', F: '仅女客户', M: '仅男客户' };
+
 function _sopRuleName(r) {
   return r.rule_name || r.task_name || r.name || ('规则 #' + r.id);
 }
@@ -736,11 +738,16 @@ async function openSopSettings() {
 
   const ruleHtml = (rules || []).length ? (rules || []).map(r => {
     const on = r.is_active === true || String(r.is_active) === 'true' || String(r.is_active) === '1';
+    const isHoliday = r.trigger_type === 'holiday';
+    const gScope = String(r.gender_scope || 'ALL').toUpperCase();
+    const gBadge = (isHoliday && gScope !== 'ALL')
+      ? `<span style="display:inline-block;font-size:10px;padding:1px 6px;border-radius:999px;background:${gScope === 'F' ? '#fde8f3' : '#e6f0ff'};color:${gScope === 'F' ? '#be185d' : '#1d4ed8'};margin-left:6px;">${SOP_GENDER_LABELS[gScope]}</span>`
+      : '';
     return `<details style="border:1px solid var(--line-3);border-radius:10px;margin-bottom:8px;background:${on ? '#fff' : '#fafafa'};">
       <summary style="cursor:pointer;display:flex;align-items:flex-start;gap:10px;padding:10px 12px;list-style:none;">
         <input type="checkbox" id="sopRuleActive_${r.id}" ${on ? 'checked' : ''} style="margin-top:3px;width:18px;height:18px;flex:0 0 18px;">
         <span style="flex:1;min-width:0;">
-          <span style="display:block;font-size:13px;font-weight:600;color:${on ? 'var(--text)' : 'var(--text-4)'};">${esc(_sopRuleName(r))}</span>
+          <span style="display:block;font-size:13px;font-weight:600;color:${on ? 'var(--text)' : 'var(--text-4)'};">${esc(_sopRuleName(r))}${gBadge}</span>
           <span style="display:block;font-size:11px;color:var(--text-4);margin-top:2px;">${esc(_sopRuleDesc(r))}${r.rule_code ? ' · ' + esc(r.rule_code) : ''}</span>
         </span>
         <span style="font-size:10px;color:var(--text-4);white-space:nowrap;">改参数 ▾</span>
@@ -752,6 +759,12 @@ async function openSopSettings() {
           <div class="fg" style="flex:1;margin-bottom:8px;"><label style="font-size:12px;">目标值 / 条件</label><input id="sopRuleTarget_${r.id}" value="${esc(r.target_value || '')}" placeholder="如：潜客期 / 重要挽留客户 / 端午节"></div>
           <div class="fg" style="flex:0 0 110px;margin-bottom:8px;"><label style="font-size:12px;">延迟天数</label><input id="sopRuleDelay_${r.id}" type="number" min="0" max="3650" value="${Number(r.delay_days) || 0}"></div>
         </div>
+        ${isHoliday ? `<div class="fg" style="margin-bottom:8px;"><label style="font-size:12px;">发给谁（节日差异化）</label>
+          <select id="sopRuleGender_${r.id}">
+            ${['ALL', 'F', 'M'].map(k => `<option value="${k}" ${gScope === k ? 'selected' : ''}>${SOP_GENDER_LABELS[k]}</option>`).join('')}
+          </select>
+          <div style="font-size:11px;color:var(--text-4);margin-top:4px;line-height:1.5;">同一个节日可挂两条规则：女客户走「节日问好」，男客户走「该给太太/妈妈备礼了」。性别为空的客户只收「全部客户」那条。</div>
+        </div>` : ''}
         <div style="font-size:11px;color:var(--text-4);line-height:1.5;">触发类型「${esc(_sopRuleDesc(r).split('：')[0])}」由系统逻辑决定，不可改；改目标值＝改这条规则筛谁。</div>
       </div>
     </details>`;
@@ -807,6 +820,13 @@ async function openSopSettings() {
             toast(`规则「${_sopRuleName(r)}」的延迟天数需在 0 ~ 3650 之间`, 'error'); return;
           }
           if (Math.round(dv) !== Number(r.delay_days || 0)) patch.delay_days = Math.round(dv);
+        }
+
+        const gEl = document.getElementById('sopRuleGender_' + r.id);
+        if (gEl) {
+          const gv = String(gEl.value || 'ALL').toUpperCase();
+          const wasG = String(r.gender_scope || 'ALL').toUpperCase();
+          if (gv !== wasG) patch.gender_scope = gv;
         }
 
         if (!Object.keys(patch).length) continue;

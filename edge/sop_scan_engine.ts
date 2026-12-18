@@ -41,7 +41,11 @@ function getCnMMDD(base: Date = new Date()): string {
 }
 
 // 规则对应的任务名，同时充当去重键（sop_tasks 没有 rule_code 列）
+// 2026-12-18：带性别范围的规则（如 3.8 女神版/男版）直接用自己的任务标题，
+// 否则两条规则会共用「女神节关怀」这个名字，去重键撞车。
 function baseTaskName(rule: any): string {
+  const scope = String(rule.gender_scope || 'ALL').toUpperCase();
+  if ((scope === 'F' || scope === 'M') && rule.task_name) return String(rule.task_name);
   if (rule.trigger_type === 'points_expire') return '积分临期提醒';
   if (rule.trigger_type === 'holiday') return `${rule.target_value}关怀`;
   if (rule.trigger_type === 'rfm_upgrade') return 'VIP客户升级关怀';
@@ -66,6 +70,28 @@ function chunkArr<T>(arr: T[], size: number): T[][] {
   const out: T[][] = [];
   for (let i = 0; i < arr.length; i += size) out.push(arr.slice(i, i + size));
   return out;
+}
+
+// 按性别筛客户（2026-12-18）
+// 起因：3.8 这类节日，女客户要的是「节日问好」，男客户要的是「该给太太/妈妈备礼了」，
+// 同一条话术发给所有人等于白派。规则表用 sop_rules.gender_scope 标注：
+//   ALL 全部（默认）｜F 只发女客户｜M 只发男客户
+// 性别一律回查 customers 拿最新值（RPC 不一定带 gender），查不到就当「未知」处理：
+// 未知性别的客户只在 ALL 规则里收到任务，避免女版男版都发、一个人收两条。
+async function filterByGender(rows: any[], scope: string): Promise<any[]> {
+  const s = String(scope || 'ALL').toUpperCase();
+  if ((s !== 'F' && s !== 'M') || !rows.length) return rows;
+  const want = s === 'F' ? '女' : '男';
+  const genderMap = new Map<any, string>();
+  for (const part of chunkArr(rows.map((r: any) => r.id), 200)) {
+    const { data, error } = await supabase.from('customers').select('id, gender').in('id', part);
+    if (error) {
+      console.warn('[性别筛选] 回查 customers 失败，本条规则退回全量:', error.message);
+      return rows;
+    }
+    for (const r of data || []) genderMap.set(r.id, String(r.gender || '').trim());
+  }
+  return rows.filter((r: any) => (genderMap.get(r.id) || '').includes(want));
 }
 
 // 称呼与前端 _aiSalutation 同一套叫法：三字名取后两字（李少清→少清姐），两字名取姓（张伟→张姐）
@@ -139,6 +165,16 @@ function scriptBank(rule: any, f: any): string[] {
 
   if (t === 'holiday') {
     const h = target || '节日';
+    // 2026-12-18：节日差异化。男客户不推「节日快乐」，改走「你该给太太/妈妈备礼了」的思路——
+    // 真实场景里男人进店九成是替别人买，先把「买给谁」点破，比空喊节日快乐有效。
+    const gScope = String(rule.gender_scope || 'ALL').toUpperCase();
+    if (gScope === 'M') {
+      return [
+        `${call}，${h}就快到了，先说一句：这时候给太太（或妈妈）备一份最省心，别等到当天柜台挤、好款也没了。我给您留了几款，您过来十分钟就能定。`,
+        `${call}，${h}前提醒您一下，这两周是挑礼物的高峰，热门款走得快。您要是想给家里那位添一件，跟我说个预算，我按她平时戴的风格配两套，您直接选。`,
+        `${call}，${h}送什么最稳妥？一件她平时舍不得自己买的。您把太太的年纪和喜好告我，我先挑好放柜台，您有空过来看看就行。`,
+      ];
+    }
     return [
       `${call}，${h}快乐！店里给老客户备了份小心意，您有空过来拿就行，顺便看看新到的款。`,
       `${call}，${h}好呀～每年这时候都想着您，柜台给您留了份小礼，不忙的时候过来坐坐。`,
@@ -918,6 +954,13 @@ serve(async (req) => {
           continue;
         }
         matchedCustomers = data || [];
+        // 节日差异化：同一天可以挂两条规则（女版问好 / 男版送礼提醒），靠性别分流
+        const gScope = String(rule.gender_scope || 'ALL').toUpperCase();
+        if (gScope === 'F' || gScope === 'M') {
+          const before = matchedCustomers.length;
+          matchedCustomers = await filterByGender(matchedCustomers, gScope);
+          console.log(`[节日·性别] ${rule.rule_code} ${gScope === 'F' ? '仅女' : '仅男'}：${matchedCustomers.length}/${before}`);
+        }
       }
       // ========== 7. RFM 升级（近 N 天内档位提升） ==========
       else if (rule.trigger_type === 'rfm_upgrade') {
