@@ -1225,8 +1225,7 @@ async function renderWarnings(){
           _taskDate: sop.task_date || '',
           // A = 还没落到在职销售手里（公海 / 挂店长名下 / 原顾问离职），B = 已派销售但一直没做
           _ab: sopIsUnassigned(sop) ? 'A' : 'B',
-          _assigneeName: (wStaffNameMap[String(sop.assignee_user_id || '')]
-            || String(sop.assignee_email || '').split('@')[0] || '')
+          _assigneeName: String(sop.assignee_email || '').split('@')[0] || ''   // 姓名表后面才建好，见下方回填
         });
       });
     }
@@ -1276,6 +1275,13 @@ async function renderWarnings(){
     if(!isSales()){
       if(!_staffRows || !_staffRows.length) await loadStaffCache();
       (_staffRows||[]).forEach(s => { if(s[S.sUserId]) wStaffNameMap[String(s[S.sUserId])] = s[S.sName] || s.name || '-'; });
+    // 上面那条超时任务的循环比姓名表早跑，这里按 user_id 回填一次人名（A/B 的"欠得最多"要靠它聚合）
+    list.forEach(w => {
+      if(w._isSopOverdue && w._assigneeUid){
+        const nm = wStaffNameMap[String(w._assigneeUid)];
+        if(nm) w._assigneeName = nm;
+      }
+    });
     }
     const getDaysSince = (d) => { if(!d) return 999; return Math.floor((Date.now() - new Date(d).getTime()) / 86400000); };
 
