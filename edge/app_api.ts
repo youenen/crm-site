@@ -15,7 +15,7 @@ function serverErr(msg: string) { return json(500, { error: msg }); }
 // 数据库底层错误只记到服务端日志，客户端回通用文案：
 // PostgREST 的 error.message 常带表名、约束名、SQL 片段，直接回显等于免费送攻击面。
 function dbErr(e: any, scene = '操作'): string {
-  try { console.error(`[${scene}] 数据库错误:`, e?.code, e?.message, e?.details, e?.hint); } catch (_) {}
+  try { console.error(`[${scene}] 数据库错误:`, e?.code, e?.message, e?.details, e?.hint); } catch (_) { }
   const code = String(e?.code || '');
   if (code === '23505') return `${scene}失败：数据重复，请检查是否已存在`;
   if (code === '23503') return `${scene}失败：关联数据不存在`;
@@ -1925,7 +1925,7 @@ serve(async (req) => {
 
       if (action === 'aftersale_list') {
         if (!hasPerm('after_sales_aftersale_list')) return json(403, { success: false, message: '无权限' });
-        const { page = 1, size = 20, customer_id, status, source_order_id } = body;
+        const { page = 1, size = 20, customer_id, status, source_order_id, dateFrom, dateTo, staff_uid } = body;
         const offset = (Number(page) - 1) * Number(size);
         let q = supabaseAdmin
           .from('aftersale_orders')
@@ -1933,11 +1933,17 @@ serve(async (req) => {
           .order('created_at', { ascending: false })
           .range(offset, offset + Number(size) - 1);
 
-        // 销售能看「自己录的」和自己原单被售后「别人代办的」
-        if (role === '销售顾问') q = q.or(`created_by.eq.${uid},source_order_staff_id.eq.${uid}`);
+        // 销售顾问看「自己提交的」+ 自己原单被别人代办的；管理岗（超管/店长/财务）看全店，可选按顾问筛
+        if (role === '销售顾问') {
+          q = q.or(`created_by.eq.${uid},source_order_staff_id.eq.${uid}`);
+        } else if (staff_uid) {
+          q = q.eq('created_by', staff_uid);
+        }
         if (customer_id) q = q.eq('customer_id', customer_id);
         if (status) q = q.eq('status', status);
         if (source_order_id) q = q.eq('source_order_id', source_order_id);
+        if (dateFrom) q = q.gte('created_at', dateFrom);
+        if (dateTo) q = q.lte('created_at', `${dateTo}T23:59:59`);
 
         const { data, error, count } = await q;
         if (error) return json(500, { success: false, message: dbErr(error, '数据操作') });
@@ -2005,10 +2011,10 @@ serve(async (req) => {
             const safeKw = String(keyword ?? '').replace(/[(),.!*%]/g, '');
             const { data: custs } = safeKw
               ? await supabaseAdmin
-                  .from('customers')
-                  .select('id, name, phone')
-                  .or(`name.ilike.%${safeKw}%,phone.ilike.%${safeKw}%`)
-                  .limit(20)
+                .from('customers')
+                .select('id, name, phone')
+                .or(`name.ilike.%${safeKw}%,phone.ilike.%${safeKw}%`)
+                .limit(20)
               : { data: [] as any[] };
 
             if (custs && custs.length > 0) {

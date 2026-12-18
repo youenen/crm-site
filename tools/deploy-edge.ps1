@@ -1,10 +1,10 @@
 # ============================================================
-# deploy-edge.ps1  —— 一次性把三个 Edge 函数部署到 Supabase
+# deploy-edge.ps1  —— 把 edge\ 下的 Edge 函数部署到 Supabase
 # 用法：
-#   .\tools\deploy-edge.ps1                 # 部署全部三个
-#   .\tools\deploy-edge.ps1 app_api         # 只部署指定函数
-#   .\tools\deploy-edge.ps1 -DryRun         # 只做打包检查，不真部署
-# 前置：本机执行过一次 `supabase login`（令牌存在 ~/.supabase/access-token）
+#   .\tools\deploy-edge.ps1                      # 部署脚本里登记的全部函数
+#   .\tools\deploy-edge.ps1 -Only app_api        # 只部署指定函数
+#   .\tools\deploy-edge.ps1 -DryRun              # 只做打包检查，不真部署
+# 前置：本机执行过一次登录（PowerShell 会拦 npm 的 .ps1 包装脚本，用 cmd /c supabase login）
 # ============================================================
 param(
   [string[]]$Only = @(),
@@ -59,17 +59,24 @@ project_id = "$ProjectRef"
 
 if ($DryRun) { Write-Host "[dry-run] 打包目录已就绪: $stage（未调用 CLI）"; exit 0 }
 
-$tokenFile = Join-Path $env:USERPROFILE '.supabase\access-token'
-if (-not $env:SUPABASE_ACCESS_TOKEN -and -not (Test-Path -LiteralPath $tokenFile)) {
-  Write-Host "缺少登录令牌。请在本机终端执行一次： supabase login" -ForegroundColor Yellow
-  Write-Host "（浏览器里确认后令牌会自动存到 $tokenFile，之后本脚本就不再需要登录）"
-  exit 1
+# CLI 的登录令牌存在 Windows 凭据管理器里，不在 ~/.supabase/access-token 文件里，
+# 所以不能用 Test-Path 判断登录状态，只能拿一次真实调用去探。
+$cli = Join-Path $env:APPDATA 'npm\supabase.cmd'
+if (-not (Test-Path -LiteralPath $cli)) {
+  $g = Get-Command supabase.cmd -ErrorAction SilentlyContinue
+  if (-not $g) { throw '找不到 supabase CLI，请先 npm i -g supabase' }
+  $cli = $g.Source
 }
 
-$cli = (Get-Command supabase -ErrorAction SilentlyContinue).Source
-if (-not $cli) { throw '找不到 supabase CLI，请先 npm i -g supabase' }
-
 $env:SUPABASE_NO_UPDATE_CHECK = '1'
+if (-not $env:SUPABASE_ACCESS_TOKEN) {
+  & $cli functions list --project-ref $ProjectRef *> $null
+  if ($LASTEXITCODE -ne 0) {
+    Write-Host "未登录 Supabase CLI，先在终端执行：" -ForegroundColor Yellow
+    Write-Host "  cmd /c supabase login"
+    exit 1
+  }
+}
 foreach ($k in $map.Keys) {
   Write-Host "`n===== 部署 $k =====" -ForegroundColor Cyan
   & $cli functions deploy $k --project-ref $ProjectRef --workdir $stage --yes
