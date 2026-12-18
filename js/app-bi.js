@@ -362,7 +362,16 @@ const _sopActiveOnly = (q) => (_sopExpiredColOk ? q.is('expired_at', null) : q);
    「我的待办」SOP 列表、待办提醒、驾驶舱 SOP、异常监控共用这一套：
    每组最多露 3 条，剩下的折成「展开全部（N）」；组头永远写总数。
    分桶只看「什么时候该动手」，不看创建时间 —— 否则新任务会把拖了 5 天的旧任务顶下去。 */
-const BK_LIMIT = 3;
+const BK_LIMIT = 3;                 // 手机：一组露 3 条
+/* 电脑单列 3 条会留个空格（两列时尤其难看），宽屏改露 4 条；断点跟两列网格一起用 1200。
+   改窗口大小时 bkRepaintOnResize 会重画，不用刷新。 */
+let _bkLimitNow = 0;
+function bkLimit(){
+  const w = (typeof window !== 'undefined' && window.innerWidth) || 1024;
+  const v = w >= 1200 ? 4 : BK_LIMIT;
+  _bkLimitNow = v;
+  return v;
+}
 const _bkState = {};       // 'ns:key' -> 是否展开
 const _bkCache = {};       // ns -> { host, groups, cardOf, limit }
 
@@ -434,7 +443,7 @@ function _bkEnsureCss(){
 .bk-ico{font-size:13px;line-height:1;}
 .bk-num{min-width:18px;height:18px;padding:0 6px;border-radius:9px;background:#f1f3f4;color:var(--text-2);font-size:11px;font-weight:700;line-height:18px;text-align:center;}
 .bk-label{white-space:nowrap;}
-.bk-hint{font-size:11px;font-weight:400;color:var(--text-4);white-space:nowrap;}
+.bk-hint{font-size:11px;font-weight:400;color:var(--text-4);white-space:nowrap;margin-left:4px;}
 .bk-hint::before{content:"·";margin:0 3px 0 1px;color:var(--text-4);}
 .bk-toggle{margin-left:auto;flex-shrink:0;border:none;background:none;color:var(--brand);font-size:12px;cursor:pointer;padding:3px 6px;border-radius:6px;transition:background .15s;}
 .bk-toggle:hover{background:#eef3fe;}
@@ -512,7 +521,7 @@ function _bkEnsureCss(){
 function bkPaint(ns){
   const c = _bkCache[ns];
   if(!c || !c.host) return;
-  const limit = c.limit || BK_LIMIT;
+  const limit = c.limit || bkLimit();
   c.host.innerHTML = c.groups.map(g => {
     const open = !!_bkState[ns + ':' + g.key];
     const shown = open ? g.rows : g.rows.slice(0, limit);
@@ -530,7 +539,7 @@ function bkPaint(ns){
 function bkRender(ns, host, groups, cardOf, opts){
   if(!host) return;
   _bkEnsureCss();
-  _bkCache[ns] = { host, groups, cardOf, limit:(opts && opts.limit) || BK_LIMIT };
+  _bkCache[ns] = { host, groups, cardOf, limit:(opts && opts.limit) || bkLimit() };
   bkPaint(ns);
 }
 
@@ -541,10 +550,25 @@ function bkOpenAll(ns){
   let changed = false;
   c.groups.forEach(g => {
     const k = ns + ':' + g.key;
-    if(g.rows.length > (c.limit || BK_LIMIT) && !_bkState[k]) { _bkState[k] = true; changed = true; }
+    if(g.rows.length > (c.limit || bkLimit()) && !_bkState[k]) { _bkState[k] = true; changed = true; }
   });
   if(changed) bkPaint(ns);
   return changed;
+}
+
+/** 窗口跨过 1200 断点时，重画所有分组（3 条 / 4 条切换），不用刷新页面 */
+let _bkResizeTimer = null;
+if(typeof window !== 'undefined' && !window._bkResizeHooked){
+  window._bkResizeHooked = true;
+  window.addEventListener('resize', () => {
+    clearTimeout(_bkResizeTimer);
+    _bkResizeTimer = setTimeout(() => {
+      const want = (window.innerWidth >= 1200) ? 4 : BK_LIMIT;
+      if(want === _bkLimitNow) return;
+      bkLimit();
+      Object.keys(_bkCache).forEach(ns => { if(_bkCache[ns] && _bkCache[ns].host) bkPaint(ns); });
+    }, 180);
+  });
 }
 
 function bkToggle(ns, key){
