@@ -787,6 +787,8 @@ function _focusSopCard(taskId, tries) {
 async function renderWarnings(){
   const warnBox = document.getElementById('sopWarningList');
   if(!warnBox) return;
+  // 今日寿星独立板块（在异常监控上方），和告警列表互不影响
+  renderBirthdayBoard();
   try {
     // 客户数据改为按本页告警涉及的 id 按需查询（见下方 custWMap），不再整表拉取
     await purgeOldWarnings(30);
@@ -989,41 +991,14 @@ async function renderWarnings(){
         </div>`;
     };
 
-    /* ---------- 今日寿星 / 3 天内生日 横条 ----------
-       直接查客户档案，不依赖 sop_warnings 里有没有生成生日提醒：
-       只要档案里填了生日，就会出现在这一行。点名字一键复制祝福。 */
-    window._bdRecMap = {}; window._bdDiffMap = {};
-    const _bdBoard = await loadBirthdayBoard();
-    _bdBoard.forEach(x => { window._bdRecMap[String(x.c.id)] = x.c; window._bdDiffMap[String(x.c.id)] = x.diff; });
-    const _bdToday = _bdBoard.filter(x => x.diff === 0);
-    const _bdSoon  = _bdBoard.filter(x => x.diff > 0);
-    const _bdOwnerName = (c) => {
-      const uid = c[S.cOwner] || c.owner_id;
-      if(!uid) return '未归属';
-      const s = (_staffRows || []).find(r => String(r[S.sUserId]) === String(uid));
-      return s ? (s[S.sName] || '-') : '';
-    };
-    const _bdChip = (x, today) => {
-      const nm = x.c[S.cName] || x.c.name || '客户';
-      const ow = _bdOwnerName(x.c);
-      return `<span onclick="copyBirthdayWish('${x.c.id}')" title="${esc(nm)}${ow ? '（归属 ' + esc(ow) + '）' : ''}｜点一下复制祝福"
-        style="cursor:pointer;display:inline-flex;align-items:center;gap:4px;background:${today ? '#fef2f2' : '#fff7ed'};border:1px solid ${today ? '#fecaca' : '#fde3bd'};color:${today ? '#b91c1c' : '#b45309'};border-radius:999px;padding:2px 9px;font-size:11px;font-weight:600;">
-        ${today ? '🎂' : '🗓️'} ${esc(nm)}${today ? '' : ` · ${x.diff}天后`}</span>`;
-    };
-    const _bdBanner = (_bdToday.length || _bdSoon.length) ? `
-      <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;background:linear-gradient(90deg,#fff7ed,#fffdf8);border:1px solid #fde3bd;border-radius:10px;padding:8px 10px;margin-bottom:10px;">
-        ${_bdToday.length ? `<span style="font-size:12px;font-weight:bold;color:#b91c1c;white-space:nowrap;">🎂 今日寿星 ${_bdToday.length} 人</span>${_bdToday.map(x => _bdChip(x, true)).join('')}` : ''}
-        ${_bdSoon.length ? `<span style="font-size:11px;color:var(--text-3);white-space:nowrap;">${_bdToday.length ? '·' : ''} 🗓️ 3 天内生日：</span>${_bdSoon.map(x => _bdChip(x, false)).join('')}` : ''}
-        <span style="font-size:10px;color:var(--text-4);margin-left:auto;white-space:nowrap;">点名字复制祝福 →</span>
-      </div>` : '';
-
+    /* ---------- 今日寿星横条已独立成一块（见 renderBirthdayBoard） ---------- */
     if(list.length){
       // 异常监控：首次 10 条，之后每次点「查看更多」再放 10 条（不自动触发）
-      warnBox.innerHTML = _bdBanner + '<div id="warnHost"></div>';
+      warnBox.innerHTML = '<div id="warnHost"></div>';
       mountPaged('warn', warnBox.querySelector('#warnHost'), list.map(warnCardOf), 10);
     } else {
       delete _pagedState.warn;
-      warnBox.innerHTML = _bdBanner + '<div class="empty-state"><div class="empty-text">暂无异常提醒</div></div>';
+      warnBox.innerHTML = '<div class="empty-state"><div class="empty-text">暂无异常提醒</div></div>';
     }
   } catch(err) {
     warnBox.innerHTML = '<div class="empty-state"><div class="empty-text">监控模块暂不可用：'+esc(err.message)+'</div></div>';
@@ -1050,6 +1025,91 @@ async function loadBirthdayBoard(){
   } catch (e) {
     console.warn('寿星名单读取失败：', e && e.message);
     return [];
+  }
+}
+
+/** 姓名清洗：既处理「曾丽车曾丽车」这种重复录入，也处理占位的「未填写」 */
+function _bdCleanName(n){
+  let s = String(n || '').trim();
+  if(!s || s === '未填写' || s === '无' || s === '-') return '（未填姓名）';
+  if(s.length >= 4 && s.length % 2 === 0 && s.slice(0, s.length / 2) === s.slice(s.length / 2)) {
+    s = s.slice(0, s.length / 2);
+  }
+  return s;
+}
+
+/**
+ * 今日寿星独立板块（2026-12-18）
+ * 原来是塞在「异常监控」里的一行小胶囊，生日不是异常、还容易被吓人的红卡片盖过去。
+ * 现在独立成驾驶舱顶部一整块：今天的寿星大卡片，3 天内的排小胶囊，点一下复制祝福。
+ */
+async function renderBirthdayBoard(){
+  const box = document.getElementById('birthdayBoardBox');
+  if(!box) return;
+  try {
+    if(!_staffRows || !_staffRows.length) await loadStaffCache();
+    const board = await loadBirthdayBoard();
+    window._bdRecMap = {}; window._bdDiffMap = {};
+    board.forEach(x => { window._bdRecMap[String(x.c.id)] = x.c; window._bdDiffMap[String(x.c.id)] = x.diff; });
+
+    const today = board.filter(x => x.diff === 0);
+    const soon  = board.filter(x => x.diff > 0);
+    if(!today.length && !soon.length){ box.innerHTML = ''; return; }
+
+    const ownerName = (c) => {
+      const uid = c[S.cOwner] || c.owner_id;
+      if(!uid) return '未归属';
+      const s = (_staffRows || []).find(r => String(r[S.sUserId]) === String(uid));
+      return s ? (s[S.sName] || '其他顾问') : '其他顾问';
+    };
+    const phoneTail = (c) => (c.phone && String(c.phone).length >= 4) ? String(c.phone).slice(-4) : '';
+
+    // 今天的寿星：大卡片 + 一键复制祝福
+    const bigCard = (x) => {
+      const nm = _bdCleanName(x.c[S.cName] || x.c.name);
+      const initial = nm.replace(/[（(].*?[)）]/g, '').slice(-2) || '🎂';
+      const pt = phoneTail(x.c);
+      return `<div onclick="copyBirthdayWish('${x.c.id}')" title="点一下复制祝福话术"
+        style="cursor:pointer;flex:1 1 220px;min-width:200px;display:flex;align-items:center;gap:10px;background:#fff;border:1px solid #fecaca;border-radius:12px;padding:10px 12px;box-shadow:0 1px 4px rgba(220,38,38,.08);">
+        <div style="width:38px;height:38px;flex:0 0 38px;border-radius:50%;background:linear-gradient(135deg,#fb7185,#dc2626);color:#fff;display:flex;align-items:center;justify-content:center;font-size:13px;font-weight:700;">${esc(initial)}</div>
+        <div style="flex:1;min-width:0;">
+          <div style="font-size:16px;font-weight:800;color:#b91c1c;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;">${esc(nm)}${pt ? `<span style="font-size:10px;color:#9f1239;font-weight:400;margin-left:6px;">…${esc(pt)}</span>` : ''}</div>
+          <div style="font-size:11px;color:var(--text-3);margin-top:2px;">归属 ${esc(ownerName(x.c))} · 今天就过生日</div>
+        </div>
+        <span style="flex:0 0 auto;background:#dc2626;color:#fff;font-size:11px;font-weight:700;padding:5px 10px;border-radius:999px;white-space:nowrap;">复制祝福</span>
+      </div>`;
+    };
+
+    // 3 天内的寿星：小胶囊
+    const chip = (x) => {
+      const nm = _bdCleanName(x.c[S.cName] || x.c.name);
+      return `<span onclick="copyBirthdayWish('${x.c.id}')" title="${esc(nm)}（归属 ${esc(ownerName(x.c))}）· ${x.diff} 天后生日，点一下复制祝福"
+        style="cursor:pointer;display:inline-flex;align-items:center;gap:4px;background:#fffbeb;border:1px solid #fde68a;color:#b45309;border-radius:999px;padding:3px 10px;font-size:12px;font-weight:600;">
+        🗓️ ${esc(nm)} · ${x.diff}天后</span>`;
+    };
+    const soonShown = soon.slice(0, 10);
+    const soonMore = soon.length - soonShown.length;
+
+    box.innerHTML = `
+      <div style="border:1px solid ${today.length ? '#fecaca' : '#fde68a'};border-radius:14px;padding:14px 16px;margin-bottom:14px;background:linear-gradient(135deg,#fff1f2 0%,#fff7ed 55%,#fffdf8 100%);${today.length ? 'box-shadow:0 3px 14px rgba(220,38,38,.09);' : ''}">
+        <div style="display:flex;align-items:center;gap:10px;flex-wrap:wrap;margin-bottom:${today.length ? '12px' : '8px'};">
+          <span style="font-size:24px;line-height:1;">🎂</span>
+          <span style="font-size:17px;font-weight:800;color:${today.length ? '#b91c1c' : '#b45309'};letter-spacing:.3px;white-space:nowrap;">
+            ${today.length ? `今日寿星 ${today.length} 人` : `3 天内生日 ${soon.length} 人`}
+          </span>
+          <span style="font-size:11px;color:#9f1239;background:#fff;border:1px solid #fecaca;border-radius:999px;padding:2px 10px;white-space:nowrap;">说句生日快乐，比发优惠券更管用 · 点名字可复制话术</span>
+        </div>
+        ${today.length ? `<div style="display:flex;gap:10px;flex-wrap:wrap;">${today.map(bigCard).join('')}</div>` : ''}
+        ${soon.length ? `
+          <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap;${today.length ? 'margin-top:12px;padding-top:10px;border-top:1px dashed #fecdd3;' : ''}">
+            <span style="font-size:11px;color:var(--text-3);white-space:nowrap;">🗓️ 3 天内生日：</span>
+            ${soonShown.map(chip).join('')}
+            ${soonMore > 0 ? `<span style="font-size:11px;color:var(--text-4);">还有 ${soonMore} 人</span>` : ''}
+          </div>` : ''}
+      </div>`;
+  } catch (e) {
+    console.warn('今日寿星板块渲染失败：', e && e.message);
+    box.innerHTML = '';
   }
 }
 
