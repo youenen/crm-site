@@ -18,3 +18,4 @@ node_modules/
 
 # Supabase CLI 本地链接缓存（不是源码）
 supabase/.temp/
+*.bak_*
