@@ -17,7 +17,7 @@ $root = Split-Path -Parent $PSScriptRoot
 
 # 函数名 → 仓库里的源文件
 $map = [ordered]@{
-  'app_api'         = Join-Path $root 'app_api_full.ts'
+  'app_api'         = Join-Path $root 'edge\app_api.ts'
   'sop_scan_engine' = Join-Path $root 'edge\sop_scan_engine.ts'
   'staff_manager'   = Join-Path $root 'edge\staff_manager.ts'
 }
@@ -26,7 +26,7 @@ if ($Only.Count -gt 0) {
   $map = [ordered]@{}
   foreach ($n in $Only) {
     $known = @{
-      'app_api'         = Join-Path $root 'app_api_full.ts'
+      'app_api'         = Join-Path $root 'edge\app_api.ts'
       'sop_scan_engine' = Join-Path $root 'edge\sop_scan_engine.ts'
       'staff_manager'   = Join-Path $root 'edge\staff_manager.ts'
     }

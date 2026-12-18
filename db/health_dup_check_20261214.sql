@@ -189,7 +189,7 @@ limit 100;
 
 
 -- ⑲ 客户标签关系表有多少行（已确认 customer_tags_rel 这张表在库里不存在，
---    app_api 里读它的导出逻辑因此一直返回空标签列，已在 app_api_full.ts 修正为 customer_tags）
+--    app_api 里读它的导出逻辑因此一直返回空标签列，已在 edge/app_api.ts 修正为 customer_tags）
 select count(*) as customer_tags_行数 from public.customer_tags;
 
 
