@@ -1063,7 +1063,7 @@ async function renderSOPTasks() {
         + `<div class="empty-state"><div class="empty-text">${_sopOnlyUnassigned ? '没有待派的任务，都派出去了' : '当前没有待完成的 SOP 任务'}</div></div>`;
     } else {
       sopBox.innerHTML = sopNotice + todoBar + '<div id="sopBucketHost"></div>';
-      bkRender('cockpitSop', sopBox.querySelector('#sopBucketHost'), groups, cardOf, { limit: 3 });
+      bkRender('cockpitSop', sopBox.querySelector('#sopBucketHost'), groups, cardOf, {});
       if (loadBar) sopBox.insertAdjacentHTML('beforeend', loadBar);
     }
     delete _pagedState.sopTodo;
@@ -1183,7 +1183,7 @@ function paintWarnBuckets(){
     { key:'p2', icon:'🚨', label:'超时 3 天以上', hint:'拖最久的，先处理这些' },
     { key:'p3', icon:'🕗', label:'更远 · 沉睡客户' }
   ]);
-  bkRender('warn', host, groups, cardOf, { limit: 3 });
+  bkRender('warn', host, groups, cardOf, {});
 }
 
 async function renderWarnings(){

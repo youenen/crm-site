@@ -751,7 +751,7 @@ function renderSopAssigned(){
     today,
     cmp: (a, b) => sopUrgentCmp(a, b, today)
   });
-  bkRender('todoSop', box, groups, cardOf, { limit: 3 });
+  bkRender('todoSop', box, groups, cardOf, {});
 }
 
 async function sopAssignedCopy(id, from){
