@@ -410,10 +410,18 @@ async function _loadSpecialThresholds(){
 
 async function _backfillSpecialFlags(rows){
   try {
-    const cand = (rows || []).filter(r =>
-      r && r.is_special_audit !== true &&
-      (r.status === undefined || normStatus(r.status) === '待审核')
-    );
+    // 待审核：兜底保证店长审之前就能看到红标
+    // 已完成：历史单当年被 RPC 丢了标记，灰「特价」标也跟着消失，这里一并补（限近 90 天，别去动远古单）
+    const cand = (rows || []).filter(r => {
+      if (!r || r.is_special_audit === true) return false;
+      const st = r.status === undefined ? '待审核' : normStatus(r.status);
+      if (st === '待审核') return true;
+      if (st === '已完成') {
+        const d = r.order_date || r.created_at;
+        return !!d && (Date.now() - new Date(d).getTime()) / 86400000 <= 90;
+      }
+      return false;
+    });
     if (!cand.length) return;
     const th = await _loadSpecialThresholds();
     const ids = cand.map(r => r.id);
@@ -437,7 +445,7 @@ async function _backfillSpecialFlags(rows){
     const { error: upErr } = await db.from('orders')
       .update({ is_special_audit: true })
       .in('id', fixIds)
-      .in('status', ['待审核', 'pending_review']);
+      .in('status', ['待审核', 'pending_review', '已完成']);
     if (upErr) console.warn('[特价兜底] 回写库失败（权限或 RLS），本页显示不受影响：', upErr.message);
   } catch (e) {
     console.warn('[特价兜底] 异常', e && e.message);

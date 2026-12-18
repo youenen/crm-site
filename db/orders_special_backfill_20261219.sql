@@ -67,3 +67,38 @@ FROM public.orders
 WHERE is_deleted = false AND status IN ('待审核', 'pending_review') AND is_special_audit IS TRUE
 ORDER BY created_at DESC
 LIMIT 20;
+
+-- ── 第 3 段（可选）：已完成的特价单也要留灰标「特价」 ──────────────────────
+-- 说明：列表里状态不是「待审核」的特价单会显示灰色「特价」标，用来事后追溯。
+--       但历史单的 is_special_audit 也丢了，所以这些单连灰标都没有。
+--       下面这段按同样口径回填「已完成」的单，默认只回填近 180 天，避免动到远古账。
+--       想全量回填就把下面两个日期条件删掉。
+WITH th AS (
+  SELECT
+    COALESCE((SELECT NULLIF(value, '')::numeric FROM public.system_settings WHERE key = 'audit_discount_piece'),  6)  AS piece_line,
+    COALESCE((SELECT NULLIF(value, '')::numeric FROM public.system_settings WHERE key = 'audit_discount_weight'), 50) AS weight_line
+),
+hit AS (
+  SELECT DISTINCT oi.order_id
+  FROM public.order_items oi CROSS JOIN th
+  WHERE (oi.pricing_mode = 'piece'
+         AND oi.discount_rate IS NOT NULL AND oi.discount_rate > 0 AND oi.discount_rate < th.piece_line)
+     OR (oi.pricing_mode = 'weight'
+         AND oi.gram_discount IS NOT NULL AND oi.gram_discount >= th.weight_line)
+)
+UPDATE public.orders o
+SET is_special_audit = true
+FROM hit h
+WHERE h.order_id = o.id
+  AND o.is_deleted = false
+  AND o.is_special_audit IS NOT TRUE
+  AND o.status = '已完成'
+  AND o.order_date >= CURRENT_DATE - INTERVAL '180 days';
+
+-- 验证：近 180 天已完成单里的特价单
+SELECT id, order_no, status, is_special_audit, total_amount, order_date
+FROM public.orders
+WHERE is_deleted = false AND status = '已完成' AND is_special_audit IS TRUE
+  AND order_date >= CURRENT_DATE - INTERVAL '180 days'
+ORDER BY order_date DESC
+LIMIT 30;
