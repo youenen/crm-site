@@ -2663,8 +2663,7 @@ function renderRankPeriodTabs(){
   if(!tabsWrap) return;
   let html = '';
   RANK_PERIODS.forEach(item=>{
-    const active = _rankPeriod === item.key ? 'background:#1a73e8;color:#fff;border-color:#1a73e8;' : 'background:#fff;color:#333;';
-    html += `<button onclick="setRankPeriod('${item.key}')" style="${active} border:1px solid var(--line-2);padding:4px 10px;border-radius:6px;margin-right:6px;cursor:pointer;font-size:13px;">${item.label}</button>`;
+    html += `<button class="rank-tab ${_rankPeriod === item.key ? 'active' : ''}" onclick="setRankPeriod('${item.key}')">${item.label}</button>`;
   })
   tabsWrap.innerHTML = html;
 }

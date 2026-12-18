@@ -699,3 +699,51 @@ a:hover{opacity:.86;}
   button:not(:disabled):hover{filter:none;transform:none;box-shadow:none;}
   a:hover{opacity:1;}
 }
+
+
+/* ===================================================================
+   16. BI / 驾驶舱 悬停补齐（2026-12-19 二）
+   这几处以前点得动、却没有一点反馈：
+   · BI 页 7 张 KPI 卡（点击钻取到客户名单）
+   · BI 页 10 张图（点柱子/扇区钻取），鼠标移上去也不变手型
+   · 驾驶舱生日看板（头像、电话、微信、指派、已指派、复制祝福）
+   · 驾驶舱工单 4 张卡（点击进维修看板）
+   =================================================================== */
+
+/* —— 可点 KPI 卡（JS 会给它挂 onclick） —— */
+.kpi-card{transition:transform .16s ease, box-shadow .16s ease;}
+.kpi-card[onclick]{cursor:pointer;}
+.kpi-card[onclick]:hover{transform:translateY(-3px);box-shadow:0 10px 22px rgba(15,23,42,.13);}
+.kpi-card[onclick]:hover .kpi-title{color:var(--brand);}
+.kpi-card[onclick]:hover .kpi-value{color:var(--brand);}
+.kpi-card[onclick]:active{transform:translateY(-1px) scale(.996);box-shadow:0 3px 8px rgba(15,23,42,.10);}
+
+/* —— BI 图表：整块面板跟着浮一点，鼠标到手型（全部图都能点钻取） —— */
+#page-bi .chart-panel{border:1px solid transparent;transition:transform .18s ease, box-shadow .18s ease, border-color .18s ease;}
+#page-bi .chart-panel:hover{border-color:#a9c6f2;box-shadow:0 10px 24px rgba(26,115,232,.14);transform:translateY(-2px);}
+#page-bi canvas{cursor:pointer;}
+#page-bi b[onclick]:hover,#page-bi span[onclick]:hover{text-decoration:underline;color:var(--brand);}
+
+/* —— 驾驶舱生日看板 —— */
+.bd-card,.bd-chip{transition:transform .16s ease, box-shadow .16s ease, border-color .16s ease;}
+.bd-card:hover{transform:translateY(-2px);border-color:#f87171;box-shadow:0 6px 16px rgba(217,48,37,.16);}
+.bd-chip:hover{transform:translateY(-1px);background:#fef3c7;box-shadow:0 4px 12px rgba(227,116,0,.16);}
+.bd-ava,.bd-act,.bd-mini,.bd-ph,.bd-wx,.bd-done-click{transition:transform .14s ease, box-shadow .14s ease, background .14s ease;}
+.bd-ava:hover{transform:scale(1.09);box-shadow:0 2px 8px rgba(0,0,0,.18);}
+.bd-act:hover,.bd-mini:hover{transform:translateY(-1px) scale(1.05);box-shadow:0 3px 9px rgba(15,23,42,.18);}
+.bd-ph:hover,.bd-wx:hover{background:#fff;text-decoration:underline;box-shadow:0 2px 6px rgba(15,23,42,.10);}
+#birthdayBoardBox span[onclick]:hover{text-decoration:underline;}
+
+/* —— 待开发池表格：整行给点底色，扫行不串行 —— */
+#biDevPoolBody tbody tr{transition:background .14s ease;}
+#biDevPoolBody tbody tr:hover{background:#f7faff;}
+
+/* —— 触屏兜底：别点完还留着悬停态 —— */
+@media (hover:none){
+  .kpi-card[onclick]:hover{transform:none;box-shadow:0 1px 4px rgba(0,0,0,.04);}
+  .kpi-card[onclick]:hover .kpi-value{color:inherit;}
+  #page-bi .chart-panel:hover{border-color:transparent;box-shadow:0 1px 4px rgba(0,0,0,.04);transform:none;}
+  .bd-card:hover,.bd-chip:hover,.bd-ava:hover,.bd-act:hover,.bd-mini:hover{transform:none;box-shadow:none;}
+  .bd-ph:hover,.bd-wx:hover{background:transparent;text-decoration:none;box-shadow:none;}
+  #biDevPoolBody tbody tr:hover{background:transparent;}
+}
