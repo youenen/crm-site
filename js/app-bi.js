@@ -1777,6 +1777,7 @@ async function markSopCompleteAndCopy(btn){
     try{
       if(typeof _sopAssignedRows !== 'undefined' && Array.isArray(_sopAssignedRows)){
         _sopAssignedRows = _sopAssignedRows.filter(r => String(r.id) !== String(taskId));
+        if(typeof renderSopAssigned === 'function') renderSopAssigned();
       }
     }catch(e){}
   }catch(err){ toast('操作失败：'+err.message, 'error'); }
