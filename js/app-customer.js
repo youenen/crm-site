@@ -1033,7 +1033,12 @@ async function saveTempVisitRecord(custId){
       toast('保存失败：' + rpcErr.message, 'error'); return;
     }
   }
-  closeModal(); toast('接待记录已保存（归属不变）', 'success'); openProfile(custId, true);
+  const _closedSop2 = await sopCloseOneByFollowup(custId, visitDate);
+  closeModal();
+  toast(_closedSop2
+    ? `接待记录已保存 · 同步完成 SOP：${String(_closedSop2.task_name || '').slice(0, 16)}`
+    : '接待记录已保存（归属不变）', 'success');
+  openProfile(custId, true);
 }
 
 function getProfileActionButtons(c) {
@@ -1631,7 +1636,11 @@ async function saveVisitRecord(cid) {
     });
     _followCache = null;
     await autoCloseWarnings(cid);
-    toast('跟进记录已保存');
+    // 跟进记录联动销卡：一次跟进只完成最急的 1 条，销了哪条要在 toast 里说清楚
+    const _closedSop = await sopCloseOneByFollowup(cid, vDate);
+    toast(_closedSop
+      ? `跟进记录已保存 · 同步完成 SOP：${String(_closedSop.task_name || '').slice(0, 16)}`
+      : '跟进记录已保存');
     await openProfile(cid, _profileFromCloud);
   } catch (e) { console.error(e); toast('保存跟进记录失败：' + e.message, 'error'); }
 }

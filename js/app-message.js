@@ -664,7 +664,7 @@ function sopAFilterChanged(){
   renderSopAssigned();
 }
 
-function renderSopAssigned(){
+async function renderSopAssigned(){
   const box = document.getElementById('sopAssignedList'); if(!box) return;
   const railBox = document.getElementById('sopFocusRail');
   const today = todayLocal();
@@ -690,6 +690,8 @@ function renderSopAssigned(){
     box.innerHTML = '<div class="empty-state"><div class="empty-text">没有匹配的 SOP 任务</div></div>';
     return;
   }
+  // 客户 7 天内有跟进记录 → 卡片挂「✅ 已跟进」，一眼能看出动过了（不改任务状态）
+  await _sopAttachFollowDates(rows);
 
   const cardOf = t => {
     const overdue = t.task_date && t.task_date < today;
@@ -712,6 +714,7 @@ function renderSopAssigned(){
       <span class="sop-a-cust" title="打开客户档案" onclick="event.stopPropagation();openProfile('${t.customer_id}')">${esc(t.customer_name || '未填客户')}</span>
       ${ownerName ? `<span class="sop-a-owner">👤 ${esc(ownerName)}</span>` : ''}
       ${_urg.html || `<span class="sop-a-due" style="color:${dueColor};">${dueText}</span>`}
+      ${t._fuDate ? `<span class="sop-a-fu">✅ ${String(t._fuDate).slice(5)} 已跟进</span>` : ''}
     </div>
     <div class="sop-a-sub" title="${esc(t.task_name || '')}">${esc(t.task_name || 'SOP 任务')}</div>
   </div>

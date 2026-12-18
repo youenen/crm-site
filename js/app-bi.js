@@ -469,6 +469,7 @@ function _bkEnsureCss(){
 .sop-card.urg-p1{box-shadow:inset 4px 0 0 #f59e0b;}
 .sop-card.urg-p0 .sop-script{border-left-color:#dc2626;}
 /* 店长：待派徽标 */
+.sop-fu,.sop-a-fu{font-size:10px;padding:1px 6px;border-radius:9px;background:#eef8f1;color:#137333;border:1px solid #cfe9d8;white-space:nowrap;font-weight:600;}
 .sop-todo-badge{display:inline-flex;align-items:center;gap:3px;font-size:10.5px;font-weight:700;padding:2px 8px;border-radius:10px;background:#fef2f2;color:#b91c1c;border:1px solid #fecaca;white-space:nowrap;}
 .sop-todo-badge.mine{background:#f5f3ff;color:#6d28d9;border-color:#ddd6fe;}
 
@@ -541,6 +542,64 @@ function bkRender(ns, host, groups, cardOf, opts){
   _bkEnsureCss();
   _bkCache[ns] = { host, groups, cardOf, limit:(opts && opts.limit) || bkLimit() };
   bkPaint(ns);
+}
+
+/* ===== 跟进记录 ↔ SOP 任务（2026-12-19）=====
+   销售在 360 画像里记了跟进，任务却还挂在待办、到期变逾期，异常监控还把他算成「派了没人做」。
+   口径（别改成"一次全划掉"）：一次跟进只销最急的 1 条，且
+     · 到期日 ≤ 跟进日、只往回追 30 天（三个月后的生日任务不会被今天一通电话销掉）
+     · 只动自己名下或还没派的，别人名下的不碰（避免越权 + RLS 报错）
+   失败一律吞掉：跟进记录本身已经存好了，联动只是加分项。 */
+async function sopCloseOneByFollowup(cid, followDate){
+  try{
+    if(!cid) return null;
+    const day = String(followDate || todayLocal()).slice(0, 10);
+    const { data, error } = await _sopActiveOnly(db.from('sop_tasks')
+      .select('id,task_name,task_date,created_at,status,assignee_user_id,assignee_email')
+      .eq('customer_id', Number(cid)).eq('status', '待完成'));
+    if(error){ console.warn('跟进联动：读任务失败', error.message); return null; }
+    const fromDay = new Date(Date.parse(day + 'T00:00:00') - 30 * 86400000).toISOString().slice(0, 10);
+    const mine = String((typeof me !== 'undefined' && me && me.id) || '');
+    const cand = (data || []).filter(t => {
+      const d = String(t.task_date || '').slice(0, 10);
+      if(!d || d > day || d < fromDay) return false;
+      return !t.assignee_user_id || String(t.assignee_user_id) === mine;
+    });
+    if(!cand.length) return null;
+    cand.sort((a, b) => sopUrgentCmp(a, b, day));
+    const hit = cand[0];
+    const { error: upErr } = await db.from('sop_tasks')
+      .update({ status: '已完成', updated_at: new Date().toISOString() }).eq('id', hit.id);
+    if(upErr){ console.warn('跟进联动：完成任务失败', upErr.message); return null; }
+    try{ if(typeof refreshTodoBadge === 'function') refreshTodoBadge(); }catch(e){}
+    try{
+      const pg = document.getElementById('page-remind');
+      if(pg && pg.classList.contains('active') && typeof loadSopAssigned === 'function') loadSopAssigned();
+    }catch(e){}
+    return hit;
+  }catch(e){ console.warn('跟进联动完成 SOP 失败（不影响跟进保存）', e && e.message); return null; }
+}
+
+/** 给待办行挂上「最近跟进日期」：客户 7 天内有人记过跟进，卡片就挂绿标，做了的事不能被当成没做 */
+async function _sopAttachFollowDates(rows){
+  try{
+    const ids = [...new Set((rows || []).map(r => String(r.customer_id || '')).filter(Boolean))];
+    if(!ids.length) return;
+    const since = new Date(Date.now() - 7 * 86400000).toISOString().slice(0, 10);
+    const { data, error } = await db.from('followups')
+      .select('customer_id,visit_date,created_at')
+      .in('customer_id', ids.map(v => Number(v)).filter(v => Number.isFinite(v)))
+      .gte('visit_date', since);
+    if(error){ console.warn('跟进标记读取失败', error.message); return; }
+    const map = {};
+    (data || []).forEach(f => {
+      const d = String(f.visit_date || f.created_at || '').slice(0, 10);
+      if(!d) return;
+      const k = String(f.customer_id);
+      if(!map[k] || d > map[k]) map[k] = d;
+    });
+    rows.forEach(r => { const d = map[String(r.customer_id || '')]; if(d) r._fuDate = d; });
+  }catch(e){ console.warn('跟进标记附加失败', e && e.message); }
 }
 
 /** 从别处跳进来定位某条时用：先把该列表所有分组摊开，再去找卡片 */
@@ -898,6 +957,7 @@ function makeSopCardBuilder(o){
       const _unassigned = !salesView && sopIsUnassigned(t);
       const _hangDays = _overdueH >= 24 ? Math.floor(_overdueH / 24) : 0;
       const _isMine = String(t.assignee_user_id || '') === String(me.id || '');
+      const _fuBadge = t._fuDate ? `<span class="sop-fu">✅ ${String(t._fuDate).slice(5)} 已跟进</span>` : '';
       const _todoBadge = _unassigned
         ? `<span class="sop-todo-badge${_isMine ? ' mine' : ''}">⚠️ 待派${_isMine ? '（在你名下）' : ''}${_hangDays ? ' · 已挂 ' + _hangDays + ' 天' : ''}</span>`
         : '';
@@ -910,6 +970,7 @@ function makeSopCardBuilder(o){
               <span class="sop-meta" style="font-size:10px;color:var(--text-2);white-space:nowrap;">目标客户：<span class="sop-cust-link"${custIdForProfile ? ` onclick="event.stopPropagation();openProfile('${custIdForProfile}')" title="查看 360 画像"` : ''} style="${custIdForProfile ? '' : 'font-size:12px;color:var(--text);cursor:default;text-decoration:none;'}">${esc(custName)}</span></span>
               ${ownerBadge}
               ${_todoBadge}
+              ${_fuBadge}
               ${actingHint}
             </div>
             <span class="sop-head-side" style="display:flex;align-items:center;gap:8px;white-space:nowrap;">${_overdueBadge}<span class="sop-created" style="font-size:9px;color:var(--text-4);">创建时间：${formatDate(t.created_at)}</span></span>
