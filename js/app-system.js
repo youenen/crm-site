@@ -718,12 +718,10 @@ function _sopRuleDesc(r) {
     lifecycle: '生命周期', anniversary: '纪念日', rfm: 'RFM 分层', rfm_upgrade: 'RFM 升级',
     points_expire: '积分临期', days_since_last_order: '多久没开单', holiday: '节日关怀'
   };
-  const tv = r.target_value ? String(r.target_value) : '';
-  const extra = [];
-  if (r.threshold_days != null) extra.push(r.threshold_days + ' 天');
-  if (r.days != null) extra.push(r.days + ' 天');
-  if (tv) extra.push(tv);
-  return (typeMap[t] || t || '未知触发') + (extra.length ? '：' + extra.join(' · ') : '');
+  const parts = [];
+  if (r.target_value) parts.push(String(r.target_value));
+  if (Number(r.delay_days)) parts.push(`延迟 ${Number(r.delay_days)} 天`);
+  return (typeMap[t] || t || '未知触发') + (parts.length ? '：' + parts.join(' · ') : '');
 }
 
 async function openSopSettings() {
@@ -738,13 +736,25 @@ async function openSopSettings() {
 
   const ruleHtml = (rules || []).length ? (rules || []).map(r => {
     const on = r.is_active === true || String(r.is_active) === 'true' || String(r.is_active) === '1';
-    return `<label style="display:flex;align-items:flex-start;gap:10px;padding:10px 12px;border:1px solid var(--line-3);border-radius:10px;margin-bottom:8px;background:${on ? '#fff' : '#fafafa'};cursor:pointer;">
-      <input type="checkbox" id="sopRuleActive_${r.id}" ${on ? 'checked' : ''} style="margin-top:3px;width:18px;height:18px;flex:0 0 18px;">
-      <span style="flex:1;min-width:0;">
-        <span style="display:block;font-size:13px;font-weight:600;color:${on ? 'var(--text)' : 'var(--text-4)'};">${esc(_sopRuleName(r))}</span>
-        <span style="display:block;font-size:11px;color:var(--text-4);margin-top:2px;">${esc(_sopRuleDesc(r))}</span>
-      </span>
-    </label>`;
+    return `<details style="border:1px solid var(--line-3);border-radius:10px;margin-bottom:8px;background:${on ? '#fff' : '#fafafa'};">
+      <summary style="cursor:pointer;display:flex;align-items:flex-start;gap:10px;padding:10px 12px;list-style:none;">
+        <input type="checkbox" id="sopRuleActive_${r.id}" ${on ? 'checked' : ''} style="margin-top:3px;width:18px;height:18px;flex:0 0 18px;">
+        <span style="flex:1;min-width:0;">
+          <span style="display:block;font-size:13px;font-weight:600;color:${on ? 'var(--text)' : 'var(--text-4)'};">${esc(_sopRuleName(r))}</span>
+          <span style="display:block;font-size:11px;color:var(--text-4);margin-top:2px;">${esc(_sopRuleDesc(r))}${r.rule_code ? ' · ' + esc(r.rule_code) : ''}</span>
+        </span>
+        <span style="font-size:10px;color:var(--text-4);white-space:nowrap;">改参数 ▾</span>
+      </summary>
+      <div style="padding:0 12px 12px 40px;">
+        <div class="fg" style="margin-bottom:8px;"><label style="font-size:12px;">规则名</label><input id="sopRuleName_${r.id}" value="${esc(r.rule_name || '')}"></div>
+        <div class="fg" style="margin-bottom:8px;"><label style="font-size:12px;">任务标题（生成待办时显示的名字）</label><input id="sopRuleTask_${r.id}" value="${esc(r.task_name || '')}"></div>
+        <div class="fg-row" style="display:flex;gap:10px;">
+          <div class="fg" style="flex:1;margin-bottom:8px;"><label style="font-size:12px;">目标值 / 条件</label><input id="sopRuleTarget_${r.id}" value="${esc(r.target_value || '')}" placeholder="如：潜客期 / 重要挽留客户 / 端午节"></div>
+          <div class="fg" style="flex:0 0 110px;margin-bottom:8px;"><label style="font-size:12px;">延迟天数</label><input id="sopRuleDelay_${r.id}" type="number" min="0" max="3650" value="${Number(r.delay_days) || 0}"></div>
+        </div>
+        <div style="font-size:11px;color:var(--text-4);line-height:1.5;">触发类型「${esc(_sopRuleDesc(r).split('：')[0])}」由系统逻辑决定，不可改；改目标值＝改这条规则筛谁。</div>
+      </div>
+    </details>`;
   }).join('') : '<div style="font-size:12px;color:var(--text-4);padding:8px 2px;">还没有任何 SOP 规则</div>';
 
   const numHtml = SOP_NUM_FIELDS.map(f => `
@@ -770,21 +780,43 @@ async function openSopSettings() {
       const { error: cErr } = await db.from('system_settings').upsert(rows);
       if (cErr) { toast('阈值保存失败：' + cErr.message, 'error'); return; }
 
-      // 2) 规则开关（只写改过的）
-      const changed = (rules || []).filter(r => {
-        const el = document.getElementById('sopRuleActive_' + r.id);
-        if (!el) return false;
-        const was = r.is_active === true || String(r.is_active) === 'true' || String(r.is_active) === '1';
-        return was !== el.checked;
-      });
-      for (const r of changed) {
-        const on = document.getElementById('sopRuleActive_' + r.id).checked;
-        const { error } = await db.from('sop_rules').update({ is_active: on }).eq('id', r.id);
+      // 2) 规则开关与参数（只写改过的）
+      let ruleSaved = 0;
+      for (const r of (rules || [])) {
+        const actEl = document.getElementById('sopRuleActive_' + r.id);
+        if (!actEl) continue;
+        const wasOn = r.is_active === true || String(r.is_active) === 'true' || String(r.is_active) === '1';
+        const patch = {};
+        if (wasOn !== actEl.checked) patch.is_active = actEl.checked;
+
+        const nameEl = document.getElementById('sopRuleName_' + r.id);
+        const taskEl = document.getElementById('sopRuleTask_' + r.id);
+        const tgtEl  = document.getElementById('sopRuleTarget_' + r.id);
+        const dlyEl  = document.getElementById('sopRuleDelay_' + r.id);
+
+        const nm = nameEl ? nameEl.value.trim() : '';
+        if (nm && nm !== (r.rule_name || '')) patch.rule_name = nm;
+        const tk = taskEl ? taskEl.value.trim() : '';
+        if (tk && tk !== (r.task_name || '')) patch.task_name = tk;
+        const tg = tgtEl ? tgtEl.value.trim() : null;
+        if (tg !== (r.target_value == null ? '' : String(r.target_value))) patch.target_value = tg || null;
+
+        if (dlyEl) {
+          const dv = Number(dlyEl.value === '' ? NaN : dlyEl.value);
+          if (!Number.isFinite(dv) || dv < 0 || dv > 3650) {
+            toast(`规则「${_sopRuleName(r)}」的延迟天数需在 0 ~ 3650 之间`, 'error'); return;
+          }
+          if (Math.round(dv) !== Number(r.delay_days || 0)) patch.delay_days = Math.round(dv);
+        }
+
+        if (!Object.keys(patch).length) continue;
+        const { error } = await db.from('sop_rules').update(patch).eq('id', r.id);
         if (error) { toast(`规则「${_sopRuleName(r)}」保存失败：${error.message}`, 'error'); return; }
+        ruleSaved++;
       }
 
       closeFormDrawer();
-      toast(`已保存：阈值 ${rows.length} 项${changed.length ? '，规则开关 ' + changed.length + ' 条' : ''}`, 'success');
+      toast(`已保存：阈值 ${rows.length} 项${ruleSaved ? '，规则 ' + ruleSaved + ' 条' : ''}`, 'success');
     },
     body: `
       <div style="font-size:12px;color:var(--text-4);line-height:1.6;background:#f8fafc;border:1px solid #eef1f5;border-radius:10px;padding:10px 12px;margin-bottom:14px;">
