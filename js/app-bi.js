@@ -1215,11 +1215,17 @@ async function doReassignBirthdayTask(cid){
       .update({ assignee_user_id: uid, assignee_email: staffRow[S.sEmail] || null, updated_at: new Date().toISOString() })
       .eq('id', t.id);
     if(error) throw error;
+    // 改派也要通知：新负责人知道自己接了这条，原负责人不再白等
+    const rec = (window._bdRecMap || {})[String(cid)] || {};
+    const nm = _bdCleanName(rec[S.cName] || rec.name) || '客户';
+    const prevName = bdStaffName(t.uid) || '原负责人';
+    const notified = await notifySopAssignee(staffRow,
+      `【生日任务改派】客户：${nm} · 任务：${t.name || '生日祝福'}。这条任务从 ${prevName} 改派给你，麻烦今天联系并送上祝福，话术在「我的待办」里可直接复制。`);
     window._bdAssigned = window._bdAssigned || {};
     window._bdAssigned[String(cid)] = uid;
     if(window._bdAssignedTask && window._bdAssignedTask[String(cid)]) window._bdAssignedTask[String(cid)].uid = uid;
     closeModal();
-    toast('已改派给 ' + (staffRow[S.sName] || '销售'), 'success');
+    toast('已改派给 ' + (staffRow[S.sName] || '销售') + (notified ? '，并已发站内消息通知他' : ''), 'success');
     await loadBdAssigned();
     renderBirthdayBoard();
     if(typeof renderSOPTasks === 'function') renderSOPTasks().catch(()=>{});
@@ -1316,6 +1322,26 @@ async function assignBirthdayTask(cid){
 }
 
 /** 指派落库 */
+/* 派活之后给对方发一条站内消息（顶部红点、消息中心都会亮，还能实时推到对方页面）。
+   不然销售只有自己点开「我的待办」才知道头上多了一条任务，生日这种当天任务就漏了。 */
+async function notifySopAssignee(staffRow, content){
+  const email = staffRow && staffRow[S.sEmail];
+  if(!email) return false;
+  try{
+    const { error } = await db.from(S.msg).insert({
+      to_email: email,
+      from_name: (me && me.name) || '店长',
+      content,
+      is_read: false
+    });
+    if(error){ console.warn('站内消息发送失败：', error.message); return false; }
+    return true;
+  }catch(e){
+    console.warn('站内消息发送失败：', e && e.message);
+    return false;
+  }
+}
+
 async function doAssignBirthdayTask(cid){
   const sel = document.getElementById('bdAssignTo');
   const uid = sel ? sel.value : '';
@@ -1359,11 +1385,16 @@ async function doAssignBirthdayTask(cid){
       task_date: localDateStr(new Date())
     });
     if(error) throw error;
+    // 站内消息：对方消息中心亮红点、打开的页面会实时收到
+    const notified = await notifySopAssignee(staffRow,
+      `【生日任务指派】客户：${nm} · 任务：${taskName}。今天是 TA 的生日，麻烦你联系并送上祝福。话术已备好，在「我的待办」里点「📋 复制并完成」，复制后可直接打开微信 / 企业微信发送。`);
     // 先就地记一笔：万一后面 loadBdAssigned 读不到（权限/网络），这张卡也别退回「指派」
     window._bdAssigned = window._bdAssigned || {};
     window._bdAssigned[String(cid)] = uid;
     closeModal();
-    toast('已指派给 ' + (staffRow[S.sName] || '销售') + '，对方「我的待办」里会出现', 'success');
+    toast('已指派给 ' + (staffRow[S.sName] || '销售')
+      + (notified ? '，对方「我的待办」+ 站内消息都会提醒他' : '，对方「我的待办」里会出现（他没留邮箱，站内消息没发出去）'),
+      'success');
     await loadBdAssigned();
     renderBirthdayBoard();
     if(typeof renderSOPTasks === 'function') renderSOPTasks().catch(()=>{});
