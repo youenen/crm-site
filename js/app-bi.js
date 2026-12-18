@@ -989,25 +989,31 @@ async function renderWarnings(){
         </div>`;
     };
 
-    /* ---------- 今日寿星 / 近期生日 横条 ----------
-       生日卡片混在几十条异常里容易被滑过去，单独提到最上面一行，
-       点名字直接复制写好的祝福，点进画像就能看上次买了什么。 */
-    window._bdRecMap = {};
-    list.forEach(w => { if (w._kind === 'birthday' || w._kind === 'anniversary') window._bdRecMap[String(w.customer_id)] = w._rec; });
-    const _bdToday = list.filter(w => w._kind === 'birthday' && w._diff === 0);
-    const _bdSoon  = list.filter(w => w._kind === 'birthday' && w._diff != null && w._diff > 0 && w._diff <= 3)
-                         .sort((a, b) => a._diff - b._diff);
-    const _bdChip = (w, today) => {
-      const nm = (w._rec && w._rec[S.cName]) || '客户';
-      return `<span onclick="copyBirthdayWish('${w.customer_id}')" title="点一下复制祝福话术"
+    /* ---------- 今日寿星 / 3 天内生日 横条 ----------
+       直接查客户档案，不依赖 sop_warnings 里有没有生成生日提醒：
+       只要档案里填了生日，就会出现在这一行。点名字一键复制祝福。 */
+    window._bdRecMap = {}; window._bdDiffMap = {};
+    const _bdBoard = await loadBirthdayBoard();
+    _bdBoard.forEach(x => { window._bdRecMap[String(x.c.id)] = x.c; window._bdDiffMap[String(x.c.id)] = x.diff; });
+    const _bdToday = _bdBoard.filter(x => x.diff === 0);
+    const _bdSoon  = _bdBoard.filter(x => x.diff > 0);
+    const _bdOwnerName = (c) => {
+      const uid = c[S.cOwner] || c.owner_id;
+      if(!uid) return '未归属';
+      const s = (_staffRows || []).find(r => String(r[S.sUserId]) === String(uid));
+      return s ? (s[S.sName] || '-') : '';
+    };
+    const _bdChip = (x, today) => {
+      const nm = x.c[S.cName] || x.c.name || '客户';
+      const ow = _bdOwnerName(x.c);
+      return `<span onclick="copyBirthdayWish('${x.c.id}')" title="${esc(nm)}${ow ? '（归属 ' + esc(ow) + '）' : ''}｜点一下复制祝福"
         style="cursor:pointer;display:inline-flex;align-items:center;gap:4px;background:${today ? '#fef2f2' : '#fff7ed'};border:1px solid ${today ? '#fecaca' : '#fde3bd'};color:${today ? '#b91c1c' : '#b45309'};border-radius:999px;padding:2px 9px;font-size:11px;font-weight:600;">
-        ${today ? '🎂' : '🗓️'} ${esc(nm)}${today ? '' : ` · ${w._diff}天后`}</span>`;
+        ${today ? '🎂' : '🗓️'} ${esc(nm)}${today ? '' : ` · ${x.diff}天后`}</span>`;
     };
     const _bdBanner = (_bdToday.length || _bdSoon.length) ? `
       <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;background:linear-gradient(90deg,#fff7ed,#fffdf8);border:1px solid #fde3bd;border-radius:10px;padding:8px 10px;margin-bottom:10px;">
-        <span style="font-size:12px;font-weight:bold;color:#b45309;white-space:nowrap;">🎂 今日寿星 ${_bdToday.length} 人</span>
-        ${_bdToday.map(w => _bdChip(w, true)).join('') || '<span style="font-size:11px;color:var(--text-4);">今天没有过生日的客户</span>'}
-        ${_bdSoon.length ? `<span style="font-size:11px;color:var(--text-4);margin-left:4px;">· 3 天内：</span>${_bdSoon.map(w => _bdChip(w, false)).join('')}` : ''}
+        ${_bdToday.length ? `<span style="font-size:12px;font-weight:bold;color:#b91c1c;white-space:nowrap;">🎂 今日寿星 ${_bdToday.length} 人</span>${_bdToday.map(x => _bdChip(x, true)).join('')}` : ''}
+        ${_bdSoon.length ? `<span style="font-size:11px;color:var(--text-3);white-space:nowrap;">${_bdToday.length ? '·' : ''} 🗓️ 3 天内生日：</span>${_bdSoon.map(x => _bdChip(x, false)).join('')}` : ''}
         <span style="font-size:10px;color:var(--text-4);margin-left:auto;white-space:nowrap;">点名字复制祝福 →</span>
       </div>` : '';
 
@@ -1024,11 +1030,35 @@ async function renderWarnings(){
   }
 }
 
+/** 取「今天 / 3 天内过生日」的客户（含缓存 5 分钟，避免每次刷新都查一遍） */
+async function loadBirthdayBoard(){
+  const now = Date.now();
+  if (window._bdBoard && now - (window._bdBoardAt || 0) < 5 * 60000) return window._bdBoard;
+  try {
+    const { data, error } = await db.from(S.cust)
+      .select('id,name,phone,gender,birthday,owner_id,last_visit')
+      .not('birthday', 'is', null)
+      .limit(3000);
+    if (error) throw error;
+    const board = (data || [])
+      .map(c => ({ c, diff: daysToNextOccurrence(c.birthday) }))
+      .filter(x => x.diff != null && x.diff >= 0 && x.diff <= 3)
+      .sort((a, b) => a.diff - b.diff);
+    window._bdBoard = board;
+    window._bdBoardAt = now;
+    return board;
+  } catch (e) {
+    console.warn('寿星名单读取失败：', e && e.message);
+    return [];
+  }
+}
+
 /** 点「今日寿星」里的名字：一键复制这个客户的生日祝福 */
 function copyBirthdayWish(cid){
   const rec = (window._bdRecMap || {})[String(cid)] || {};
+  const d = (window._bdDiffMap || {})[String(cid)];
   const txt = (typeof buildBlessingScript === 'function')
-    ? buildBlessingScript(rec, { days: 0 })
+    ? buildBlessingScript(rec, { days: d == null ? 0 : d })
     : (typeof BIRTHDAY_DAY_SCRIPT !== 'undefined' ? BIRTHDAY_DAY_SCRIPT : '生日快乐！');
   copyText(txt);
 }
