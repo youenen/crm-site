@@ -358,6 +358,143 @@ const _pagedState = {};
 let _sopExpiredColOk = true;
 const _sopActiveOnly = (q) => (_sopExpiredColOk ? q.is('expired_at', null) : q);
 
+/* ===== 列表时间分桶（2026-12-19）=====
+   「我的待办」SOP 列表、待办提醒、驾驶舱 SOP、异常监控共用这一套：
+   每组最多露 3 条，剩下的折成「展开全部（N）」；组头永远写总数。
+   分桶只看「什么时候该动手」，不看创建时间 —— 否则新任务会把拖了 5 天的旧任务顶下去。 */
+const BK_LIMIT = 3;
+const _bkState = {};       // 'ns:key' -> 是否展开
+const _bkCache = {};       // ns -> { host, groups, cardOf, limit }
+
+/** 到期日 → 桶键：overdue 逾期 / today 今天 / d3 三天内 / d7 七天内 / later 更晚 / none 无日期 */
+function dueBucketOf(dateStr, todayStr){
+  const t = String(dateStr || '').slice(0, 10);
+  if(!t) return 'none';
+  const today = todayStr || todayLocal();
+  if(t < today) return 'overdue';
+  if(t === today) return 'today';
+  const d = Math.round((Date.parse(t + 'T00:00:00') - Date.parse(today + 'T00:00:00')) / 86400000);
+  if(d <= 3) return 'd3';
+  if(d <= 7) return 'd7';
+  return 'later';
+}
+
+const DUE_BUCKET_DEFS = [
+  { key:'overdue', icon:'⏰', label:'已逾期' },
+  { key:'today',   icon:'📅', label:'今天到期' },
+  { key:'d3',      icon:'🗓', label:'3 天内' },
+  { key:'d7',      icon:'📆', label:'7 天内' },
+  { key:'later',   icon:'🕗', label:'更晚' },
+  { key:'none',    icon:'📌', label:'没有日期' }
+];
+
+/** 按到期日分桶；rows 先整体排序再落桶，保证桶内顺序可控 */
+function bucketByDue(rows, dateOf, opts){
+  opts = opts || {};
+  const today = opts.today || todayLocal();
+  const sorted = (rows || []).slice().sort(opts.cmp || ((a, b) =>
+    String(dateOf(a) || '9999-12-31').localeCompare(String(dateOf(b) || '9999-12-31'))));
+  const map = {};
+  sorted.forEach(r => { const k = dueBucketOf(dateOf(r), today); (map[k] = map[k] || []).push(r); });
+  const out = [];
+  DUE_BUCKET_DEFS.forEach(d => {
+    const list = map[d.key];
+    if(!list || !list.length) return;
+    let hint = '';
+    if(d.key === 'overdue'){
+      const oldest = list.reduce((m, r) => {
+        const ts = Date.parse(String(dateOf(r)).slice(0, 10) + 'T00:00:00');
+        return Number.isFinite(ts) ? Math.min(m, ts) : m;
+      }, Infinity);
+      if(Number.isFinite(oldest)){
+        const days = Math.max(1, Math.round((Date.parse(today + 'T00:00:00') - oldest) / 86400000));
+        hint = '最久拖了 ' + days + ' 天';
+      }
+    }
+    out.push({ key:d.key, icon:d.icon, label:d.label, rows:list, hint });
+  });
+  return out;
+}
+
+/** 自定义桶（异常监控按积压时长用）；保持 rows 原有顺序 */
+function bucketByKey(rows, keyOf, defs){
+  const map = {};
+  (rows || []).forEach(r => { const k = keyOf(r); (map[k] = map[k] || []).push(r); });
+  return (defs || []).filter(d => map[d.key] && map[d.key].length)
+    .map(d => ({ key:d.key, icon:d.icon, label:d.label, hint:d.hint || '', rows:map[d.key] }));
+}
+
+function _bkEnsureCss(){
+  if(document.getElementById('bkStyle')) return;
+  const s = document.createElement('style');
+  s.id = 'bkStyle';
+  s.textContent = `.bk-group{margin:0 0 10px;}
+.bk-head{display:flex;align-items:center;gap:8px;flex-wrap:wrap;padding:0 0 7px;margin:0 0 9px;border-bottom:1px solid var(--line-3);}
+.bk-title{display:flex;align-items:center;gap:6px;min-width:0;font-size:12.5px;font-weight:700;color:var(--text-2);}
+.bk-ico{font-size:13px;line-height:1;}
+.bk-num{min-width:18px;height:18px;padding:0 6px;border-radius:9px;background:#f1f3f4;color:var(--text-2);font-size:11px;font-weight:700;line-height:18px;text-align:center;}
+.bk-label{white-space:nowrap;}
+.bk-hint{font-size:11px;font-weight:400;color:var(--text-4);white-space:nowrap;}
+.bk-hint::before{content:"·";margin:0 3px 0 1px;color:var(--text-4);}
+.bk-toggle{margin-left:auto;flex-shrink:0;border:none;background:none;color:var(--brand);font-size:12px;cursor:pointer;padding:3px 6px;border-radius:6px;transition:background .15s;}
+.bk-toggle:hover{background:#eef3fe;}
+.bk-body{display:flex;flex-direction:column;gap:8px;}
+.bk-body .sop-card{margin-bottom:0 !important;}   /* 驾驶舱/异常监控的卡片自带 12px 底边，桶里改由 gap 负责间距 */
+.bk-overdue .bk-title{color:#b91c1c;}
+.bk-overdue .bk-num{background:#fee2e2;color:#b91c1c;}
+.bk-today .bk-title{color:#b45309;}
+.bk-today .bk-num{background:#fff7ed;color:#b45309;}
+.bk-done .bk-title{color:var(--text-4);}
+.bk-done .bk-num{background:var(--success-bg,#eef8f1);color:#137333;}
+@media (hover:none){.bk-toggle:hover{background:none;}}`;
+  document.head.appendChild(s);
+}
+
+/** 真正落 DOM；展开/收起只是重画，不重新查库 */
+function bkPaint(ns){
+  const c = _bkCache[ns];
+  if(!c || !c.host) return;
+  const limit = c.limit || BK_LIMIT;
+  c.host.innerHTML = c.groups.map(g => {
+    const open = !!_bkState[ns + ':' + g.key];
+    const shown = open ? g.rows : g.rows.slice(0, limit);
+    const more = g.rows.length > limit;
+    return `<div class="bk-group bk-${g.key}">
+      <div class="bk-head">
+        <span class="bk-title"><span class="bk-ico">${g.icon}</span><span class="bk-label">${esc(g.label)}</span><span class="bk-num">${g.rows.length} 条</span>${g.hint ? `<span class="bk-hint">${esc(g.hint)}</span>` : ''}</span>
+        ${more ? `<button class="bk-toggle" onclick="bkToggle('${ns}','${g.key}')">${open ? '收起 ▴' : '展开全部（' + g.rows.length + '）▾'}</button>` : ''}
+      </div>
+      <div class="bk-body">${shown.map(c.cardOf).join('')}</div>
+    </div>`;
+  }).join('');
+}
+
+function bkRender(ns, host, groups, cardOf, opts){
+  if(!host) return;
+  _bkEnsureCss();
+  _bkCache[ns] = { host, groups, cardOf, limit:(opts && opts.limit) || BK_LIMIT };
+  bkPaint(ns);
+}
+
+/** 从别处跳进来定位某条时用：先把该列表所有分组摊开，再去找卡片 */
+function bkOpenAll(ns){
+  const c = _bkCache[ns];
+  if(!c) return false;
+  let changed = false;
+  c.groups.forEach(g => {
+    const k = ns + ':' + g.key;
+    if(g.rows.length > (c.limit || BK_LIMIT) && !_bkState[k]) { _bkState[k] = true; changed = true; }
+  });
+  if(changed) bkPaint(ns);
+  return changed;
+}
+
+function bkToggle(ns, key){
+  _bkState[ns + ':' + key] = !_bkState[ns + ':' + key];
+  bkPaint(ns);
+}
+
+
 function mountPaged(key, host, cards, step) {
   if (!host) return;
   _unbindPagedAuto(key);
@@ -678,89 +815,42 @@ async function renderSOPTasks() {
          </div>`
       : '';
 
-    // 排序（2026-12-17）：重要日子在前 → 超时越久越前 → 日常跟进垫底
-    // 原来按 task_date 倒序，最新建的排最前，结果一条拖了 5 天的旧任务被压到第 30 屏。
-    const _isEventTask = t => /生日|纪念|节日/.test(String(t.task_name || ''));
-    const _pad2 = n => String(n).padStart(2, '0');
-    const _ymd = d => `${d.getFullYear()}-${_pad2(d.getMonth() + 1)}-${_pad2(d.getDate())}`;
-    const _todayYmd = _ymd(new Date());
-    const _soonBase = new Date(); _soonBase.setDate(_soonBase.getDate() + 7);
-    const _soonYmd = _ymd(_soonBase);
-    const _sopRank = t => {
-      const dateStr = String(t.task_date || '').slice(0, 10);
-      if (_isEventTask(t)) return (dateStr && dateStr <= _soonYmd) ? 0 : 3;
-      return _sopOverdueHours(t) > 0 ? 1 : 2;
-    };
-    rawData.sort((a, b) => {
-      const ra = _sopRank(a), rb = _sopRank(b);
-      if (ra !== rb) return ra - rb;
-      if (ra === 0 || ra === 1) {
-        const ha = _sopOverdueHours(a), hb = _sopOverdueHours(b);
-        if (ha !== hb) return hb - ha;          // 重要日子/超时任务：久的在前
-      }
-      const da = String(a.task_date || ''), dbt = String(b.task_date || '');
-      if (da !== dbt) return da < dbt ? -1 : 1;   // 同档按计划日期，早的在前
-      return new Date(a.created_at || 0) - new Date(b.created_at || 0);
-    });
-
     const { cardOf, assigneeNameOf, isAssignedToOther } = makeSopCardBuilder({ custMap, lastVisitorMap, staffNameMap, staffPkMap, staffEmailMap, salesView: isSales() });
 
-    // 店长/超管视图：已派人给销售的任务折起来，别和「还没派出去的」挤在一起。
-    // 用 <details> 原生折叠，不写额外 CSS/JS；展开状态不记忆，刷新后回到收起。
-    // 两块都走分块渲染：每块先出 10 条，其余点「查看更多」。
-    if (isSales()) {
-      sopBox.innerHTML = sopNotice + '<div id="sopTodoHost"></div>';
-      delete _pagedState.sopAssigned;
-      mountPaged('sopTodo', sopBox.querySelector('#sopTodoHost'), rawData.map(cardOf), 10);
-    } else {
-      const todoList = [], assignedList = [];
-      rawData.forEach(t => (isAssignedToOther(t) ? assignedList : todoList).push(t));
-
-      const byName = {};
-      assignedList.forEach(t => {
-        const n = assigneeNameOf(t) || '未命名顾问';
-        byName[n] = (byName[n] || 0) + 1;
-      });
-      const whoText = Object.entries(byName)
-        .sort((a, b) => b[1] - a[1])
-        .map(([n, c]) => `${esc(n)} ${c}`)
-        .join(' · ');
-
-      const assignedBlock = assignedList.length ? `
-        <details id="sopAssignedBox" style="margin-top:4px;border:1px dashed #e5e7eb;border-radius:10px;padding:0 12px;background:var(--white);">
-          <summary style="cursor:pointer;padding:12px 2px;font-size:13px;color:var(--text-2);list-style:none;display:flex;align-items:center;gap:8px;flex-wrap:wrap;">
-            <span style="font-weight:bold;color:var(--purple);">📤 已指派给销售 ${assignedList.length} 条</span>
-            <span style="font-size:11px;color:var(--text-4);">${whoText}</span>
-            <span style="font-size:11px;color:var(--text-3);margin-left:auto;">点击展开 ▾</span>
-          </summary>
-          <div id="sopAssignedHost" style="padding:12px 0 4px;"></div>
-        </details>` : '';
-
-      const todoHint = (todoList.length && assignedList.length)
-        ? `<div style="font-size:11px;color:var(--text-3);margin:0 0 8px 2px;">待派 ${todoList.length} 条（挂在你名下或未归属的），派完再折起来</div>`
-        : '';
-
-      // 按顾问积压合计：谁手上堆得最多，一眼看出来（含已派出还没做的）
-      const loadMap = {};
-      rawData.forEach(t => {
-        const n = assigneeNameOf(t) || '未分配';
-        loadMap[n] = (loadMap[n] || 0) + 1;
-      });
-      const loadText = Object.entries(loadMap).sort((a, b) => b[1] - a[1])
-        .slice(0, 8).map(([n, c]) => `${esc(n)} ${c}`).join(' · ');
-      const loadBar = loadText
-        ? `<div class="sop-loadbar" style="font-size:11px;color:var(--text-2);margin:0 0 8px 2px;padding:6px 10px;background:#f8fafc;border:1px solid #eef1f5;border-radius:8px;">👥 积压合计（共 ${rawData.length} 条）：${loadText}</div>`
-        : '';
-
-      sopBox.innerHTML = sopNotice + loadBar + todoHint + '<div id="sopTodoHost"></div>' + assignedBlock;
-      mountPaged('sopTodo', sopBox.querySelector('#sopTodoHost'), todoList.map(cardOf), 10);
-      if (assignedList.length) {
-        mountPaged('sopAssigned', sopBox.querySelector('#sopAssignedHost'), assignedList.map(cardOf), 10);
-      } else {
-        delete _pagedState.sopAssigned;
+    // 分桶（2026-12-19）：逾期 → 今天 → 3 天内 → 7 天内 → 更晚，每组最多 3 条，其余折叠
+    const _isEventTask = t => /生日|纪念|节日/.test(String(t.task_name || ''));
+    const groups = bucketByDue(rawData, t => t.task_date, {
+      cmp: (a, b) => {
+        const da = String(a.task_date || '9999-12-31').slice(0, 10);
+        const dbt = String(b.task_date || '9999-12-31').slice(0, 10);
+        if (da !== dbt) return da < dbt ? -1 : 1;
+        const ea = _isEventTask(a) ? 0 : 1, eb = _isEventTask(b) ? 0 : 1;
+        if (ea !== eb) return ea - eb;                    // 同一天的：生日/纪念日先做
+        const na = isAssignedToOther(a) ? 1 : 0, nb = isAssignedToOther(b) ? 1 : 0;
+        if (na !== nb) return na - nb;                    // 还没派的排前面，店长先派活
+        return new Date(a.created_at || 0) - new Date(b.created_at || 0);
       }
+    });
+
+    // 店长 / 超管：底部留着「积压合计」，谁手上堆得多一眼看出来（含已派出还没做的）
+    let loadBar = '';
+    if (!isSales()) {
+      const loadMap = {};
+      rawData.forEach(t => { const n = assigneeNameOf(t) || '未分配'; loadMap[n] = (loadMap[n] || 0) + 1; });
+      const loadText = Object.entries(loadMap).sort((a, b) => b[1] - a[1]).slice(0, 8)
+        .map(([n, c]) => `${esc(n)} ${c}`).join(' · ');
+      if (loadText) loadBar = `<div class="sop-loadbar" style="font-size:11px;color:var(--text-2);margin:12px 0 0 2px;padding:6px 10px;background:#f8fafc;border:1px solid #eef1f5;border-radius:8px;">👥 积压合计（共 ${rawData.length} 条）：${loadText}</div>`;
     }
 
+    if (!rawData.length) {
+      sopBox.innerHTML = sopNotice + '<div class="empty-state"><div class="empty-text">当前没有待完成的 SOP 任务</div></div>';
+    } else {
+      sopBox.innerHTML = sopNotice + '<div id="sopBucketHost"></div>';
+      bkRender('cockpitSop', sopBox.querySelector('#sopBucketHost'), groups, cardOf, { limit: 3 });
+      if (loadBar) sopBox.insertAdjacentHTML('beforeend', loadBar);
+    }
+    delete _pagedState.sopTodo;
+    delete _pagedState.sopAssigned;
   } catch (err) {
     console.error('SOP 模块异常:', err);
     // 迁移还没跑（expired_at 列不存在）时，自动去掉该过滤再试一次
@@ -788,6 +878,9 @@ function goToSopTask(taskId) {
 function _focusSopCard(taskId, tries) {
   const find = () => document.getElementById('sopTask-' + taskId);
   // 卡片可能在「已指派给销售」的折叠区里，也可能还没被「查看更多」放出来
+  // 卡片可能在某个折叠着的分组里（每组只露 3 条），先把分组摊开再找
+  if (!find() && typeof bkOpenAll === 'function') bkOpenAll('cockpitSop');
+  // 老的分页容器已并入分桶，这里保留兜底
   if (!find()) revealPagedItem('sopTodo', find);
   if (!find()) revealPagedItem('sopAssigned', find);
   const el = find();
@@ -1025,9 +1118,24 @@ async function renderWarnings(){
 
     /* ---------- 今日寿星横条已独立成一块（见 renderBirthdayBoard） ---------- */
     if(list.length){
-      // 异常监控：首次 10 条，之后每次点「查看更多」再放 10 条（不自动触发）
-      warnBox.innerHTML = '<div id="warnHost"></div>';
-      mountPaged('warn', warnBox.querySelector('#warnHost'), list.map(warnCardOf), 10);
+      // 异常监控按「拖了多久」分桶（2026-12-19）：今天要动手 → 超时 1–3 天 → 超时 3 天以上 → 更远
+      const warnGroups = bucketByKey(list, w => {
+        if(w._isSopOverdue){
+          const h = Number(w._hours || 0);
+          return h >= 72 ? 'p2' : (h >= 24 ? 'p1' : 'p0');
+        }
+        if(w._kind === 'birthday' || w._kind === 'anniversary'){
+          return (w._diff != null && w._diff <= 7) ? 'p0' : 'p3';
+        }
+        return 'p3';
+      }, [
+        { key:'p0', icon:'🔥', label:'今天要动手', hint:'7 天内的生日纪念 + 24 小时内刚超时' },
+        { key:'p1', icon:'⏰', label:'超时 1–3 天' },
+        { key:'p2', icon:'🚨', label:'超时 3 天以上', hint:'拖最久的，先处理这些' },
+        { key:'p3', icon:'🕗', label:'更远 · 沉睡客户' }
+      ]);
+      warnBox.innerHTML = '<div id="warnBucketHost"></div>';
+      bkRender('warn', warnBox.querySelector('#warnBucketHost'), warnGroups, warnCardOf, { limit: 3 });
     } else {
       delete _pagedState.warn;
       warnBox.innerHTML = '<div class="empty-state"><div class="empty-text">暂无异常提醒</div></div>';

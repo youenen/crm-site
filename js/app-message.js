@@ -470,7 +470,7 @@ function _sopAEnsureCss(){
   s.textContent = `#sopAssignedPanel{max-width:100%;margin:0 0 20px;}
 /* 列表行：第一行客户 / 归属 / 到期，第二行任务名 + 按钮靠右。
    这样在宽屏两列（每列约 340px）里也不会把「复制并完成」挤到第三行去。 */
-.sop-a-card{display:grid;grid-template-columns:minmax(0,1fr) auto;align-items:center;gap:2px 10px;padding:9px 12px;border:1px solid var(--line-3);border-radius:10px;background:var(--white);margin-bottom:8px;cursor:pointer;transition:border-color .15s,box-shadow .15s;}
+.sop-a-card{display:grid;grid-template-columns:minmax(0,1fr) auto auto;align-items:center;gap:2px 10px;padding:9px 12px;border:1px solid var(--line-3);border-radius:10px;background:var(--white);margin-bottom:8px;cursor:pointer;transition:border-color .15s,box-shadow .15s;}
 .sop-a-card:hover{border-color:var(--brand);box-shadow:0 1px 6px rgba(26,115,232,.10);}
 .sop-a-main{grid-column:1;grid-row:1;min-width:0;}
 .sop-a-title{display:flex;align-items:baseline;gap:8px;min-width:0;flex-wrap:wrap;}
@@ -479,14 +479,14 @@ function _sopAEnsureCss(){
 .sop-a-due{font-size:12px;font-weight:500;white-space:nowrap;flex-shrink:0;}
 .sop-a-owner{font-size:12px;color:var(--brand);background:var(--brand-bg,#e8f0fe);border-radius:6px;padding:1px 6px;white-space:nowrap;flex-shrink:0;}
 .sop-a-sub{grid-column:1;grid-row:2;font-size:12px;color:var(--text-3);margin-top:0;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;}
-.sop-a-acts{grid-column:1;grid-row:3;display:flex;gap:6px;justify-content:flex-end;flex-wrap:wrap;margin-top:5px;}
+.sop-a-acts{grid-column:2;grid-row:1 / span 2;align-self:center;display:flex;gap:6px;justify-content:flex-end;flex-wrap:wrap;margin-top:0;}
 .sop-a-btn{padding:6px 11px;font-size:12px;line-height:1.25;border-radius:8px;border:1px solid var(--line);background:var(--white);color:var(--text-2);cursor:pointer;white-space:nowrap;transition:background .15s,border-color .15s,color .15s,filter .15s;}
 .sop-a-btn.primary{background:var(--brand);border-color:var(--brand);color:#fff;}
 .sop-a-btn.primary:hover{filter:brightness(.94);}
 .sop-a-btn.done{color:#137333;border-color:#c6e5cf;background:#eef8f1;}
 .sop-a-btn:hover{border-color:var(--brand);color:var(--brand);}
 .sop-a-btn.done:hover{background:#dcf3e4;border-color:#9fd9b4;color:#0f6b32;}
-.sop-a-go{grid-column:2;grid-row:1 / span 3;align-self:center;color:var(--text-4);font-size:18px;line-height:1;flex-shrink:0;transition:color .15s,transform .15s;}
+.sop-a-go{grid-column:3;grid-row:1 / span 2;align-self:center;color:var(--text-4);font-size:18px;line-height:1;flex-shrink:0;transition:color .15s,transform .15s;}
 .sop-a-card:hover .sop-a-go{color:var(--brand);transform:translateX(2px);}
 .sop-a-more{text-align:center;font-size:12px;color:var(--brand);cursor:pointer;padding:8px 0;user-select:none;border-radius:8px;transition:background .15s,color .15s;}
 .sop-a-more:hover{background:#eef3fe;color:var(--brand-dark,#1557b0);}
@@ -509,7 +509,8 @@ function _sopAEnsureCss(){
   .sop-a-card.copied .sop-a-jump{flex:1 1 calc(50% - 4px);}
   .sop-a-card.copied .sop-a-jump.re{flex:1 1 100%;}
   .sop-a-btn{padding:8px 12px;font-size:12.5px;}
-  .sop-a-acts{justify-content:flex-start;}
+  .sop-a-acts{grid-column:1;grid-row:3;justify-content:flex-start;margin-top:6px;max-width:100%;}
+  .sop-a-go{grid-column:2;grid-row:1 / span 3;}
   .sop-a-foot{display:grid!important;grid-template-columns:1fr 1fr;gap:8px;}
   .sop-a-foot>*{width:100%;text-align:center;box-sizing:border-box;}
   .sop-a-foot>.wide{grid-column:1/-1;}
@@ -518,10 +519,11 @@ function _sopAEnsureCss(){
   .sop-a-card:hover{box-shadow:none;}
   .sop-a-card:hover .sop-a-go{transform:none;}
 }
-@media (min-width:1200px){
-  #sopAssignedList{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:10px;}
+/* 分桶后：分组竖排，只有每组的卡片区在宽屏走两列 */
+@media (min-width:1440px){
+  #sopAssignedList .bk-body{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:10px;}
   .sop-a-card{margin-bottom:0;}
-  .sop-a-more{grid-column:1/-1;}
+}
 }
 `;
   document.head.appendChild(s);
@@ -664,7 +666,6 @@ function sopAFilterChanged(){
 function renderSopAssigned(){
   const box = document.getElementById('sopAssignedList'); if(!box) return;
   const today = todayLocal();
-  const PAGE = 12;
   const adminAll = typeof isAdmin === 'function' && isAdmin();
   const kwEl = document.getElementById('sopASearch');
   const kw = ((kwEl && kwEl.value) || '').trim().toLowerCase();
@@ -687,8 +688,8 @@ function renderSopAssigned(){
     box.innerHTML = '<div class="empty-state"><div class="empty-text">没有匹配的 SOP 任务</div></div>';
     return;
   }
-  const shown = _sopAExpanded ? rows : rows.slice(0, PAGE);
-  const cards = shown.map(t => {
+
+  const cardOf = t => {
     const overdue = t.task_date && t.task_date < today;
     const isToday = t.task_date === today;
     const dueColor = overdue ? '#d93025' : (isToday ? '#e37400' : '#80868b');
@@ -717,11 +718,27 @@ function renderSopAssigned(){
   </div>
   <span class="sop-a-go" title="点开看任务详情">›</span>
 </div>`;
-  }).join('');
-  const more = rows.length > PAGE
-    ? `<div class="sop-a-more" onclick="sopAToggle()">${_sopAExpanded ? '收起（只看前 ' + PAGE + ' 条）' : '还有 ' + (rows.length - PAGE) + ' 条，点此展开全部'}</div>`
-    : '';
-  box.innerHTML = cards + more;
+  };
+
+  // 搜索 / 只看逾期时回到平铺：这时候是「找那一条」，不再按日子分组
+  if(kw || onlyOverdue){
+    bkRender('todoSop', box, [{ key:'flat', icon:'🔎', label:'筛选结果', rows:rows.slice(), hint:'' }], cardOf, { limit: rows.length });
+    return;
+  }
+
+  // 平时分桶（2026-12-19）：逾期 → 今天 → 3 天内 → 7 天内 → 更晚 / 无日期，每组最多 3 条
+  const groups = bucketByDue(rows, t => t.task_date, {
+    today,
+    cmp: (a, b) => {
+      const da = String(a.task_date || '9999-12-31'), dbt = String(b.task_date || '9999-12-31');
+      if (da !== dbt) return da < dbt ? -1 : 1;
+      const ea = /生日|纪念/.test(String(a.task_name || '')) ? 0 : 1;
+      const eb = /生日|纪念/.test(String(b.task_name || '')) ? 0 : 1;
+      if (ea !== eb) return ea - eb;
+      return new Date(a.created_at || 0) - new Date(b.created_at || 0);
+    }
+  });
+  bkRender('todoSop', box, groups, cardOf, { limit: 3 });
 }
 
 async function sopAssignedCopy(id, from){
