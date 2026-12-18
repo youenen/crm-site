@@ -352,7 +352,7 @@ async function loadOrders() {
     const custIds = [...new Set(rows.map(r => r.customer_id).filter(id => !!id))];
     let custMap = {};
     if (custIds.length > 0) {
-      const { data: custList } = await db.from(S.cust).select('id,name,phone').in('id', custIds);
+      const { data: custList } = await db.from(S.cust).select('id,name,phone,gender').in('id', custIds);
       (custList || []).forEach(c => { custMap[String(c.id)] = c; });
     }
     rows = rows.map(r => ({ ...r, customers: custMap[String(r.customer_id)] || {} }));
@@ -765,9 +765,14 @@ function renderOrders() {
           style="cursor: pointer;" title="双击查看订单详情">
         <td><span style="font-family:monospace;font-size:12px;color:var(--text-7);">${esc(r.order_no || '-')}</span></td>
         <td>
-          <div style="font-weight:500;">${esc(cust.name || '未知客户')}</div>
-          <div style="font-size:11px;color:var(--text-5);">${esc(cust.phone || '')}</div>
-          ${cust.id ? `<button class="link-btn blue" style="font-size:11px;margin-top:2px;padding:0;" onclick="openProfile(${cust.id})">👤 画像</button>` : ''}
+          <div class="order-cust-cell">
+            ${custAvatarHtml(cust.name, cust.gender, 'cust-avatar-sm')}
+            <div>
+              <div style="font-weight:500;">${esc(cust.name || '未知客户')}</div>
+              <div style="font-size:11px;color:var(--text-5);">${esc(cust.phone || '')}</div>
+              ${cust.id ? `<button class="link-btn blue" style="font-size:11px;margin-top:2px;padding:0;" onclick="openProfile(${cust.id})">👤 画像</button>` : ''}
+            </div>
+          </div>
         </td>
         <td>
           <span class="amount">¥${fmt(r.total_amount)}</span>

@@ -320,7 +320,7 @@ return `
     ${checkboxTd} 
 <td>
         <div class="cust-info-cell">
-          <div class="cust-avatar">${esc((r[S.cName]||'?').slice(0,1))}</div>
+          ${custAvatarHtml(r[S.cName], r.gender)}
           <div>
             <div class="name">${esc(r[S.cName])}${r.source==='售后临时' ? '<span style="margin-left:4px;padding:1px 6px;border-radius:8px;font-size:10px;background:#fff3e0;color:#e65100;vertical-align:middle;">售后临时</span>' : ''}</div>
             <div class="phone">${esc(r[S.cPhone]||'-')}</div>

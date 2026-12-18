@@ -2054,8 +2054,10 @@ async function renderBirthdayBoard(){
       const wxr = String(x.c.wechat_remark || '').trim();
       const ch = String(x.c.wechat_channel || '').trim();
       const chTag = ch ? `<span class="bd-tag ${ch.includes('企业') ? 'is-work' : (ch === '两个都加' ? 'is-both' : '')}">${esc(ch)}</span>` : '';
+      const _g = String(x.c.gender || '');
+      const _gc = _g.indexOf('女') >= 0 ? 'female' : (_g.indexOf('男') >= 0 ? 'male' : 'unknown');
       return `<div class="bd-card" onclick="openProfile('${cid}')" title="点卡片看 360 画像">
-        <div class="bd-ava" onclick="event.stopPropagation();openProfile('${cid}')" title="点头像看 360 画像">${esc(initial)}</div>
+        <div class="bd-ava ${_gc}" onclick="event.stopPropagation();openProfile('${cid}')" title="点头像看 360 画像">${esc(initial)}</div>
         <div class="bd-main">
           <div class="bd-name-row">
             <span class="bd-name">${esc(nm)}</span>

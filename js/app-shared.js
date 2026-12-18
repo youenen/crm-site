@@ -836,6 +836,21 @@ const ANNIV_PRE_SCRIPT     = '您好，您的纪念日临近，我们为您提�
 const ANNIV_DAY_SCRIPT     = '纪念日快乐！感谢一路相伴，店里为您准备了专属关怀礼，欢迎到店领取。';
 const SLEEP_WAKE_SCRIPT    = '好久不见，最近店里上了不少新款，为您留了一份专属礼遇，有空来看看呀~';
 
+/**
+ * 客户头像（2026-12-19）
+ * 以前一律是同一个蓝圈 + 姓氏首字，男女看不出来。现在按 customers.gender 分色，并在右下角挂 ♂ / ♀ 角标。
+ * @param {string} name   客户名（取首字）
+ * @param {string} gender '男' / '女' / 空
+ * @param {string} [extra] 额外 class，如 'cust-avatar-sm'（订单列表用的小号）
+ */
+function custAvatarHtml(name, gender, extra){
+  const nm = String(name || '').trim();
+  const ch = nm ? nm.slice(0, 1) : '?';
+  const g = String(gender || '');
+  const gc = g.indexOf('女') >= 0 ? 'female' : (g.indexOf('男') >= 0 ? 'male' : 'unknown');
+  return '<div class="cust-avatar ' + gc + (extra ? ' ' + extra : '') + '" title="' + (gc === 'female' ? '女' : gc === 'male' ? '男' : '性别未填') + '">' + esc(ch) + '</div>';
+}
+
 /** 称呼兜底（没加载 app-order-ai.js 时用） */
 function _bdCall(name, gender){
   const nm = String(name || '').trim();

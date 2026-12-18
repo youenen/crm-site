@@ -750,3 +750,32 @@ a:hover{opacity:.86;}
   .bd-ph:hover,.bd-wx:hover{background:transparent;text-decoration:none;box-shadow:none;}
   #biDevPoolBody tbody tr:hover{background:transparent;}
 }
+
+/* ===================================================================
+   17. 客户头像按性别区分（2026-12-19）
+   以前所有客户都是同一个蓝圈 + 姓氏首字，男女看不出来。
+   现在：男＝蓝、女＝粉、未填＝灰，右下角挂 ♂ / ♀ 小角标。
+   覆盖三处：客户管理列表、订单列表（小号）、驾驶舱生日看板。
+   =================================================================== */
+.cust-avatar{position:relative;}
+.cust-avatar.male{background:linear-gradient(135deg,#e8f0fe,#cfe0fb);color:#1a56db;}
+.cust-avatar.female{background:linear-gradient(135deg,#fde8f1,#fbcfe8);color:#be185d;}
+.cust-avatar.unknown{background:linear-gradient(135deg,#eef1f5,#e0e4ea);color:#8a8f98;}
+.cust-avatar.male::after,.cust-avatar.female::after{
+  position:absolute;right:-3px;top:-3px;width:15px;height:15px;border-radius:50%;
+  background:#fff;line-height:15px;text-align:center;font-size:10px;font-weight:700;
+  box-shadow:0 1px 3px rgba(15,23,42,.2);
+}
+.cust-avatar.male::after{content:'♂';color:#1a73e8;}
+.cust-avatar.female::after{content:'♀';color:#db2777;}
+
+/* 订单列表里的小号头像：不占高度，和客户名左对齐 */
+.cust-avatar-sm{width:26px;height:26px;font-size:12px;margin-right:0;flex-shrink:0;}
+/* 小号只靠颜色区分性别，圆太小放角标会压住姓氏 */
+.cust-avatar-sm.male::after,.cust-avatar-sm.female::after{display:none;}
+.order-cust-cell{display:flex;align-items:center;gap:8px;}
+
+/* 驾驶舱生日看板：原来固定粉红底，现在按性别分色 */
+.bd-ava.male{background:linear-gradient(135deg,#60a5fa,#1d4ed8);}
+.bd-ava.female{background:linear-gradient(135deg,#fb7185,#dc2626);}
+.bd-ava.unknown{background:linear-gradient(135deg,#cbd5e1,#94a3b8);}
