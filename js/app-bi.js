@@ -1007,6 +1007,24 @@ async function renderWarnings(){
   }
 }
 
+/** 分页拉全量（Supabase 单次默认最多返 1000 行，不翻页会漏人、
+ *  而且 window._bdTotal 会被截成 1000，看着像「总共就 1000 个」） */
+async function _bdFetchAll(cols){
+  const pageSize = 1000;
+  const out = [];
+  for(let from = 0; from < 20000; from += pageSize){
+    const res = await db.from(S.cust).select(cols)
+      .not('birthday', 'is', null)
+      .order('id', { ascending: true })
+      .range(from, from + pageSize - 1);
+    if(res.error) return { data: out, error: res.error };
+    const rows = res.data || [];
+    out.push(...rows);
+    if(rows.length < pageSize) return { data: out, error: null };
+  }
+  return { data: out, error: null };
+}
+
 /** 取「今天 / 3 天内过生日」的客户（含缓存 5 分钟，避免每次刷新都查一遍）
  *  2026-12-18 加固：原来一次 select 了 wechat_remark / wechat_channel 两个新列，
  *  只要这一列还没建（迁移没跑）或者权限被挡，整条查询就报错 → 返回空数组 →
@@ -1020,11 +1038,11 @@ async function loadBirthdayBoard(){
   window._bdBoardErr = '';
   window._bdTotal = 0;
   try {
-    let res = await db.from(S.cust).select(FULL).not('birthday', 'is', null).limit(3000);
+    let res = await _bdFetchAll(FULL);
     if (res.error) {
       // 常见原因：wechat_remark / wechat_channel 还没建（迁移未执行）、或字段权限被挡
       console.warn('寿星名单全字段查询失败，退回基础字段：', res.error.message);
-      res = await db.from(S.cust).select(BASE).not('birthday', 'is', null).limit(3000);
+      res = await _bdFetchAll(BASE);
     }
     if (res.error) {
       window._bdBoardErr = res.error.message || '未知错误';
