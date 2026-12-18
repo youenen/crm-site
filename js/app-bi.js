@@ -800,6 +800,14 @@ async function renderWarnings(){
     //   超 3 天未处理 → 重点（置顶 + 深红，建议店长/超管直接介入）
     // 口径与卡片上的「⏰ 超时」完全一致：task_date 当天 23:59 为截止（_sopDueTs）。
     // 所以 task_date 是昨天的任务，今天 23:59 才算满 1 天，别在这里另算一套时间。
+    // 当天到期几点提醒：从 system_settings.sop_warn_hour 读（默认 18 点），改配置不用改代码
+    let _warnHour = 18;
+    try {
+      const { data: _wh } = await db.from('system_settings').select('value').eq('key', 'sop_warn_hour').maybeSingle();
+      const _v = Number(_wh && _wh.value);
+      if (Number.isFinite(_v) && _v >= 0 && _v <= 23) _warnHour = _v;
+    } catch (e) { console.warn('读取 sop_warn_hour 失败，按 18 点处理：', e && e.message); }
+
     const _d1 = new Date(Date.now() - 1 * 86400000);
     const oneDayAgoStr = `${_d1.getFullYear()}-${String(_d1.getMonth()+1).padStart(2,'0')}-${String(_d1.getDate()).padStart(2,'0')}`;
     let _ovRes = await _sopActiveOnly(db.from('sop_tasks')
@@ -819,8 +827,8 @@ async function renderWarnings(){
       overdueSops.forEach(sop => {
         const _h = _sopOverdueHours(sop);
         if (_h < 1) return;                        // 还没到期不报
-        // 当天到期、已过 18 点还没完成 → 当天就进监控（以前要等满 24 小时）
-        if (_h < 24 && new Date().getHours() < 18) return;
+        // 当天到期、已过 sop_warn_hour（默认 18 点）还没完成 → 当天就进监控
+        if (_h < 24 && new Date().getHours() < _warnHour) return;
         const _lv = _h >= 72 ? 2 : 1;              // 3 天 = 重点
         const _lvText = _lv === 2 ? '🔥 任务超 3 天未处理' : (_h >= 24 ? '⚠️ 任务超 1 天未处理' : '⏰ 今天到期还没完成');
         list.push({
