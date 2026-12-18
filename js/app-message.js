@@ -460,20 +460,50 @@ function renderReminderList(){
    以前销售在「我的待办」里看不到。这里把 assignee=自己 的待完成挑出来，
    能复制话术、能勾完成，勾完同步回 sop_tasks。 */
 let _sopAssignedRows = [];
+let _sopAExpanded = false;
+
+function _sopAEnsureCss(){
+  if(document.getElementById('sopAStyle')) return;
+  const s = document.createElement('style');
+  s.id = 'sopAStyle';
+  s.textContent = `
+#sopAssignedPanel{max-width:560px;margin:0 auto 20px;}
+.sop-a-card{display:flex;align-items:center;gap:10px;padding:9px 12px;border:1px solid var(--line-3);border-radius:10px;background:var(--white);margin-bottom:8px;}
+.sop-a-main{flex:1;min-width:0;}
+.sop-a-title{display:flex;align-items:baseline;gap:8px;min-width:0;}
+.sop-a-cust{font-size:14px;font-weight:600;color:var(--text);cursor:pointer;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;}
+.sop-a-cust:hover{color:var(--brand);}
+.sop-a-due{font-size:12px;font-weight:500;white-space:nowrap;flex-shrink:0;}
+.sop-a-sub{font-size:12px;color:var(--text-3);margin-top:2px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;}
+.sop-a-acts{display:flex;gap:6px;flex-shrink:0;}
+.sop-a-btn{padding:6px 10px;font-size:12px;line-height:1.2;border-radius:8px;border:1px solid var(--line);background:var(--white);color:var(--text-2);cursor:pointer;white-space:nowrap;}
+.sop-a-btn.primary{background:var(--brand);border-color:var(--brand);color:#fff;}
+.sop-a-btn.primary:hover{filter:brightness(.94);}
+.sop-a-btn.done{color:#137333;border-color:#c6e5cf;background:#eef8f1;}
+.sop-a-more{text-align:center;font-size:12px;color:var(--brand);cursor:pointer;padding:6px 0;user-select:none;}
+@media (min-width:900px){
+  #sopAssignedPanel{max-width:880px;}
+  #sopAssignedList{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:8px;}
+  .sop-a-card{margin-bottom:0;}
+  .sop-a-more{grid-column:1/-1;}
+}`;
+  document.head.appendChild(s);
+}
 
 async function loadSopAssigned(){
   const panel = document.getElementById('sopAssignedPanel');
   const box = document.getElementById('sopAssignedList');
   if(!panel || !box) return;
   if(!me || !me.id){ panel.style.display = 'none'; return; }
+  _sopAEnsureCss();
   const ors = ['assignee_user_id.eq.' + me.id];
   if(me.email) ors.push('assignee_email.eq."' + String(me.email) + '"');
   let q = db.from('sop_tasks')
     .select('id,task_name,customer_id,customer_name,task_date,status,script_snippet,assignee_user_id,assignee_email,created_at')
     .eq('status', '待完成')
     .or(ors.join(','))
-    .order('created_at', { ascending: true })
-    .limit(200);
+    .order('task_date', { ascending: true })
+    .limit(300);
   const { data, error } = await q;
   if(error){
     console.warn('[sopAssigned] 读取失败', error.message);
@@ -483,8 +513,10 @@ async function loadSopAssigned(){
   _sopAssignedRows = data || [];
   if(!_sopAssignedRows.length){ panel.style.display = 'none'; box.innerHTML = ''; return; }
   panel.style.display = '';
+  const today = todayLocal();
+  const past = _sopAssignedRows.filter(t => t.task_date && t.task_date < today).length;
   const tip = document.getElementById('sopAssignedTip');
-  if(tip) tip.textContent = `（${_sopAssignedRows.length} 条待完成）`;
+  if(tip) tip.textContent = `（${_sopAssignedRows.length} 条待完成${past ? '，' + past + ' 条已逾期' : ''}）`;
   renderSopAssigned();
 }
 
@@ -492,33 +524,44 @@ function _sopAssignedGet(id){
   return _sopAssignedRows.find(r => String(r.id) === String(id));
 }
 
+function sopAToggle(){
+  _sopAExpanded = !_sopAExpanded;
+  renderSopAssigned();
+}
+
 function renderSopAssigned(){
   const box = document.getElementById('sopAssignedList'); if(!box) return;
   const today = todayLocal();
-  box.innerHTML = _sopAssignedRows.map(t => {
+  const PAGE = 12;
+  const rows = _sopAssignedRows;
+  const shown = _sopAExpanded ? rows : rows.slice(0, PAGE);
+  const cards = shown.map(t => {
     const overdue = t.task_date && t.task_date < today;
-    const dueColor = overdue ? '#d93025' : (t.task_date === today ? '#e37400' : '#80868b');
-    const dueText = t.task_date ? dateStr(t.task_date) + (overdue ? ' · 已逾期' : (t.task_date === today ? ' · 今天到期' : '')) : '无日期';
-    const custPart = (t.customer_name || t.customer_id)
-      ? `<button class="link-btn blue" style="font-size:12px;padding:0;" onclick="openProfile('${t.customer_id}')">客户：${esc(t.customer_name || '查看')}</button>`
-      : '';
+    const isToday = t.task_date === today;
+    const dueColor = overdue ? '#d93025' : (isToday ? '#e37400' : '#80868b');
+    const dueText = t.task_date ? (overdue ? dateStr(t.task_date) + ' 逾期' : (isToday ? '今天到期' : dateStr(t.task_date))) : '无日期';
     const rawScript = String(t.script_snippet || '').replace(/^【[^】]*】\s*/, '').trim();
-    const scriptBlock = rawScript
-      ? `<div style="margin-top:8px;padding:10px;background:var(--bg-2,#f6f7f9);border-radius:8px;font-size:12px;color:var(--text-2);line-height:1.6;white-space:pre-wrap;max-height:88px;overflow:hidden;">${esc(rawScript)}</div>`
+    const copyBtn = rawScript
+      ? `<button class="sop-a-btn primary" title="复制话术并标记完成" onclick="sopAssignedCopy('${t.id}')">📋 复制</button>`
       : '';
-    return `<div style="padding:12px;border:1px solid var(--line-3);border-radius:10px;margin-bottom:10px;background:var(--white);">
-  <div style="font-weight:600;font-size:14px;color:var(--text);">${esc(t.task_name || 'SOP 任务')}</div>
-  <div style="font-size:12px;color:var(--text-3);margin-top:3px;">
-    <span class="tag tag-source">店长指派</span>
-    ${custPart ? ` · ${custPart}` : ''} · <span style="color:${dueColor};">${dueText}</span>
+    return `<div class="sop-a-card">
+  <div class="sop-a-main">
+    <div class="sop-a-title">
+      <span class="sop-a-cust" title="打开客户档案" onclick="openProfile('${t.customer_id}')">${esc(t.customer_name || '未填客户')}</span>
+      <span class="sop-a-due" style="color:${dueColor};">${dueText}</span>
+    </div>
+    <div class="sop-a-sub" title="${esc(t.task_name || '')}">${esc(t.task_name || 'SOP 任务')}${rawScript ? ' · 💬 含话术' : ''}</div>
   </div>
-  ${scriptBlock}
-  <div style="display:flex;gap:8px;margin-top:10px;flex-wrap:wrap;">
-    ${rawScript ? `<button class="btn-primary" style="padding:7px 14px;font-size:13px;" onclick="sopAssignedCopy('${t.id}')">📋 复制话术并完成</button>` : ''}
-    <button style="padding:7px 14px;border:1px solid var(--line);border-radius:8px;background:var(--white);color:var(--text-2);font-size:13px;cursor:pointer;" onclick="sopAssignedDone('${t.id}')">✅ 直接完成</button>
+  <div class="sop-a-acts">
+    ${copyBtn}
+    <button class="sop-a-btn done" onclick="sopAssignedDone('${t.id}')">✅ 完成</button>
   </div>
 </div>`;
   }).join('');
+  const more = rows.length > PAGE
+    ? `<div class="sop-a-more" onclick="sopAToggle()">${_sopAExpanded ? '收起（只看前 ' + PAGE + ' 条）' : '还有 ' + (rows.length - PAGE) + ' 条，点此展开全部'}</div>`
+    : '';
+  box.innerHTML = cards + more;
 }
 
 async function sopAssignedCopy(id){

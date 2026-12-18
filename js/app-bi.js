@@ -1227,9 +1227,11 @@ async function doAssignBirthdayTask(cid){
   try{
     const { data: dup, error: dupErr } = await db.from('sop_tasks')
       .select('id').eq('customer_id', cid).eq('status', '待完成')
-      .like('task_name', '生日祝福：%').limit(1);
+      // 引擎生成的生日任务名是「生日当天祝福：…」，手派的是「生日祝福：…」，
+      // 所以用「生日%」一起命中，避免同一客户重复派单
+      .like('task_name', '生日%').limit(1);
     if(dupErr) throw dupErr;
-    if(dup && dup.length){ toast('这位客户已经有一条生日待办了，不用重复指派', 'warn'); closeModal(); return; }
+    if(dup && dup.length){ toast('这位客户已经有一条生日待办了（SOP 引擎派的也在内），不用重复指派', 'warn'); closeModal(); return; }
 
     const { error } = await db.from('sop_tasks').insert({
       customer_id: cid,

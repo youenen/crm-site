@@ -585,3 +585,8 @@ body.app-booting #loginPage{display:flex!important}
   .sop-acts .btn-sop-ghost{flex:1 1 calc(50% - 4px);padding:10px 6px!important;font-size:13px!important;border-radius:8px!important;white-space:nowrap;}
   .sop-acts .btn-sop-primary{flex:1 1 100%;padding:12px!important;font-size:13.5px!important;border-radius:8px!important;font-weight:700;}
 }
+
+/* ===== 我的待办页：桌面端三块面板统一加宽到 880，列表两列 ===== */
+@media (min-width:900px){
+  #page-remind .chart-panel{max-width:880px !important;}
+}
