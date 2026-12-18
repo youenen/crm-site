@@ -478,7 +478,7 @@ function _sopAEnsureCss(){
 .sop-a-owner{font-size:12px;color:var(--brand);background:var(--brand-bg,#e8f0fe);border-radius:6px;padding:1px 6px;white-space:nowrap;flex-shrink:0;}
 .sop-a-sub{font-size:12px;color:var(--text-3);margin-top:2px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;}
 .sop-a-acts{display:flex;gap:6px;flex-shrink:0;}
-.sop-a-btn{padding:6px 10px;font-size:12px;line-height:1.2;border-radius:8px;border:1px solid var(--line);background:var(--white);color:var(--text-2);cursor:pointer;white-space:nowrap;}
+.sop-a-btn{padding:5px 9px;font-size:12px;line-height:1.25;border-radius:8px;border:1px solid var(--line);background:var(--white);color:var(--text-2);cursor:pointer;white-space:nowrap;}
 .sop-a-btn.primary{background:var(--brand);border-color:var(--brand);color:#fff;}
 .sop-a-btn.primary:hover{filter:brightness(.94);}
 .sop-a-btn.done{color:#137333;border-color:#c6e5cf;background:#eef8f1;}
@@ -595,7 +595,7 @@ function renderSopAssigned(){
       ${ownerName ? `<span class="sop-a-owner">👤 ${esc(ownerName)}</span>` : ''}
       <span class="sop-a-due" style="color:${dueColor};">${dueText}</span>
     </div>
-    <div class="sop-a-sub" title="${esc(t.task_name || '')}">${esc(t.task_name || 'SOP 任务')}${rawScript ? ' · 💬 含话术' : ''}</div>
+    <div class="sop-a-sub" title="${esc(t.task_name || '')}">${esc(t.task_name || 'SOP 任务')}</div>
   </div>
   <div class="sop-a-acts">
     ${copyBtn}

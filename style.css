@@ -586,9 +586,18 @@ body.app-booting #loginPage{display:flex!important}
   .sop-acts .btn-sop-primary{flex:1 1 100%;padding:12px!important;font-size:13.5px!important;border-radius:8px!important;font-weight:700;}
 }
 
-/* ===== 我的待办页：桌面端三块面板统一加宽到 880，列表两列 ===== */
-@media (min-width:900px){
-  #page-remind .chart-panel{max-width:880px !important;}
+/* ===== 我的待办页：宽屏改两栏（左 SOP 待办列表 / 右上 提醒表单 / 右下 群发） ===== */
+#page-remind .chart-panel{max-width:560px;margin-left:auto;margin-right:auto}
+@media (min-width:1200px){
+  #page-remind.page-content.active{
+    display:grid;
+    grid-template-columns:minmax(0,1.9fr) minmax(0,1fr);
+    gap:18px;
+    align-items:start;
+  }
+  #page-remind .chart-panel{max-width:none !important;margin:0 !important;}
+  #sopAssignedPanel{grid-column:1;grid-row:1 / span 2;}
+  #broadcastPanel{grid-column:2;}
 }
 
 /* ===== 「我的待办」未完成数角标（侧栏 / 更多面板 / 底栏） ===== */
