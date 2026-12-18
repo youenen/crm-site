@@ -533,32 +533,53 @@ function _sopAssignedGet(id){
 }
 
 /* ---- 侧栏「我的待办」未完成数角标 ---- */
-function setTodoBadge(n){
+function _setNavBadge(ids, n){
   const txt = n > 99 ? '99+' : String(n);
-  ['todoBadgeNav', 'todoBadgeSheet', 'todoBadgeMore'].forEach(id => {
+  ids.forEach(id => {
     const el = document.getElementById(id);
     if(!el) return;
     el.textContent = txt;
-    el.style.display = n > 0 ? (id === 'todoBadgeNav' ? 'inline-flex' : 'inline-block') : 'none';
+    const inBottom = el.parentElement && el.parentElement.classList && el.parentElement.classList.contains('bottom-nav-item');
+    el.style.display = n > 0 ? (inBottom ? 'inline-block' : 'inline-flex') : 'none';
   });
+}
+
+function setTodoBadge(n){
+  _setNavBadge(['todoBadgeNav', 'todoBadgeSheet', 'todoBadgeMore'], n);
+}
+
+function setCockpitBadge(n){
+  _setNavBadge(['cockpitBadgeNav', 'cockpitBadgeBottom'], n);
 }
 
 async function refreshTodoBadge(){
   if(!me || !me.id) return;
   try{
     const adminAll = typeof isAdmin === 'function' && isAdmin();
-    if(!adminAll && !isSales()){ setTodoBadge(0); return; }
+    if(!adminAll && !isSales()){ setTodoBadge(0); setCockpitBadge(0); return; }
+    const today = todayLocal();
     let rq = db.from('reminders').select('id', { count: 'exact', head: true }).eq('is_done', false);
     if(!adminAll) rq = rq.eq('created_by', me.id);
-    let sq = db.from('sop_tasks').select('id', { count: 'exact', head: true }).eq('status', '待完成');
-    if(!adminAll){
-      const ors = ['assignee_user_id.eq.' + me.id];
-      if(me.email) ors.push('assignee_email.eq."' + String(me.email) + '"');
-      sq = sq.or(ors.join(','));
+
+    const scope = q => {
+      let out = q.eq('status', '待完成');
+      if(!adminAll){
+        const ors = ['assignee_user_id.eq.' + me.id];
+        if(me.email) ors.push('assignee_email.eq."' + String(me.email) + '"');
+        out = out.or(ors.join(','));
+      }
+      return out;
+    };
+    const sq = scope(db.from('sop_tasks').select('id', { count: 'exact', head: true }));
+    const cq = scope(db.from('sop_tasks').select('id', { count: 'exact', head: true })).lte('task_date', today);
+
+    const [r, s, c] = await Promise.all([rq, sq, cq]);
+    if(r.error || s.error || c.error){
+      console.warn('[todoBadge] 计数失败', (r.error || s.error || c.error).message);
+      return;
     }
-    const [r, s] = await Promise.all([rq, sq]);
-    if(r.error || s.error){ console.warn('[todoBadge] 计数失败', (r.error || s.error).message); return; }
     setTodoBadge((r.count || 0) + (s.count || 0));
+    setCockpitBadge(c.count || 0);
   }catch(e){ console.warn('[todoBadge] 异常', e && e.message); }
 }
 
