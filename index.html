@@ -63,10 +63,10 @@
 <div class="nav-item active" onclick="switchPage('cockpit',this)"><i>📊</i><span class="nav-text">智能驾驶舱</span><span class="nav-badge" id="cockpitBadgeNav" style="display:none;">0</span></div>
 <div class="nav-item" onclick="switchPage('bi',this)"><i>📈</i><span class="nav-text">BI 智能分析</span></div>
 <div class="nav-item" onclick="switchPage('customers',this)"><i>👥</i><span class="nav-text">会员深度运营</span></div>
-<div class="nav-item" onclick="switchPage('orders',this)"><i>📦</i><span class="nav-text">订单管理</span></div>
+<div class="nav-item" onclick="switchPage('orders',this)"><i>📦</i><span class="nav-text">订单管理</span><span class="nav-badge" id="orderBadgeNav" style="display:none;">0</span></div>
 <div class="nav-item" onclick="switchPage('recycle',this)"><i>♻️</i><span class="nav-text">旧料回收</span></div>
 <div class="nav-item" onclick="switchPage('scripts',this)"><i>📝</i><span class="nav-text">话术库</span></div>
-<div class="nav-item" onclick="switchPage('pool',this)"><i>🌊</i><span class="nav-text">客户公海池</span></div>
+<div class="nav-item" onclick="switchPage('pool',this)"><i>🌊</i><span class="nav-text">客户公海池</span><span class="nav-badge" id="poolBadgeNav" style="display:none;">0</span></div>
 <div class="nav-item" onclick="switchPage('aftersales',this)"><i>🔁</i><span class="nav-text">售后管理</span></div>
 <div class="nav-item" onclick="switchPage('calendar',this)"><i>📅</i><span class="nav-text">营销日历</span></div>
 <div class="nav-item" id="staffNav" style="display:none;" onclick="switchPage('staff',this)"><i>👤</i><span class="nav-text">员工管理</span></div>
@@ -385,6 +385,10 @@
 <div class="chart-panel" id="sopAssignedPanel" style="display:none">
 <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:8px;margin-bottom:14px;">
 <div style="font-size:15px;font-weight:600;color:var(--text);"><span id="sopAssignedTitle">📋 派给我的 SOP 任务</span> <span style="font-size:12px;color:var(--text-5);font-weight:normal;" id="sopAssignedTip"></span></div>
+<div style="display:flex;align-items:center;gap:8px;flex-shrink:0;">
+<span id="todoUpdatedAt" style="font-size:11.5px;color:var(--text-5);white-space:nowrap;"></span>
+<button id="todoRefreshBtn" onclick="refreshTodoNow(this)" title="立即重新拉取待办与 SOP" style="padding:4px 10px;border:1px solid var(--line);border-radius:8px;background:var(--white);color:var(--text-2);font-size:12px;cursor:pointer;white-space:nowrap;">🔄 刷新</button>
+</div>
 </div>
 <div id="sopFocusRail"></div>
 <div id="sopAFilterBar" style="display:flex;gap:10px;align-items:center;margin-bottom:10px;">
@@ -469,7 +473,7 @@
 <div class="bottom-nav-items">
 <div class="bottom-nav-item" onclick="switchPage('cockpit',this)"><i>📊</i><span>驾驶舱</span><span class="nav-badge" id="cockpitBadgeBottom" style="display:none;">0</span></div>
 <div class="bottom-nav-item" onclick="switchPage('customers',this)"><i>👥</i><span>会员</span></div>
-<div class="bottom-nav-item" onclick="switchPage('orders',this)"><i>📦</i><span>订单</span></div>
+<div class="bottom-nav-item" onclick="switchPage('orders',this)"><i>📦</i><span>订单</span><span class="nav-badge" id="orderBadgeBottom" style="display:none;">0</span></div>
 <div class="bottom-nav-item" onclick="switchPage('scripts',this)"><i>📝</i><span>话术</span></div>
 <div class="bottom-nav-item" id="moreNavBtn" onclick="openMoreSheet()"><i>⋯</i><span>更多</span><span class="nav-badge" id="todoBadgeMore" style="display:none;">0</span></div>
 </div>
@@ -478,7 +482,7 @@
 <div class="action-sheet" id="moreSheet">
 <div class="sheet-title">更多功能</div>
 <div class="sheet-item" onclick="closeMoreSheet();switchPage('bi')"><i>📈</i><span>BI 分析</span></div>
-<div class="nav-item" onclick="switchPage('pool',this)"><i>🌊</i><span class="nav-text">客户公海池</span></div>
+<div class="sheet-item" onclick="closeMoreSheet();switchPage('pool')"><i>🌊</i><span>客户公海池</span><span class="sheet-badge" id="poolBadgeSheet" style="display:none;">0</span></div>
 <div class="sheet-item" onclick="closeMoreSheet();switchPage('aftersales')"><i>🔁</i><span>售后管理</span></div>
 <div class="sheet-item" onclick="closeMoreSheet();switchPage('recycle')"><i>♻️</i><span>旧料回收</span></div>
 <div class="sheet-item" onclick="closeMoreSheet();switchPage('remind')"><i>📌</i><span>我的待办</span><span class="sheet-badge" id="todoBadgeSheet" style="display:none;">0</span></div>

@@ -1604,6 +1604,10 @@ function switchPage(key, el){
   if(key === 'scripts') loadScripts();
   if(key === 'staff' && isAdmin()) loadStaff();
   if(key === 'remind') loadReminders();
+  if(key === 'remind' || key === 'cockpit' || key === 'pool' || key === 'orders'){
+    // 切页面时顺手校一次角标，别让数字停在旧值上
+    try{ if(typeof refreshTodoBadge === 'function') refreshTodoBadge(); }catch(e){}
+  }
   if(key === 'calendar') loadCalendar(); 
   if(key === 'pool') { _poolPage = 1; loadPool(); }
   if((key === 'cockpit' || key === 'remind') && typeof refreshTodoBadge === 'function') refreshTodoBadge();
