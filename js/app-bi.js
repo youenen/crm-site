@@ -1120,7 +1120,7 @@ async function renderBirthdayBoard(){
       const chTag = ch ? `<span style="font-size:10px;border-radius:6px;padding:0 5px;background:${ch.includes('企业') ? '#e8f0fe' : ch === '两个都加' ? '#ecfdf5' : '#f3f4f6'};color:${ch.includes('企业') ? '#1a73e8' : ch === '两个都加' ? '#047857' : '#4b5563'};">${esc(ch)}</span>` : '';
       return `<div onclick="openProfile('${x.c.id}')" title="点卡片看 360 画像"
         style="cursor:pointer;flex:1 1 250px;min-width:230px;display:flex;align-items:center;gap:10px;background:#fff;border:1px solid #fecaca;border-radius:12px;padding:10px 12px;box-shadow:0 1px 4px rgba(220,38,38,.08);">
-        <div onclick="event.stopPropagation();copyBirthdayWish('${x.c.id}')" title="点头像复制生日祝福"
+        <div onclick="event.stopPropagation();openProfile('${x.c.id}')" title="点头像看 360 画像"
           style="cursor:pointer;width:38px;height:38px;flex:0 0 38px;border-radius:50%;background:linear-gradient(135deg,#fb7185,#dc2626);color:#fff;display:flex;align-items:center;justify-content:center;font-size:13px;font-weight:700;">${esc(initial)}</div>
         <div style="flex:1;min-width:0;">
           <div style="font-size:16px;font-weight:800;color:#b91c1c;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;">${esc(nm)}</div>
@@ -1169,7 +1169,7 @@ async function renderBirthdayBoard(){
           <span style="font-size:17px;font-weight:800;color:${today.length ? '#b91c1c' : '#b45309'};letter-spacing:.3px;white-space:nowrap;">
             ${today.length ? `今日寿星 ${today.length} 人` : `3 天内生日 ${soon.length} 人`}
           </span>
-          <span style="font-size:11px;color:#9f1239;background:#fff;border:1px solid #fecaca;border-radius:999px;padding:2px 10px;white-space:nowrap;">点卡片看 360 画像 · 点头像或「复制祝福」发话术</span>
+          <span style="font-size:11px;color:#9f1239;background:#fff;border:1px solid #fecaca;border-radius:999px;padding:2px 10px;white-space:nowrap;">点卡片或头像看 360 画像 · 点「复制祝福」发话术</span>
         </div>
         ${today.length ? `<div style="display:flex;gap:10px;flex-wrap:wrap;">${today.map(bigCard).join('')}</div>` : ''}
         ${soon.length ? `
