@@ -469,7 +469,8 @@ function _sopAEnsureCss(){
   s.id = 'sopAStyle';
   s.textContent = `
 #sopAssignedPanel{max-width:560px;margin:0 auto 20px;}
-.sop-a-card{display:flex;align-items:center;gap:10px;padding:9px 12px;border:1px solid var(--line-3);border-radius:10px;background:var(--white);margin-bottom:8px;}
+.sop-a-card{display:flex;align-items:center;gap:10px;padding:9px 12px;border:1px solid var(--line-3);border-radius:10px;background:var(--white);margin-bottom:8px;cursor:pointer;transition:border-color .15s,box-shadow .15s;}
+.sop-a-card:hover{border-color:var(--brand);box-shadow:0 1px 6px rgba(26,115,232,.10);}
 .sop-a-main{flex:1;min-width:0;}
 .sop-a-title{display:flex;align-items:baseline;gap:8px;min-width:0;}
 .sop-a-cust{font-size:14px;font-weight:600;color:var(--text);cursor:pointer;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;}
@@ -483,6 +484,8 @@ function _sopAEnsureCss(){
 .sop-a-btn.primary:hover{filter:brightness(.94);}
 .sop-a-btn.done{color:#137333;border-color:#c6e5cf;background:#eef8f1;}
 .sop-a-more{text-align:center;font-size:12px;color:var(--brand);cursor:pointer;padding:6px 0;user-select:none;}
+.sop-a-go{color:var(--text-4);font-size:18px;line-height:1;flex-shrink:0;margin-left:-2px;}
+.sop-a-card:hover .sop-a-go{color:var(--brand);}
 @media (min-width:900px){
   #sopAssignedPanel{max-width:880px;}
   #sopAssignedList{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:8px;}
@@ -580,6 +583,43 @@ function sopAToggle(){
   renderSopAssigned();
 }
 
+/* 任务详情弹窗：从列表点一行进来，看完整信息 + 话术全文 + 操作 */
+function openSopTaskDetail(id){
+  const t = _sopAssignedGet(id); if(!t) return;
+  const today = todayLocal();
+  const overdue = t.task_date && t.task_date < today;
+  const isToday = t.task_date === today;
+  const dueColor = overdue ? 'var(--danger)' : (isToday ? '#e37400' : 'var(--text-2)');
+  const dueText = t.task_date ? (overdue ? dateStr(t.task_date) + '（已逾期）' : (isToday ? '今天到期' : dateStr(t.task_date))) : '无日期';
+  const raw = String(t.script_snippet || '').replace(/^【[^】]*】\s*/, '').trim();
+  let ownerName = '';
+  try{ ownerName = (typeof _biStaffNameOf === 'function' && _biStaffNameOf(t.assignee_user_id)) || ''; }catch(e){}
+  if(!ownerName && t.assignee_email) ownerName = String(t.assignee_email).split('@')[0];
+  const row = (k, v, color) => `<div style="display:flex;justify-content:space-between;gap:12px;padding:6px 0;border-bottom:1px dashed var(--line-3);">
+    <span style="color:var(--text-5);font-size:13px;flex-shrink:0;">${k}</span>
+    <span style="font-weight:600;font-size:13px;text-align:right;${color ? 'color:' + color + ';' : ''}">${v}</span></div>`;
+  const taH = Math.min(320, Math.max(96, Math.ceil(raw.length / 24) * 25 + 30));
+  const ttl = '📋 ' + (t.customer_name ? esc(t.customer_name) + ' · ' : '') + '任务详情';
+  openModal(ttl, `
+    <div style="margin-bottom:14px;">
+      ${row('任务', esc(t.task_name || 'SOP 任务'))}
+      ${row('客户', t.customer_name ? `<button class="link-btn blue" style="padding:0;font-size:13px;" onclick="closeModal();openProfile('${t.customer_id}')">${esc(t.customer_name)}</button>` : '未填')}
+      ${row('到期', dueText, dueColor)}
+      ${row('状态', '待完成', '#e37400')}
+      ${ownerName ? row('负责人', esc(ownerName)) : ''}
+    </div>
+    ${raw
+      ? `<div class="fg"><label>话术（可直接复制发微信）</label>
+           <textarea readonly style="width:100%;height:${taH}px;font-size:13px;line-height:1.8;resize:vertical;">${esc(raw)}</textarea></div>`
+      : `<div style="padding:14px;background:var(--bg-2,#f6f7f9);border-radius:8px;font-size:13px;color:var(--text-4);text-align:center;margin-bottom:14px;">这条任务没有附带话术，直接去跟进客户即可</div>`}
+    <div style="display:flex;gap:8px;justify-content:flex-end;flex-wrap:wrap;margin-top:6px;">
+      <button style="padding:9px 16px;border:1px solid var(--line);border-radius:8px;background:var(--white);color:var(--text-2);font-size:13px;cursor:pointer;" onclick="closeModal()">关闭</button>
+      ${t.customer_id ? `<button style="padding:9px 16px;border:1px solid var(--line);border-radius:8px;background:var(--white);color:var(--text-2);font-size:13px;cursor:pointer;" onclick="closeModal();openProfile('${t.customer_id}')">👤 客户档案</button>` : ''}
+      <button style="padding:9px 16px;border:1px solid #c6e5cf;border-radius:8px;background:#eef8f1;color:#137333;font-size:13px;cursor:pointer;" onclick="sopAssignedDone('${t.id}')">✅ 直接标记完成</button>
+      ${raw ? `<button class="btn-primary" style="padding:9px 16px;font-size:13px;" onclick="sopAssignedCopy('${t.id}')">📋 复制话术并完成</button>` : ''}
+    </div>`);
+}
+
 function sopAFilterChanged(){
   _sopAExpanded = false;
   renderSopAssigned();
@@ -624,12 +664,12 @@ function renderSopAssigned(){
     }
     const rawScript = String(t.script_snippet || '').replace(/^【[^】]*】\s*/, '').trim();
     const copyBtn = rawScript
-      ? `<button class="sop-a-btn primary" title="复制话术并标记完成" onclick="sopAssignedCopy('${t.id}')">📋 复制</button>`
+      ? `<button class="sop-a-btn primary" title="复制话术并标记完成" onclick="event.stopPropagation();sopAssignedCopy('${t.id}')">📋 复制</button>`
       : '';
-    return `<div class="sop-a-card">
+    return `<div class="sop-a-card" onclick="if(event.target.closest('button')) return; openSopTaskDetail('${t.id}')" title="点开看任务详情">
   <div class="sop-a-main">
     <div class="sop-a-title">
-      <span class="sop-a-cust" title="打开客户档案" onclick="openProfile('${t.customer_id}')">${esc(t.customer_name || '未填客户')}</span>
+      <span class="sop-a-cust" title="打开客户档案" onclick="event.stopPropagation();openProfile('${t.customer_id}')">${esc(t.customer_name || '未填客户')}</span>
       ${ownerName ? `<span class="sop-a-owner">👤 ${esc(ownerName)}</span>` : ''}
       <span class="sop-a-due" style="color:${dueColor};">${dueText}</span>
     </div>
@@ -637,8 +677,9 @@ function renderSopAssigned(){
   </div>
   <div class="sop-a-acts">
     ${copyBtn}
-    <button class="sop-a-btn done" onclick="sopAssignedDone('${t.id}')">✅ 完成</button>
+    <button class="sop-a-btn done" onclick="event.stopPropagation();sopAssignedDone('${t.id}')">✅ 完成</button>
   </div>
+  <span class="sop-a-go" title="点开看任务详情">›</span>
 </div>`;
   }).join('');
   const more = rows.length > PAGE
@@ -673,6 +714,7 @@ async function _sopAssignedFinish(t, copied){
   if(error){ toast('标记失败：' + (error.message || '权限不足'), 'error'); return; }
   try{ if(typeof _sopCache !== 'undefined') window._sopCache = null; }catch(e){}
   toast(copied ? '✅ 话术已复制，任务已完成' : '✅ 任务已完成', 'success');
+  try{ if(typeof closeModal === 'function') closeModal(); }catch(e){}
   await loadSopAssigned();
   refreshTodoBadge();
   if(typeof renderSOPTasks === 'function'){ try{ renderSOPTasks(); }catch(e){} }
