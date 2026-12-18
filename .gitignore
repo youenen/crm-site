@@ -15,3 +15,6 @@ node_modules/
 *.log
 # 第三方 Agent 记忆目录（不属于站点代码）
 .workbuddy/
+
+# Supabase CLI 本地链接缓存（不是源码）
+supabase/.temp/
