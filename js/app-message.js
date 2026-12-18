@@ -420,6 +420,7 @@ async function loadReminders(){
   if(error){ document.getElementById('reminderList').innerHTML = `<div style="color:var(--danger);font-size:13px;">加载失败：${esc(error.message)}</div>`; return; }
   _reminderRows = data || [];
   renderReminderList();
+  loadSopAssigned();
 }
 function renderReminderList(){
   const box = document.getElementById('reminderList'); if(!box) return;
@@ -454,6 +455,102 @@ function renderReminderList(){
   }).join('');
   box.innerHTML = cards + `<div style="font-size:11px;color:var(--text-4);margin-top:4px;">勾选 = 标记完成、保留记录；🗑 删除 = 从列表彻底移除该待办。</div>`;
 }
+/* ============ 4.1 派给我的 SOP 任务 ============
+   生日指派 / 店长派单落库在 sop_tasks（不在 reminders），
+   以前销售在「我的待办」里看不到。这里把 assignee=自己 的待完成挑出来，
+   能复制话术、能勾完成，勾完同步回 sop_tasks。 */
+let _sopAssignedRows = [];
+
+async function loadSopAssigned(){
+  const panel = document.getElementById('sopAssignedPanel');
+  const box = document.getElementById('sopAssignedList');
+  if(!panel || !box) return;
+  if(!me || !me.id){ panel.style.display = 'none'; return; }
+  const ors = ['assignee_user_id.eq.' + me.id];
+  if(me.email) ors.push('assignee_email.eq."' + String(me.email) + '"');
+  let q = db.from('sop_tasks')
+    .select('id,task_name,customer_id,customer_name,task_date,status,script_snippet,assignee_user_id,assignee_email,created_at')
+    .eq('status', '待完成')
+    .or(ors.join(','))
+    .order('created_at', { ascending: true })
+    .limit(200);
+  const { data, error } = await q;
+  if(error){
+    console.warn('[sopAssigned] 读取失败', error.message);
+    panel.style.display = 'none';
+    return;
+  }
+  _sopAssignedRows = data || [];
+  if(!_sopAssignedRows.length){ panel.style.display = 'none'; box.innerHTML = ''; return; }
+  panel.style.display = '';
+  const tip = document.getElementById('sopAssignedTip');
+  if(tip) tip.textContent = `（${_sopAssignedRows.length} 条待完成）`;
+  renderSopAssigned();
+}
+
+function _sopAssignedGet(id){
+  return _sopAssignedRows.find(r => String(r.id) === String(id));
+}
+
+function renderSopAssigned(){
+  const box = document.getElementById('sopAssignedList'); if(!box) return;
+  const today = todayLocal();
+  box.innerHTML = _sopAssignedRows.map(t => {
+    const overdue = t.task_date && t.task_date < today;
+    const dueColor = overdue ? '#d93025' : (t.task_date === today ? '#e37400' : '#80868b');
+    const dueText = t.task_date ? dateStr(t.task_date) + (overdue ? ' · 已逾期' : (t.task_date === today ? ' · 今天到期' : '')) : '无日期';
+    const custPart = (t.customer_name || t.customer_id)
+      ? `<button class="link-btn blue" style="font-size:12px;padding:0;" onclick="openProfile('${t.customer_id}')">客户：${esc(t.customer_name || '查看')}</button>`
+      : '';
+    const rawScript = String(t.script_snippet || '').replace(/^【[^】]*】\s*/, '').trim();
+    const scriptBlock = rawScript
+      ? `<div style="margin-top:8px;padding:10px;background:var(--bg-2,#f6f7f9);border-radius:8px;font-size:12px;color:var(--text-2);line-height:1.6;white-space:pre-wrap;max-height:88px;overflow:hidden;">${esc(rawScript)}</div>`
+      : '';
+    return `<div style="padding:12px;border:1px solid var(--line-3);border-radius:10px;margin-bottom:10px;background:var(--white);">
+  <div style="font-weight:600;font-size:14px;color:var(--text);">${esc(t.task_name || 'SOP 任务')}</div>
+  <div style="font-size:12px;color:var(--text-3);margin-top:3px;">
+    <span class="tag tag-source">店长指派</span>
+    ${custPart ? ` · ${custPart}` : ''} · <span style="color:${dueColor};">${dueText}</span>
+  </div>
+  ${scriptBlock}
+  <div style="display:flex;gap:8px;margin-top:10px;flex-wrap:wrap;">
+    ${rawScript ? `<button class="btn-primary" style="padding:7px 14px;font-size:13px;" onclick="sopAssignedCopy('${t.id}')">📋 复制话术并完成</button>` : ''}
+    <button style="padding:7px 14px;border:1px solid var(--line);border-radius:8px;background:var(--white);color:var(--text-2);font-size:13px;cursor:pointer;" onclick="sopAssignedDone('${t.id}')">✅ 直接完成</button>
+  </div>
+</div>`;
+  }).join('');
+}
+
+async function sopAssignedCopy(id){
+  const t = _sopAssignedGet(id); if(!t) return;
+  const raw = String(t.script_snippet || '').replace(/^【[^】]*】\s*/, '').trim();
+  if(!raw){ toast('这条任务没有话术，用「直接完成」即可'); return; }
+  const copied = await copyText(raw);
+  if(!copied){
+    const force = await appConfirm('❌ 剪贴板被浏览器拦了，话术没复制上。\n是否仍然标记为已完成？', { title:'复制失败', okText:'强制完成' });
+    if(!force) return;
+  }
+  await _sopAssignedFinish(t, copied);
+}
+
+async function sopAssignedDone(id){
+  const t = _sopAssignedGet(id); if(!t) return;
+  if(!await appConfirm('确认这条任务已经做完了？', { title:'标记完成', okText:'已完成' })) return;
+  await _sopAssignedFinish(t, false);
+}
+
+async function _sopAssignedFinish(t, copied){
+  const { error } = await updateWithAudit('sop_tasks',
+    { status:'已完成', updated_at: new Date().toISOString() },
+    { completed_by: (me&&me.id)||null, completed_by_name: (me&&me.name)||'', completed_at: new Date().toISOString() },
+    q => q.eq('id', t.id));
+  if(error){ toast('标记失败：' + (error.message || '权限不足'), 'error'); return; }
+  try{ if(typeof _sopCache !== 'undefined') window._sopCache = null; }catch(e){}
+  toast(copied ? '✅ 话术已复制，任务已完成' : '✅ 任务已完成', 'success');
+  await loadSopAssigned();
+  if(typeof renderSOPTasks === 'function'){ try{ renderSOPTasks(); }catch(e){} }
+}
+
 function openReminderDialog(custId){
   const cust = (_custRows||[]).find(r => String(r.id) === String(custId)) || _profileCust;
   const custName = cust ? cust[S.cName] : '';
