@@ -1065,6 +1065,125 @@ async function loadBirthdayBoard(){
   }
 }
 
+/** 员工姓名反查（指派按钮上显示「已指派 · 王赛晓」用） */
+function bdStaffName(uid){
+  if(!uid) return '待认领';
+  const s = (_staffRows || []).find(r => String(r[S.sUserId]) === String(uid));
+  return s ? (s[S.sName] || '') : '';
+}
+
+/** 今天已经派出去的生日待办：customer_id → assignee_user_id（避免重复指派） */
+async function loadBdAssigned(){
+  window._bdAssigned = window._bdAssigned || {};
+  try{
+    const { data, error } = await db.from('sop_tasks')
+      .select('customer_id, task_name, assignee_user_id')
+      .eq('status', '待完成')
+      .like('task_name', '生日祝福：%')
+      .limit(800);
+    if(error) throw error;
+    const map = {};
+    (data || []).forEach(t => { map[String(t.customer_id)] = t.assignee_user_id || '待认领'; });
+    window._bdAssigned = map;
+  }catch(e){
+    console.warn('生日指派状态读取失败（不影响其它功能）：', e && e.message);
+  }
+}
+
+/** 生日卡上的「指派」按钮：只对店长/超管显示，销售自己看不到 */
+function bdAssignBtn(cid, big){
+  const asg = (window._bdAssigned || {})[String(cid)];
+  if(asg){
+    const who = bdStaffName(asg);
+    const label = (who && who !== '待认领') ? '· ' + who : '';
+    return big
+      ? `<span title="已指派${label}" style="flex:0 0 auto;background:#ecfdf5;color:#047857;border:1px solid #a7f3d0;font-size:11px;font-weight:700;padding:5px 10px;border-radius:999px;white-space:nowrap;">✅ 已指派${esc(label)}</span>`
+      : `<b title="已指派${esc(label)}" style="margin-left:4px;cursor:default;color:#047857;font-size:11px;">✅</b>`;
+  }
+  return big
+    ? `<span onclick="event.stopPropagation();assignBirthdayTask('${cid}')" title="指派给销售去发祝福"
+        style="flex:0 0 auto;cursor:pointer;background:#fff;color:#b91c1c;border:1px solid #fecaca;font-size:11px;font-weight:700;padding:4px 10px;border-radius:999px;white-space:nowrap;">👤 指派</span>`
+    : `<b onclick="event.stopPropagation();assignBirthdayTask('${cid}')" title="指派给销售去发祝福"
+        style="margin-left:4px;cursor:pointer;background:#fff;border:1px solid #fde68a;border-radius:999px;padding:0 5px;font-size:11px;color:#b45309;">👤</b>`;
+}
+
+/**
+ * 生日卡「指派」弹窗（2026-12-18）
+ * 店长看到今日寿星后，最顺手的动作是「让谁去发这句话」。
+ * 指派会在该销售的「我的待办」里生成一条带话术的任务，他复制就能发微信。
+ */
+async function assignBirthdayTask(cid){
+  if(typeof isAdmin === 'function' && !isAdmin()){ toast('只有店长/超管可以指派', 'warn'); return; }
+  const rec = (window._bdRecMap || {})[String(cid)] || {};
+  const d = (window._bdDiffMap || {})[String(cid)];
+  const nm = _bdCleanName(rec[S.cName] || rec.name);
+  const txt = (typeof buildBlessingScript === 'function')
+    ? buildBlessingScript(rec, { days: d == null ? 0 : d, rfm: rec.rfm })
+    : '生日快乐！';
+  if(!_staffRows || !_staffRows.length) await loadStaffCache();
+  const ownerId = rec[S.cOwner] || rec.owner_id || '';
+  const staff = (_staffRows || []).filter(r => String(r[S.sRole] || '') !== '财务' && r[S.sUserId]);
+  const opts = staff.map(r => {
+    const uid = String(r[S.sUserId] || '');
+    return `<option value="${esc(uid)}" ${uid === String(ownerId) ? 'selected' : ''}>${esc(r[S.sName] || '未命名')}${r[S.sRole] ? '（' + esc(r[S.sRole]) + '）' : ''}${uid === String(ownerId) ? ' · 归属顾问' : ''}</option>`;
+  }).join('');
+  const whenTxt = (d == null || d === 0) ? '今天生日' : `还有 ${d} 天生日`;
+
+  openModal(`👤 指派生日祝福 · ${nm}`, `
+    <div style="font-size:12px;color:var(--text-3);line-height:1.6;background:#fff7ed;border:1px solid #fed7aa;border-radius:10px;padding:8px 12px;margin-bottom:12px;">
+      ${esc(nm)}（${esc(whenTxt)}）· 指派后会在对方的「我的待办」里出现一条任务，任务里带着下面这段话术。
+    </div>
+    <div class="fg"><label>指派给</label><select id="bdAssignTo">${opts || '<option value="">（没有可选员工）</option>'}</select></div>
+    <div class="fg"><label>任务标题</label><input id="bdAssignTitle" value="${esc('生日祝福：' + nm)}"></div>
+    <div class="fg"><label>话术（可以改，销售直接复制这条）</label>
+      <textarea id="bdAssignScript" style="width:100%;height:130px;font-size:13px;line-height:1.7;">${esc(txt)}</textarea>
+    </div>
+    <div style="display:flex;justify-content:flex-end;gap:8px;margin-top:12px;">
+      <button class="btn-primary" onclick="doAssignBirthdayTask('${cid}')">确认指派</button>
+    </div>`);
+}
+
+/** 指派落库 */
+async function doAssignBirthdayTask(cid){
+  const sel = document.getElementById('bdAssignTo');
+  const uid = sel ? sel.value : '';
+  if(!uid){ toast('请先选择指派给谁', 'error'); return; }
+  const titleEl = document.getElementById('bdAssignTitle');
+  const scriptEl = document.getElementById('bdAssignScript');
+  const rec = (window._bdRecMap || {})[String(cid)] || {};
+  const nm = _bdCleanName(rec[S.cName] || rec.name);
+  const taskName = (titleEl && titleEl.value.trim()) || ('生日祝福：' + nm);
+  const script = scriptEl ? scriptEl.value.trim() : '';
+  const staffRow = (_staffRows || []).find(r => String(r[S.sUserId]) === String(uid)) || {};
+  try{
+    const { data: dup, error: dupErr } = await db.from('sop_tasks')
+      .select('id').eq('customer_id', cid).eq('status', '待完成')
+      .like('task_name', '生日祝福：%').limit(1);
+    if(dupErr) throw dupErr;
+    if(dup && dup.length){ toast('这位客户已经有一条生日待办了，不用重复指派', 'warn'); closeModal(); return; }
+
+    const { error } = await db.from('sop_tasks').insert({
+      customer_id: cid,
+      customer_name: rec[S.cName] || rec.name || '',
+      task_name: taskName,
+      assignee_user_id: uid,
+      assignee_email: staffRow[S.sEmail] || null,
+      script_snippet: script,
+      status: '待完成',
+      task_date: localDateStr(new Date())
+    });
+    if(error) throw error;
+    closeModal();
+    toast('已指派给 ' + (staffRow[S.sName] || '销售') + '，对方「我的待办」里会出现', 'success');
+    await loadBdAssigned();
+    renderBirthdayBoard();
+    if(typeof renderSOPTasks === 'function') renderSOPTasks().catch(()=>{});
+  }catch(e){
+    console.error('生日指派失败：', e);
+    toast('指派失败：' + ((e && e.message) || '未知错误'), 'error');
+  }
+}
+
 /** 姓名清洗：既处理「曾丽车曾丽车」这种重复录入，也处理占位的「未填写」 */
 function _bdCleanName(n){
   let s = String(n || '').trim();
@@ -1106,6 +1225,8 @@ async function renderBirthdayBoard(){
 
     window._bdRecMap = {}; window._bdDiffMap = {};
     board.forEach(x => { window._bdRecMap[String(x.c.id)] = x.c; window._bdDiffMap[String(x.c.id)] = x.diff; });
+    // 店长/超管要看到「这条生日祝福派给谁了」，销售不需要这条查询
+    if(typeof isAdmin === 'function' && isAdmin()) await loadBdAssigned();
 
     const today = board.filter(x => x.diff === 0);
     const soon  = board.filter(x => x.diff > 0);
@@ -1152,6 +1273,7 @@ async function renderBirthdayBoard(){
         </div>
         <span onclick="event.stopPropagation();copyBirthdayWish('${x.c.id}')" title="复制生日祝福"
           style="flex:0 0 auto;background:#dc2626;color:#fff;font-size:11px;font-weight:700;padding:5px 10px;border-radius:999px;white-space:nowrap;">复制祝福</span>
+        ${isAdmin() ? bdAssignBtn(x.c.id, true) : ''}
       </div>`;
     };
 
@@ -1169,6 +1291,7 @@ async function renderBirthdayBoard(){
           <span style="font-size:11px;font-weight:600;color:#b45309;white-space:nowrap;">· ${x.diff}天后</span>
           <b onclick="event.stopPropagation();copyBirthdayWish('${x.c.id}')" title="复制生日祝福"
             style="margin-left:auto;cursor:pointer;background:#fff;border:1px solid #fde68a;border-radius:999px;padding:0 6px;font-size:11px;font-weight:600;color:#b45309;">📋</b>
+          ${isAdmin() ? bdAssignBtn(x.c.id, false) : ''}
         </div>
         <div style="font-size:11px;color:#a16207;margin-top:3px;display:flex;gap:8px;flex-wrap:wrap;">
           ${ph ? `<span onclick="event.stopPropagation();phoneTap('${jsAttr(ph)}')" title="${isMobileDevice() ? '点击拨号' : '点击复制手机号'}" style="cursor:pointer;font-weight:600;">📞 ${esc(ph)}</span>` : ''}
