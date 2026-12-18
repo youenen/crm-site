@@ -494,9 +494,9 @@ function _sopAEnsureCss(){
 .sop-a-more:hover{background:#eef3fe;color:var(--brand-dark,#1557b0);}
 .sop-a-card.copied{display:block;background:#f4fbf6;border-color:#c6e5cf;cursor:default;}
 .sop-a-card.copied:hover{border-color:#c6e5cf;box-shadow:none;}
-.sop-a-copied-note{font-size:12.5px;color:#137333;font-weight:600;line-height:1.55;}
-.sop-a-copied-acts{display:flex;gap:8px;flex-wrap:wrap;margin-top:9px;}
-.sop-a-jump{padding:7px 13px;font-size:12.5px;border-radius:8px;text-decoration:none;font-weight:600;white-space:nowrap;line-height:1.4;text-align:center;}
+.sop-a-copied-note{font-size:12.5px;color:#137333;font-weight:600;line-height:1.55;word-break:break-all;}
+.sop-a-card.copied .sop-a-acts{display:flex;flex-wrap:wrap;gap:8px;margin-top:9px;justify-content:flex-start;}
+.sop-a-jump{padding:7px 13px;font-size:12.5px;border-radius:8px;text-decoration:none;font-weight:600;white-space:nowrap;line-height:1.4;text-align:center;box-sizing:border-box;}
 .sop-a-jump.wx{background:var(--wechat);color:#fff;}
 .sop-a-jump.wx:hover{filter:brightness(.94);}
 .sop-a-jump.wxw{background:var(--wxwork);color:#fff;}
@@ -504,8 +504,8 @@ function _sopAEnsureCss(){
 .sop-a-jump.re{border:1px solid var(--line);background:#fff;color:var(--text-2);cursor:pointer;}
 .sop-a-jump.re:hover{border-color:var(--brand);color:var(--brand);}
 @media (max-width:560px){
-  .sop-a-copied-acts .sop-a-jump{flex:1 1 calc(50% - 4px);}
-  .sop-a-copied-acts .sop-a-jump.re{flex:1 1 100%;}
+  .sop-a-card.copied .sop-a-jump{flex:1 1 calc(50% - 4px);}
+  .sop-a-card.copied .sop-a-jump.re{flex:1 1 100%;}
 }
 /* 手机竖屏：一行放不下「客户 + 归属 + 到期 + 两个按钮」，改成上下两行，
    名字和日期不再被按钮压掉 */
@@ -739,59 +739,47 @@ async function sopAssignedCopy(id, from){
   const t = _sopAssignedGet(id); if(!t) return;
   const raw = String(t.script_snippet || '').replace(/^【[^】]*】\s*/, '').trim();
   if(!raw){ toast('这条任务没有话术，用「直接完成」即可'); return; }
-  const copied = await copyText(raw);
-  if(!copied){
-    const force = await appConfirm('❌ 剪贴板被浏览器拦了，话术没复制上。\n是否仍然标记为已完成？', { title:'复制失败', okText:'强制完成' });
-    if(!force){ return; }
+  // 复制的内容和驾驶舱一致：带【客户名】前缀
+  const r = await sopCopyAndComplete(t.id, `【${t.customer_name || ''}】${raw}`);
+  if(!r.ok) return;
+
+  const cardEl = (from === 'list')
+    ? document.querySelector('#sopAssignedList .sop-a-card[data-task-id="' + t.id + '"]')
+    : null;
+
+  // 列表行式：这一行就地变绿，右边长出「打开微信 / 打开企业微信 / 再复制一次」，行高不变、不铺开
+  if(r.copied && cardEl){
+    cardEl.classList.add('copied');
+    cardEl.setAttribute('title', '话术已复制，去微信/企微粘贴发送');
+    cardEl.innerHTML = `
+  <div class="sop-a-main">
+    <div class="sop-a-copied-note">✅ 已复制！去微信/企微粘贴发送给 ${esc(t.customer_name || '客户')}</div>
+    <div class="sop-a-sub">任务已完成 · ${esc(t.task_name || 'SOP 任务')}</div>
+  </div>
+  <div class="sop-a-acts">${sopJumpButtonsHtml('list')}</div>`;
+    toast('✅ 话术已复制，任务已完成', 'success');
+    sopPruneTodoRow(t.id, false);
+    if(typeof renderSOPTasks === 'function'){ try{ renderSOPTasks(); }catch(e){} }
+    return;
   }
-  await _sopAssignedFinish(t, copied, raw, from);
+
+  // 详情弹窗里复制的：弹窗要关，改由「去微信 / 去企微」弹窗接力
+  toast('✅ 话术已复制，任务已完成', 'success');
+  try{ if(typeof closeModal === 'function') closeModal(); }catch(e){}
+  sopPruneTodoRow(t.id, true);
+  if(typeof renderSOPTasks === 'function'){ try{ renderSOPTasks(); }catch(e){} }
+  if(r.copied && from === 'drawer') setTimeout(() => _sopJumpToApp(t.customer_name, raw), 220);
 }
 
 async function sopAssignedDone(id){
   const t = _sopAssignedGet(id); if(!t) return;
   if(!await appConfirm('确认这条任务已经做完了？', { title:'标记完成', okText:'已完成' })) return;
-  await _sopAssignedFinish(t, false, '', 'done');
-}
-
-async function _sopAssignedFinish(t, copied, raw, from){
-  const { error } = await updateWithAudit('sop_tasks',
-    { status:'已完成', updated_at: new Date().toISOString() },
-    { completed_by: (me&&me.id)||null, completed_by_name: (me&&me.name)||'', completed_at: new Date().toISOString() },
-    q => q.eq('id', t.id));
-  if(error){ toast('标记失败：' + (error.message || '权限不足'), 'error'); return; }
-  try{ if(typeof _sopCache !== 'undefined') window._sopCache = null; }catch(e){}
-  window._sopJumpScript = raw || '';
-
-  // 列表里点「📋 复制并完成」：这一行就地换成「✅ 已复制 + 打开微信 / 打开企业微信 / 再复制一次」，
-  // 版式和动作与驾驶舱 SOP 卡复制后完全一致，人不用再自己切 App。
-  const cardEl = (from === 'list')
-    ? document.querySelector('#sopAssignedList .sop-a-card[data-task-id="' + t.id + '"]')
-    : null;
-  if(copied && raw && cardEl){
-    cardEl.classList.add('copied');
-    cardEl.setAttribute('title', '话术已复制，去微信/企微粘贴发送');
-    cardEl.innerHTML = `
-  <div class="sop-a-copied-note">✅ 话术已复制！去微信/企微粘贴发送给 ${esc(t.customer_name || '客户')}</div>
-  <div class="sop-a-sub">任务已完成 · ${esc(t.task_name || 'SOP 任务')}</div>
-  <div class="sop-a-copied-acts">
-    <a class="sop-a-jump wx" href="${wechatHref('wechat')}" onclick="event.stopPropagation();return openAppLink('wechat')">💬 打开微信</a>
-    <a class="sop-a-jump wxw" href="${wechatHref('wxwork')}" onclick="event.stopPropagation();return openAppLink('wxwork')">🏢 打开企业微信</a>
-    <button class="sop-a-jump re" onclick="event.stopPropagation();sopReCopy()">📋 再复制一次</button>
-  </div>`;
-    toast('✅ 话术已复制，任务已完成', 'success');
-    _sopAssignedRows = _sopAssignedRows.filter(r => String(r.id) !== String(t.id));
-    refreshTodoBadge();
-    if(typeof renderSOPTasks === 'function'){ try{ renderSOPTasks(); }catch(e){} }
-    return;
-  }
-
-  toast(copied ? '✅ 话术已复制，任务已完成' : '✅ 任务已完成', 'success');
+  const r = await sopCopyAndComplete(t.id, '');
+  if(!r.ok) return;
+  toast('✅ 任务已完成', 'success');
   try{ if(typeof closeModal === 'function') closeModal(); }catch(e){}
-  await loadSopAssigned();
-  refreshTodoBadge();
+  sopPruneTodoRow(t.id, true);
   if(typeof renderSOPTasks === 'function'){ try{ renderSOPTasks(); }catch(e){} }
-  // 详情弹窗里复制的：弹窗要关，改由「去微信 / 去企微」弹窗接力
-  if(copied && raw && from === 'drawer') setTimeout(() => _sopJumpToApp(t.customer_name, raw), 220);
 }
 
 /* ===== 复制完话术 → 一键去微信 / 企业微信 =====

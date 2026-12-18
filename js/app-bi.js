@@ -1741,23 +1741,61 @@ async function confirmAssignWarningTask(wid){
   loadCockpit();
 }
 
+/* ===== SOP「复制话术并完成」——唯一的逻辑实现 =====
+   驾驶舱那边是「详情卡」（整张卡铺开给人细看），「我的待办」那边是「列表行」（一行一条扫）。
+   两边长得不一样，但点下去该发生的事一模一样：
+   复制话术 → sop_tasks 标记已完成 → 把微信/企微跳板给出来。
+   所以逻辑只写这一份，外壳（大卡 / 行内）交给各自页面决定。 */
+async function sopCopyAndComplete(taskId, plainText){
+  let copied = false;
+  if(plainText){
+    copied = await copyText(plainText);
+    if(!copied){
+      const ok = await appConfirm('❌ 剪贴板访问失败，您未能复制到话术。\n是否仍要强制标记该任务为已完成？', { title:'复制失败', okText:'强制完成' });
+      if(!ok) return { ok:false, copied:false };
+    }
+  }
+  const { error } = await updateWithAudit('sop_tasks',
+    { status:'已完成', updated_at: new Date().toISOString() },
+    { completed_by:(me&&me.id)||null, completed_by_name:(me&&me.name)||'', completed_at:new Date().toISOString() },
+    q => q.eq('id', taskId));
+  if(error){ toast('标记失败：' + (error.message || '权限不足'), 'error'); return { ok:false, copied:false }; }
+  _sopCache = null;
+  window._sopJumpScript = plainText || '';
+  try{ if(typeof refreshTodoBadge === 'function') refreshTodoBadge(); }catch(e){}
+  return { ok:true, copied };
+}
+
+/** 完成一条后，把它从「我的待办」的数据里摘掉；rerender=true 顺便重载列表（角标、条数一起更新） */
+function sopPruneTodoRow(taskId, rerender){
+  try{
+    if(typeof _sopAssignedRows === 'undefined' || !Array.isArray(_sopAssignedRows)) return;
+    _sopAssignedRows = _sopAssignedRows.filter(r => String(r.id) !== String(taskId));
+    if(rerender && typeof loadSopAssigned === 'function') loadSopAssigned();
+  }catch(e){ /* 待办页没渲染过，忽略 */ }
+}
+
+/** 复制完给的三颗按钮：kind='detail' 用在驾驶舱详情卡，kind='list' 用在待办列表行 */
+function sopJumpButtonsHtml(kind){
+  if(kind === 'list'){
+    return `<a class="sop-a-jump wx" href="${wechatHref('wechat')}" onclick="event.stopPropagation();return openAppLink('wechat')">💬 打开微信</a>
+      <a class="sop-a-jump wxw" href="${wechatHref('wxwork')}" onclick="event.stopPropagation();return openAppLink('wxwork')">🏢 打开企业微信</a>
+      <button class="sop-a-jump re" onclick="event.stopPropagation();sopReCopy()">📋 再复制一次</button>`;
+  }
+  return `<a href="${wechatHref('wechat')}" onclick="return openAppLink('wechat')" style="padding:10px 22px;border:none;border-radius:8px;background:var(--wechat);color:var(--white);font-size:14px;font-weight:600;cursor:pointer;display:inline-block;text-decoration:none;">💬 打开微信</a>
+      <a href="${wechatHref('wxwork')}" onclick="return openAppLink('wxwork')" style="padding:10px 22px;border:none;border-radius:8px;background:var(--wxwork);color:var(--white);font-size:14px;font-weight:600;cursor:pointer;display:inline-block;text-decoration:none;">🏢 打开企业微信</a>
+      <button onclick="sopReCopy()" style="padding:10px 22px;border:1px solid var(--line);border-radius:8px;background:var(--white);color:var(--text-2);font-size:14px;cursor:pointer;">📋 再复制一次</button>`;
+}
+
 async function markSopCompleteAndCopy(btn){
   try{
     const taskId = btn.getAttribute('data-task-id');
-    const scriptText = btn.getAttribute('data-script');
-    const plainScript = decodeURIComponent(escape(atob(scriptText)));
+    let plainScript = '';
+    try{ plainScript = decodeURIComponent(escape(atob(btn.getAttribute('data-script') || ''))); }catch(e){ plainScript = ''; }
+    const r = await sopCopyAndComplete(taskId, plainScript);
+    if(!r.ok) return;
 
-    const copied = await copyText(plainScript);
-    if(!copied){
-      const ok = await appConfirm('❌ 剪贴板访问失败，您未能复制到话术。\n是否仍要强制标记该任务为已完成？', { title: '复制失败', okText: '强制完成' });
-      if(!ok) return;
-    }
-
-    await updateWithAudit('sop_tasks', { status:'已完成', updated_at: new Date().toISOString() },
-      { completed_by: (me&&me.id)||null, completed_by_name: (me&&me.name)||'', completed_at: new Date().toISOString() },
-      q => q.eq('id', taskId));
-
-    _sopCache = null;
+    // 驾驶舱是详情卡：整张卡原地换成「已复制 + 跳板」，保留任务名和客户让人能对得上
     const card = btn.closest('.sop-card.advanced');
     if(card){
       card.style.borderLeftColor = '#1e8e3e';
@@ -1765,21 +1803,11 @@ async function markSopCompleteAndCopy(btn){
       const bar = actions || card;
       bar.innerHTML = `<div style="width:100%;text-align:center;padding:8px 0;">
     <div style="color:var(--success);font-size:13px;font-weight:600;margin-bottom:10px;">✅ 话术已复制！去微信/企微粘贴发送给客户</div>
-    <div style="display:flex;gap:10px;justify-content:center;flex-wrap:wrap;">
-      <a href="${wechatHref('wechat')}" onclick="return openAppLink('wechat')" style="padding:10px 22px;border:none;border-radius:8px;background:var(--wechat);color:var(--white);font-size:14px;font-weight:600;cursor:pointer;display:inline-block;text-decoration:none;">💬 打开微信</a>
-      <a href="${wechatHref('wxwork')}" onclick="return openAppLink('wxwork')" style="padding:10px 22px;border:none;border-radius:8px;background:var(--wxwork);color:var(--white);font-size:14px;font-weight:600;cursor:pointer;display:inline-block;text-decoration:none;">🏢 打开企业微信</a>
-      <button onclick="toast('话术已在剪贴板，直接粘贴即可')" style="padding:10px 22px;border:1px solid var(--line);border-radius:8px;background:var(--white);color:var(--text-2);font-size:14px;cursor:pointer;">📋 再复制一次</button>
-    </div>
+    <div style="display:flex;gap:10px;justify-content:center;flex-wrap:wrap;">${sopJumpButtonsHtml('detail')}</div>
   </div>`;
     }
-    // 这张卡可能出现在「我的待办」页（同一套模板），完成一条要顺手把角标和列表对一下
-    try{ if(typeof refreshTodoBadge === 'function') refreshTodoBadge(); }catch(e){}
-    try{
-      if(typeof _sopAssignedRows !== 'undefined' && Array.isArray(_sopAssignedRows)){
-        _sopAssignedRows = _sopAssignedRows.filter(r => String(r.id) !== String(taskId));
-        if(typeof renderSopAssigned === 'function') renderSopAssigned();
-      }
-    }catch(e){}
+    // 待办列表那边同一批任务要跟着消失
+    sopPruneTodoRow(taskId, true);
   }catch(err){ toast('操作失败：'+err.message, 'error'); }
 }
 
