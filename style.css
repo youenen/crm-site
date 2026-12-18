@@ -641,8 +641,8 @@ body.app-booting #loginPage{display:flex!important}
    触屏（hover:none）下全部生效退回静态，避免点完还留着悬停态。
    ================================================================= */
 button{transition:filter .15s ease,box-shadow .15s ease,transform .1s ease,background .15s ease,border-color .15s ease,color .15s ease;}
-button:not(:disabled):hover{filter:brightness(.94);}
-button:not(:disabled):active{transform:translateY(1px);filter:brightness(.9);}
+button:not(:disabled):hover{filter:brightness(.96);transform:translateY(-2px);box-shadow:0 5px 14px rgba(15,23,42,.14);}
+button:not(:disabled):active{transform:translateY(0);filter:brightness(.9);box-shadow:0 1px 3px rgba(15,23,42,.12);}
 button:disabled{filter:grayscale(.35);}
 a{transition:opacity .15s ease,color .15s ease;}
 a:hover{opacity:.86;}

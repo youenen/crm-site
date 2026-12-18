@@ -480,12 +480,18 @@ function _sopAEnsureCss(){
 .sop-a-owner{font-size:12px;color:var(--brand);background:var(--brand-bg,#e8f0fe);border-radius:6px;padding:1px 6px;white-space:nowrap;flex-shrink:0;}
 .sop-a-sub{grid-column:1;grid-row:2;font-size:12px;color:var(--text-3);margin-top:0;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;}
 .sop-a-acts{grid-column:2;grid-row:1 / span 2;align-self:center;display:flex;gap:6px;justify-content:flex-end;flex-wrap:wrap;margin-top:0;}
-.sop-a-btn{padding:6px 11px;font-size:12px;line-height:1.25;border-radius:8px;border:1px solid var(--line);background:var(--white);color:var(--text-2);cursor:pointer;white-space:nowrap;transition:background .15s,border-color .15s,color .15s,filter .15s;}
+.sop-a-btn{padding:6px 11px;font-size:12px;line-height:1.25;border-radius:8px;border:1px solid var(--line);background:var(--white);color:var(--text-2);cursor:pointer;white-space:nowrap;
+  transition:background .15s,border-color .15s,color .15s,filter .15s,transform .12s ease,box-shadow .15s ease;}
 .sop-a-btn.primary{background:var(--brand);border-color:var(--brand);color:#fff;}
-.sop-a-btn.primary:hover{filter:brightness(.94);color:#fff;}
 .sop-a-btn.done{color:#137333;border-color:#c6e5cf;background:#eef8f1;}
-.sop-a-btn:hover{border-color:var(--brand);color:var(--brand);}
-.sop-a-btn.done:hover{background:#dcf3e4;border-color:#9fd9b4;color:#0f6b32;}
+/* 悬停：抬 3px + 投影，按下立刻回位。
+   选择器写成「卡片里的按钮」——全局 button:hover 的权重更高，
+   只写 .sop-a-btn:hover 会被它压回去，抬 1px 等于没有。 */
+.sop-a-card .sop-a-btn:hover,.focus-row .sop-a-btn:hover,.sop-a-card.copied .sop-a-btn:hover{border-color:var(--brand);color:var(--brand);transform:translateY(-3px);box-shadow:0 6px 16px rgba(26,115,232,.22);}
+.sop-a-card .sop-a-btn.primary:hover,.focus-row .sop-a-btn.primary:hover{border-color:var(--brand);filter:brightness(.96);color:#fff;transform:translateY(-3px);box-shadow:0 7px 18px rgba(26,115,232,.36);}
+.sop-a-card .sop-a-btn.done:hover,.sop-a-card.copied .sop-a-btn.done:hover{background:#dcf3e4;border-color:#9fd9b4;color:#0f6b32;transform:translateY(-3px);box-shadow:0 6px 14px rgba(19,115,51,.24);}
+.sop-a-card .sop-a-btn:active,.focus-row .sop-a-btn:active{transform:translateY(0) scale(.98);box-shadow:none;}
+.sop-a-card .sop-a-btn.primary:active,.focus-row .sop-a-btn.primary:active{filter:brightness(.9);}
 .sop-a-go{grid-column:3;grid-row:1 / span 2;align-self:center;color:var(--text-4);font-size:18px;line-height:1;flex-shrink:0;transition:color .15s,transform .15s;}
 .sop-a-card:hover .sop-a-go{color:var(--brand);transform:translateX(2px);}
 .sop-a-more{text-align:center;font-size:12px;color:var(--brand);cursor:pointer;padding:8px 0;user-select:none;border-radius:8px;transition:background .15s,color .15s;}
@@ -497,11 +503,11 @@ function _sopAEnsureCss(){
 .sop-a-card.copied .sop-a-acts{display:flex;flex-wrap:wrap;gap:8px;margin-top:9px;justify-content:flex-start;grid-row:auto;}
 .sop-a-jump{padding:7px 13px;font-size:12.5px;border-radius:8px;text-decoration:none;font-weight:600;white-space:nowrap;line-height:1.4;text-align:center;box-sizing:border-box;}
 .sop-a-jump.wx{background:var(--wechat);color:#fff;}
-.sop-a-jump.wx:hover{filter:brightness(.94);}
+.sop-a-card .sop-a-jump.wx:hover{filter:brightness(.96);transform:translateY(-3px);box-shadow:0 6px 16px rgba(7,193,96,.32);}
 .sop-a-jump.wxw{background:var(--wxwork);color:#fff;}
-.sop-a-jump.wxw:hover{filter:brightness(.94);}
+.sop-a-card .sop-a-jump.wxw:hover{filter:brightness(.96);transform:translateY(-3px);box-shadow:0 6px 16px rgba(0,130,239,.32);}
 .sop-a-jump.re{border:1px solid var(--line);background:#fff;color:var(--text-2);cursor:pointer;}
-.sop-a-jump.re:hover{border-color:var(--brand);color:var(--brand);}
+.sop-a-card .sop-a-jump.re:hover{border-color:var(--brand);color:var(--brand);transform:translateY(-3px);box-shadow:0 6px 14px rgba(26,115,232,.18);}
 #sopAFilterBar input,#sopAFilterBar select{transition:border-color .15s,box-shadow .15s;}
 #sopAFilterBar input:focus,#sopAFilterBar select:focus{outline:none;border-color:var(--brand);box-shadow:0 0 0 3px rgba(26,115,232,.12);}
 #sopAFilterBar label:hover input,#sopAFilterBar label:hover span{color:var(--brand);}
@@ -518,6 +524,8 @@ function _sopAEnsureCss(){
 @media (hover:none){
   .sop-a-card:hover{box-shadow:none;}
   .sop-a-card:hover .sop-a-go{transform:none;}
+  .sop-a-btn:hover{transform:none;box-shadow:none;}
+  .sop-a-btn:active{transform:none;}
 }
 /* 分桶后：分组竖排，只有每组的卡片区在够宽时走两列。
    1820 起才两列：待办页右栏常驻，1440 时每张卡只剩 330px，
