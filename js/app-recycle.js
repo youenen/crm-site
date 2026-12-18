@@ -13,6 +13,7 @@ let _rcCustId = null;           // 手机号实时查到的客户档案 id，nul
 let _rcCustName = '';           // 档案里的姓名，保存时用来核对有没有串号
 let _rcPhoneTimer = null;       // 手机号查询防抖
 let _rcPhoneSeq = 0;            // 查询序号，防止慢请求把新号码的结果覆盖掉
+let _rcLockedWindow = false;    // 当前账号是否被锁在「近 2 个月」（店长/销售为 true，超管 false）
 
 /* ================== 工具 ================== */
 function genRecycleNo() {
@@ -96,6 +97,36 @@ function _fillRecycleStaffOptions() {
     });
 }
 
+/* ================== 可见窗口（2026-12-19） ==================
+ * 超管：不限时间，全部可查。
+ * 店长 / 销售顾问：只看近 2 个月——列表、统计卡、成色汇总、按顾问汇总都按这条线截断。
+ * 说明：这是前端口径，SQL 里仍然取得到更早的数据。要真正「看不到」，
+ *       需要配套的 RLS / 视图策略（见 db/recycle_2m_window_20261219.sql）。
+ */
+function _rcAdminAll() {
+  return typeof isAdmin === 'function' && isAdmin();
+}
+
+/** 店长/销售的时间下界（YYYY-MM-DD）；超管返回空字符串表示不限 */
+function _rcWindowStart() {
+  if (_rcAdminAll()) return '';
+  const d = new Date();
+  const day = d.getDate();
+  d.setDate(1);
+  d.setMonth(d.getMonth() - 2);
+  const lastDay = new Date(d.getFullYear(), d.getMonth() + 1, 0).getDate();
+  d.setDate(Math.min(day, lastDay));
+  return localDateStr(d);
+}
+
+/** 把用户选的起始日夹到窗口内，空值直接给窗口起点 */
+function _rcClampFrom(from) {
+  const win = _rcWindowStart();
+  if (!win) return from || '';
+  if (!from) return win;
+  return from < win ? win : from;   // YYYY-MM-DD 可以直接字符串比较
+}
+
 async function loadRecycleOrders() {
   const tbody = document.getElementById('recycleTbody');
   if (!tbody) return;
@@ -105,8 +136,33 @@ async function loadRecycleOrders() {
   const staffFilter = _rcStaffFilter();
 
   const kw = (document.getElementById('recycleSearch')?.value || '').trim();
-  const from = document.getElementById('recycleFrom')?.value || '';
+  const fromEl = document.getElementById('recycleFrom');
   const to = document.getElementById('recycleTo')?.value || '';
+
+  // 店长/销售：起始日锁死在近 2 个月，输入框里也直接填好这条线，让限制看得见
+  const winStart = _rcWindowStart();
+  _rcLockedWindow = !!winStart;
+  if (fromEl) {
+    if (winStart) {
+      fromEl.min = winStart;
+      if (!fromEl.value) fromEl.value = winStart;
+    } else {
+      fromEl.removeAttribute('min');
+    }
+  }
+  const from = _rcClampFrom(fromEl?.value || '');
+
+  // 店长/销售手动把起始日往前拨 → 直接拉回窗口起点并提示，别让人以为查到了更早的数据
+  if (fromEl && !window._rcFromBound) {
+    window._rcFromBound = true;
+    fromEl.addEventListener('change', () => {
+      const win = _rcWindowStart();
+      if (win && fromEl.value && fromEl.value < win) {
+        fromEl.value = win;
+        if (typeof toast === 'function') toast('店长/销售只能查看近 2 个月的数据，起始日已拉回 ' + win, 'warn');
+      }
+    });
+  }
 
   let q = db.from('gold_recycle_orders').select('*').eq('is_deleted', false);
   if (isSales()) q = q.eq('staff_user_id', me.id);
@@ -139,7 +195,8 @@ function renderRecycleList() {
     ? _recycleRows.filter(r => ((_rcPurityByRecycle[r.id] || {})[_rcPurityFilter] || 0) > 0)
     : _recycleRows;
   if (cnt) {
-    cnt.textContent = `共 ${visible.length} 条${_rcPurityFilter ? `（成色：${_rcPurityFilter}，全部 ${_recycleRows.length} 条）` : ''}${_recycleRows.length >= 300 ? '（已达 300 条上限，请缩小日期范围）' : ''}`;
+    const lockTip = _rcLockedWindow ? `　🔒 仅近 2 个月（超管不限）` : '';
+    cnt.textContent = `共 ${visible.length} 条${_rcPurityFilter ? `（成色：${_rcPurityFilter}，全部 ${_recycleRows.length} 条）` : ''}${_recycleRows.length >= 300 ? '（已达 300 条上限，请缩小日期范围）' : ''}${lockTip}`;
   }
   if (!tbody) return;
 
@@ -260,6 +317,7 @@ const _PURITY_COLOR = { '足金': '#b45309', '22K金': '#c2410c', '18K金': '#a1
 async function loadRecyclePurity(from, to) {
   const box = document.getElementById('recyclePuritySummary');
   if (!box) return;
+  from = _rcClampFrom(from);          // 成色汇总同样只按近 2 个月算
   box.innerHTML = `<div style="font-size:12px;color:var(--text-5);padding:6px 2px;">成色汇总加载中...</div>`;
 
   const selfMap = {}, orderMap = {};
@@ -498,6 +556,7 @@ window.gotoRecycleOrder = async function (id, date) {
 async function loadRecycleStat(from, to) {
   const grid = document.getElementById('recycleStatGrid');
   if (!grid) return;
+  from = _rcClampFrom(from);          // 店长/销售：统计也只算近 2 个月
   const staffFilter = _rcStaffFilter();
 
   // 每页都重新构造 query：不要依赖 builder 复用，翻页时才不会带上上一页的 range
