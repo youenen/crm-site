@@ -1113,14 +1113,37 @@ async function renderBirthdayBoard(){
   }
 }
 
-/** 点「今日寿星」里的名字：一键复制这个客户的生日祝福 */
+/** 点「今日寿星」里的名字：一键复制这个客户的生日祝福
+ *  2026-12-18 修正：原来调 copyText() 是异步的，成功了也不弹提示，
+ *  看着就像「点了没反应」。现在改成同步复制（同一个手势里完成）+ 明确提示，
+ *  复制失败就弹窗把话术摊开，手动也能复制。 */
 function copyBirthdayWish(cid){
   const rec = (window._bdRecMap || {})[String(cid)] || {};
   const d = (window._bdDiffMap || {})[String(cid)];
   const txt = (typeof buildBlessingScript === 'function')
     ? buildBlessingScript(rec, { days: d == null ? 0 : d })
     : (typeof BIRTHDAY_DAY_SCRIPT !== 'undefined' ? BIRTHDAY_DAY_SCRIPT : '生日快乐！');
-  copyText(txt);
+  const ok = (typeof copyTextSync === 'function') ? copyTextSync(txt) : false;
+  if (ok) {
+    toast('祝福已复制 ✅ 去微信粘贴发给 TA', 'success');
+    return;
+  }
+  openModal('🎂 生日祝福', `
+    <div class="fg"><textarea id="bdWishText" style="width:100%;height:150px;font-size:14px;line-height:1.7;">${esc(txt)}</textarea></div>
+    <div style="display:flex;justify-content:flex-end;gap:8px;margin-top:10px;">
+      <button class="btn-primary" onclick="copyWishFromModal()">复制</button>
+    </div>`);
+}
+
+/** 弹窗里的「复制」按钮（浏览器不给剪贴板权限时的手动兜底） */
+function copyWishFromModal(){
+  const t = document.getElementById('bdWishText');
+  if(!t) return;
+  t.focus(); t.select();
+  try {
+    const ok = document.execCommand('copy');
+    toast(ok ? '已复制' : '请手动长按/右键选择复制', ok ? 'success' : 'warning');
+  } catch(e) { toast('请手动长按/右键选择复制', 'warning'); }
 }
 
 async function markWarningDone(wid){  const {error}=await updateWithAudit('sop_warnings',{status:'已处理'},
