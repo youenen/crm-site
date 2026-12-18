@@ -893,7 +893,11 @@ function buildBlessingScript(c, opt) {
 function wechatSearchKey(c) {
   if (!c) return '';
   const wx = String(c.wechat_id || '').trim();
-  return wx || String(c.phone || '').trim();
+  if (wx) return wx;
+  // 微信号没填时，微信里的「备注名」同样能在搜索框搜到人，比手机号更好使
+  const remark = String(c.wechat_remark || '').trim();
+  if (remark) return remark;
+  return String(c.phone || '').trim();
 }
 
 /**
@@ -965,7 +969,7 @@ function jumpWechatLink(kind, cust, overrideKey) {
     // 本地对象缺字段（精简 preset / 旧缓存）时查库补救。
     // 这一跳是异步的，赶不上本次点击的手势，所以只复制并提示用户再点一次。
     if (cust != null && /^\d+$/.test(String(cust))) {
-      db.from('customers').select('phone,wechat_id').eq('id', Number(cust)).maybeSingle()
+      db.from('customers').select('phone,wechat_id,wechat_remark').eq('id', Number(cust)).maybeSingle()
         .then(({ data }) => {
           const k2 = wechatSearchKey(data);
           if (k2) {

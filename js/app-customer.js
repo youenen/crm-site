@@ -9,6 +9,11 @@ let _profileCust = null, _profileVisits = [], _profileOrders = [], _profileOrder
 
 const CUST_GROUPS = { new: ['潜客期','新客期','成长期'], old: ['成熟期'], dev: [] };
 
+/* 客户搜索是否包含「微信号/微信备注名」两列。
+   迁移 db/customer_wechat_20261218.sql 还没跑时列不存在，查询会 400，
+   这里记一个开关，出错后关掉重查一次，不让列表整体挂掉。 */
+let _custWechatColsOk = true;
+
 // 统一的客户筛选条件：列表查询、跨页全选、批量修改共用同一份，避免三处口径漂移
 function applyCustFilters(q, ctx){
   const c = ctx || {};
@@ -38,7 +43,11 @@ function applyCustFilters(q, ctx){
   }
   if (kw) {
     const safe = kw.replace(/[(),.!*%]/g, '');
-    if (safe) q = q.or(`${S.cName}.ilike.%${safe}%,${S.cPhone}.eq.${safe},member_card_no.ilike.%${safe}%`);
+    if (safe) {
+      // 微信号/昵称、微信备注名也参与搜索（迁移没跑时列不存在，_custWechatColsOk 会自动降级）
+      const wxCols = _custWechatColsOk ? `,wechat_id.ilike.%${safe}%,wechat_remark.ilike.%${safe}%` : '';
+      q = q.or(`${S.cName}.ilike.%${safe}%,${S.cPhone}.eq.${safe},member_card_no.ilike.%${safe}%${wxCols}`);
+    }
   }
   return q;
 }
@@ -157,7 +166,14 @@ async function loadCustomers(){
     dataQuery = buildFilters(dataQuery);
     if (_drillOn) dataQuery = dataQuery.in('id', _drillIds);
     const { data, error } = await dataQuery.order(S.cCreated, { ascending: false }).range(from, to);
-    if(error) throw error;
+    if(error) {
+      // 微信两列还没加（迁移未执行）时，关掉那两个搜索条件重查一次
+      if (_custWechatColsOk && /wechat_(id|remark)/i.test(error.message || '')) {
+        _custWechatColsOk = false;
+        return loadCustomers();
+      }
+      throw error;
+    }
     
     _custRows = data || [];
     window._customers = _custRows; 
@@ -397,6 +413,10 @@ function openAddCustomer(){
     </div>
     <div class="fg-row">
       <div class="fg"><label>微信号/昵称</label><input id="cWechat" placeholder="选填"></div>
+      <div class="fg"><label>微信备注名</label><input id="cWechatRemark" placeholder="你在微信里给他存的名字"></div>
+    </div>
+    <div class="fg-row">
+      <div class="fg"><label>微信渠道</label><select id="cWechatChannel"><option value="">未记录</option><option>个人微信</option><option>企业微信</option><option>两个都加</option><option>未加微信</option></select></div>
       <div class="fg"><label>籍贯</label><input id="cNativePlace" placeholder="如：浙江温州"></div>
     </div>
     <div class="fg"><label>住址</label><input id="cAddress" placeholder="选填"></div>
@@ -518,6 +538,8 @@ async function saveCustomer(){
     [S.cLast]: document.getElementById('cLast').value || null, [S.cReferrer]: refVal ? Number(refVal) : null,
     remark: document.getElementById('cRemark').value.trim() || null, gender: document.getElementById('cGender').value || null,
     member_card_no: cardNo || null, wechat_id: document.getElementById('cWechat').value.trim() || null,
+    wechat_remark: (document.getElementById('cWechatRemark') || {}).value?.trim() || null,
+    wechat_channel: (document.getElementById('cWechatChannel') || {}).value || null,
     native_place: document.getElementById('cNativePlace').value.trim() || null, address: document.getElementById('cAddress').value.trim() || null
   };
 
@@ -553,6 +575,10 @@ function openEditCustomer(id){
       </div>
       <div class="fg-row">
         <div class="fg"><label>微信号/昵称</label><input id="cWechat" value="${esc(c.wechat_id||'')}"></div>
+        <div class="fg"><label>微信备注名</label><input id="cWechatRemark" value="${esc(c.wechat_remark||'')}" placeholder="你在微信里给他存的名字"></div>
+      </div>
+      <div class="fg-row">
+        <div class="fg"><label>微信渠道</label><select id="cWechatChannel">${['','个人微信','企业微信','两个都加','未加微信'].map(x => `<option value="${x}" ${(c.wechat_channel||'') === x ? 'selected' : ''}>${x || '未记录'}</option>`).join('')}</select></div>
         <div class="fg"><label>籍贯</label><input id="cNativePlace" value="${esc(c.native_place||'')}"></div>
       </div>
       <div class="fg"><label>住址</label><input id="cAddress" value="${esc(c.address||'')}"></div>
@@ -624,6 +650,8 @@ async function saveEditCustomer(id){
     gender: document.getElementById('cGender').value || null,
     member_card_no: cardNo,
     wechat_id: document.getElementById('cWechat').value.trim() || null,
+    wechat_remark: (document.getElementById('cWechatRemark') || {}).value?.trim() || null,
+    wechat_channel: (document.getElementById('cWechatChannel') || {}).value || null,
     native_place: document.getElementById('cNativePlace').value.trim() || null,
     address: document.getElementById('cAddress').value.trim() || null
   };
@@ -1526,6 +1554,8 @@ function renderProfile(){
       <div class="info-card"><div class="label">📞 手机号</div><div class="value">${c.phone ? `<span onclick="phoneTap('${jsAttr(c.phone)}')" title="${isMobileDevice()?'点击拨号':'点击复制手机号'}" style="cursor:pointer;font-family:monospace;font-weight:600;color:var(--brand);">${esc(c.phone)}</span>` : '-'}</div></div>
       <div class="info-card"><div class="label">会员卡号</div><div class="value" style="font-family:monospace;font-weight:600;color:var(--brand);">${esc(c.member_card_no||'-')}</div></div>
       <div class="info-card"><div class="label">微信号/昵称</div><div class="value">${c.wechat_id ? `<a href="${wechatHref('wechat')}" onclick="return jumpWechatLink('wechat','${c.id}')" title="点击复制并唤起微信搜索" style="cursor:pointer;color:var(--wechat);font-weight:600;text-decoration:none;">${esc(c.wechat_id)} 💬</a>` : '-'}</div></div>
+      <div class="info-card"><div class="label">微信备注名</div><div class="value" style="font-size:12px;">${c.wechat_remark ? `<span onclick="copyText('${jsAttr(c.wechat_remark)}')" title="点击复制备注名，去微信搜他" style="cursor:pointer;font-weight:600;color:var(--wechat);">${esc(c.wechat_remark)}</span>` : '<span style="color:#bbb;">未记录</span>'}</div></div>
+      <div class="info-card"><div class="label">微信渠道</div><div class="value">${c.wechat_channel ? `<span class="tag" style="background:${c.wechat_channel.includes('企业') ? '#e8f0fe' : c.wechat_channel === '两个都加' ? '#ecfdf5' : '#f3f4f6'};color:${c.wechat_channel.includes('企业') ? '#1a73e8' : c.wechat_channel === '两个都加' ? '#047857' : '#4b5563'};">${esc(c.wechat_channel)}</span>` : '<span style="color:#bbb;">未记录</span>'}</div></div>
       <div class="info-card"><div class="label">籍贯</div><div class="value" style="color:var(--danger);font-weight:600;">${esc(c.native_place||'-')} ${c.native_place && !c.native_place.includes('温州') ? '<span style="font-size:10px;background:#fef3c7;color:#b45309;padding:1px 4px;border-radius:4px;margin-left:4px;">外地</span>' : ''}</div></div>
       <div class="info-card"><div class="label">住址</div><div class="value" style="font-size:12px;">${esc(c.address||'-')}</div></div>
       <div class="info-card"><div class="label">称谓</div><div class="value">${c.gender ? (c.gender === '男' ? '先生' : '女士') : '-'}</div></div>

@@ -667,6 +667,7 @@ async function renderSOPTasks() {
           <div class="sop-script" id="sopScript-${t.id}" style="background:var(--white);padding:14px 16px;border-radius:8px;font-size:13px;color:var(--text-8);line-height:1.7;margin-bottom:14px;border-left:4px solid ${taskColor};max-height:120px;overflow-y:auto;white-space:pre-wrap;word-break:break-all;box-shadow:0 1px 2px rgba(0,0,0,.04);">${esc(previewScript)}</div>
           <div class="sop-acts" style="display:flex;justify-content:flex-end;gap:8px;flex-wrap:wrap;">
             <button class="btn-sop-ghost" onclick="openProfile('${profileCustId}')">👤 查看画像</button>
+            ${(rec && (rec.wechat_id || rec.wechat_remark || rec.phone)) ? `<a class="btn-sop-ghost" href="${wechatHref('wechat')}" onclick="return jumpWechatLink('wechat','${profileCustId}')" title="复制微信号/备注名并打开微信搜索" style="text-decoration:none;border-color:var(--wechat);color:var(--wechat);">💬 去微信找他</a>` : ''}
             <button class="btn-sop-ghost" style="border-color:var(--purple);color:var(--purple);" onclick="rewordSopScript(${t.id}, this)">✨ 换个说法</button>
             ${assignBtn}
             <button class="btn-sop-primary" data-task-id="${t.id}" data-script="${encodedScript}" onclick="markSopCompleteAndCopy(this)">📋 复制并完成</button>
@@ -984,6 +985,7 @@ async function renderWarnings(){
           </div>
           <div class="sop-desc" style="color:var(--text-2);font-size:13px;margin-bottom:10px;background:#fdf2f1;padding:10px 12px;border-radius:8px;">${esc(w.warning_desc||'')}</div>
           <div style="display:flex;justify-content:flex-end;gap:8px;flex-wrap:wrap;">
+            ${(rec && (rec.wechat_id || rec.wechat_remark || rec.phone)) ? `<a class="link-btn btn-small" href="${wechatHref('wechat')}" onclick="return jumpWechatLink('wechat','${w.customer_id}')" title="复制微信号/备注名并打开微信" style="text-decoration:none;color:var(--wechat);">💬 去微信</a>` : ''}
             ${previewScript ? `<button class="link-btn blue btn-small" data-script="${scriptB64}" onclick="copyWarningScript(this)">📋 复制话术</button>` : ''}
             ${!isSales() ? `<button class="btn-sop-ghost" style="border-color:var(--purple);color:var(--purple);" onclick="openAssignWarningTask(${w.id})">🎯 指派跟进</button>` : ''}
             <button class="link-btn green btn-small" onclick="markWarningDone(${w.id})">✓ 标记已处理</button>
@@ -1011,7 +1013,7 @@ async function loadBirthdayBoard(){
   if (window._bdBoard && now - (window._bdBoardAt || 0) < 5 * 60000) return window._bdBoard;
   try {
     const { data, error } = await db.from(S.cust)
-      .select('id,name,phone,wechat_id,gender,birthday,owner_id,last_visit')
+      .select('id,name,phone,wechat_id,wechat_remark,wechat_channel,gender,birthday,owner_id,last_visit')
       .not('birthday', 'is', null)
       .limit(3000);
     if (error) throw error;
@@ -1069,6 +1071,9 @@ async function renderBirthdayBoard(){
       const initial = nm.replace(/[（(].*?[)）]/g, '').slice(-2) || '🎂';
       const ph = String(x.c.phone || '').trim();
       const wx = String(x.c[S.cWechat] || x.c.wechat_id || '').trim();
+      const wxr = String(x.c.wechat_remark || '').trim();
+      const ch = String(x.c.wechat_channel || '').trim();
+      const chTag = ch ? `<span style="font-size:10px;border-radius:6px;padding:0 5px;background:${ch.includes('企业') ? '#e8f0fe' : ch === '两个都加' ? '#ecfdf5' : '#f3f4f6'};color:${ch.includes('企业') ? '#1a73e8' : ch === '两个都加' ? '#047857' : '#4b5563'};">${esc(ch)}</span>` : '';
       return `<div onclick="openProfile('${x.c.id}')" title="点卡片看 360 画像"
         style="cursor:pointer;flex:1 1 250px;min-width:230px;display:flex;align-items:center;gap:10px;background:#fff;border:1px solid #fecaca;border-radius:12px;padding:10px 12px;box-shadow:0 1px 4px rgba(220,38,38,.08);">
         <div onclick="event.stopPropagation();copyBirthdayWish('${x.c.id}')" title="点头像复制生日祝福"
@@ -1076,10 +1081,11 @@ async function renderBirthdayBoard(){
         <div style="flex:1;min-width:0;">
           <div style="font-size:16px;font-weight:800;color:#b91c1c;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;">${esc(nm)}</div>
           <div style="font-size:11px;color:var(--text-3);margin-top:2px;">归属 ${esc(ownerName(x.c))} · 今天就过生日</div>
-          <div style="font-size:12px;color:var(--text-2);margin-top:3px;display:flex;gap:10px;flex-wrap:wrap;">
+          <div style="font-size:12px;color:var(--text-2);margin-top:3px;display:flex;gap:8px;flex-wrap:wrap;align-items:center;">
             ${ph ? `<span onclick="event.stopPropagation();phoneTap('${jsAttr(ph)}')" title="${isMobileDevice() ? '点击拨号' : '点击复制手机号'}" style="cursor:pointer;font-weight:600;">📞 ${esc(ph)}</span>` : ''}
-            ${wx ? `<span style="cursor:default;">💬 ${esc(wx)}</span>` : ''}
-            ${!ph && !wx ? '<span style="color:var(--text-4);">未留联系方式</span>' : ''}
+            ${(wxr || wx) ? `<span onclick="event.stopPropagation();copyText('${jsAttr(wx || wxr)}')" title="点击复制微信号，去微信搜他" style="cursor:pointer;">💬 ${esc(wxr || wx)}</span>` : ''}
+            ${chTag}
+            ${!ph && !wxr && !wx ? '<span style="color:var(--text-4);">未留联系方式</span>' : ''}
           </div>
         </div>
         <span onclick="event.stopPropagation();copyBirthdayWish('${x.c.id}')" title="复制生日祝福"
@@ -1092,6 +1098,8 @@ async function renderBirthdayBoard(){
       const nm = _bdCleanName(x.c[S.cName] || x.c.name);
       const ph = String(x.c.phone || '').trim();
       const wx = String(x.c[S.cWechat] || x.c.wechat_id || '').trim();
+      const wxr = String(x.c.wechat_remark || '').trim();
+      const ch = String(x.c.wechat_channel || '').trim();
       return `<div onclick="openProfile('${x.c.id}')" title="${esc(nm)}（归属 ${esc(ownerName(x.c))}）· ${x.diff} 天后生日，点一下看画像"
         style="cursor:pointer;background:#fffbeb;border:1px solid #fde68a;border-radius:10px;padding:6px 10px;min-width:158px;">
         <div style="display:flex;align-items:center;gap:5px;font-size:12px;font-weight:700;color:#92400e;">
@@ -1102,8 +1110,8 @@ async function renderBirthdayBoard(){
         </div>
         <div style="font-size:11px;color:#a16207;margin-top:3px;display:flex;gap:8px;flex-wrap:wrap;">
           ${ph ? `<span onclick="event.stopPropagation();phoneTap('${jsAttr(ph)}')" title="${isMobileDevice() ? '点击拨号' : '点击复制手机号'}" style="cursor:pointer;font-weight:600;">📞 ${esc(ph)}</span>` : ''}
-          ${wx ? `<span>💬 ${esc(wx)}</span>` : ''}
-          ${!ph && !wx ? '<span style="color:#ca8a04;">未留联系方式</span>' : ''}
+          ${(wxr || wx) ? `<span onclick="event.stopPropagation();copyText('${jsAttr(wx || wxr)}')" title="点击复制微信号">💬 ${esc(wxr || wx)}${ch ? `<span style="font-size:10px;opacity:.85;"> ${ch.includes('企业') ? '企微' : ch === '两个都加' ? '双微' : '个人'}</span>` : ''}</span>` : ''}
+          ${!ph && !wxr && !wx ? '<span style="color:#ca8a04;">未留联系方式</span>' : ''}
         </div>
       </div>`;
     };
