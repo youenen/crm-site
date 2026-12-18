@@ -41,15 +41,17 @@ function getCnMMDD(base: Date = new Date()): string {
 }
 
 // 规则对应的任务名，同时充当去重键（sop_tasks 没有 rule_code 列）
-// 2026-12-18：带性别范围的规则（如 3.8 女神版/男版）直接用自己的任务标题，
-// 否则两条规则会共用「女神节关怀」这个名字，去重键撞车。
+// 2026-12-18：节日规则改成优先用 rule.task_name。
+// 起因：面板里能改「任务标题」，但节日规则一直用 `${target_value}关怀` 覆盖，
+// 导致店长改了标题没反应；而且 3.8 女版/男版共用「女神节关怀」一个去重键会互相判重。
 function baseTaskName(rule: any): string {
-  const scope = String(rule.gender_scope || 'ALL').toUpperCase();
-  if ((scope === 'F' || scope === 'M') && rule.task_name) return String(rule.task_name);
-  if (rule.trigger_type === 'points_expire') return '积分临期提醒';
-  if (rule.trigger_type === 'holiday') return `${rule.target_value}关怀`;
-  if (rule.trigger_type === 'rfm_upgrade') return 'VIP客户升级关怀';
-  return rule.task_name || rule.rule_name || 'SOP任务';
+  const t = rule.trigger_type;
+  const custom = String(rule.task_name || '').trim();
+  if (t === 'holiday' && custom) return custom;
+  if (t === 'points_expire') return '积分临期提醒';
+  if (t === 'holiday') return `${rule.target_value}关怀`;
+  if (t === 'rfm_upgrade') return 'VIP客户升级关怀';
+  return custom || rule.rule_name || 'SOP任务';
 }
 
 // ============================================================
