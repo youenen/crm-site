@@ -500,15 +500,13 @@ async function loadSopAssigned(){
   const adminAll = typeof isAdmin === 'function' && isAdmin();
   if(!adminAll && !isSales()){ panel.style.display = 'none'; return; }   // 财务没有 sop_tasks 权限，直接不显示
   _sopAEnsureCss();
+  // 口径 = 驾驶舱 SOP 看板：RLS 已经限定了「客户归属我 / 最近接待是我 / 指派给我」，
+  // 这里不再自己加 assignee 过滤，否则会漏掉引擎按客户归属派给销售的任务。
   let q = db.from('sop_tasks')
     .select('id,task_name,customer_id,customer_name,task_date,status,script_snippet,assignee_user_id,assignee_email,created_at')
-    .eq('status', '待完成');
-  if(!adminAll){
-    const ors = ['assignee_user_id.eq.' + me.id];
-    if(me.email) ors.push('assignee_email.eq."' + String(me.email) + '"');
-    q = q.or(ors.join(','));
-  }
-  q = q.order('task_date', { ascending: true }).limit(300);
+    .eq('status', '待完成')
+    .order('task_date', { ascending: true })
+    .limit(500);
   const { data, error } = await q;
   if(error){
     console.warn('[sopAssigned] 读取失败', error.message);
@@ -521,7 +519,7 @@ async function loadSopAssigned(){
   const today = todayLocal();
   const past = _sopAssignedRows.filter(t => t.task_date && t.task_date < today).length;
   const titleEl = document.getElementById('sopAssignedTitle');
-  if(titleEl) titleEl.textContent = adminAll ? '📋 全店 SOP 待办' : '📋 派给我的 SOP 任务';
+  if(titleEl) titleEl.textContent = adminAll ? '📋 全店 SOP 待办' : '📋 我的 SOP 待办';
   const tip = document.getElementById('sopAssignedTip');
   if(tip) tip.textContent = `（${adminAll ? '全店 ' : ''}${_sopAssignedRows.length} 条待完成${past ? '，' + past + ' 条已逾期' : ''}）`;
   renderSopAssigned();
@@ -558,23 +556,15 @@ async function refreshTodoBadge(){
   const mine = typeof isSales === 'function' && isSales();
   if(!adminAll && !mine){ setTodoBadge(0); setCockpitBadge(0); return; }
   const today = todayLocal();
-  const scope = q => {
-    let out = q.eq('status', '待完成');
-    if(!adminAll){
-      const ors = ['assignee_user_id.eq.' + me.id];
-      if(me.email) ors.push('assignee_email.eq."' + String(me.email) + '"');
-      out = out.or(ors.join(','));
-    }
-    return out;
-  };
   try{
-    // 不依赖 count 响应头（走 /api/proxy 时不一定拿得到 Content-Range），直接取 id 回来数行
+    // 不依赖 count 响应头（走 /api/proxy 时不一定拿得到 Content-Range），直接取 id 回来数行。
+    // SOP 的范围交给 RLS 决定，与「我的待办」页列表、驾驶舱看板保持同一口径。
     let rq = db.from('reminders').select('id').eq('is_done', false).limit(1000);
     if(!adminAll) rq = rq.eq('created_by', me.id);
     const [r, s, c] = await Promise.all([
       rq,
-      scope(db.from('sop_tasks').select('id')).limit(1000),
-      scope(db.from('sop_tasks').select('id')).lte('task_date', today).limit(1000)
+      db.from('sop_tasks').select('id').eq('status', '待完成').limit(1000),
+      db.from('sop_tasks').select('id').eq('status', '待完成').lte('task_date', today).limit(1000)
     ]);
     const bad = r.error || s.error || c.error;
     if(bad){ console.warn('[角标] 读取失败：', bad.message, bad.details || ''); return; }
@@ -590,12 +580,37 @@ function sopAToggle(){
   renderSopAssigned();
 }
 
+function sopAFilterChanged(){
+  _sopAExpanded = false;
+  renderSopAssigned();
+}
+
 function renderSopAssigned(){
   const box = document.getElementById('sopAssignedList'); if(!box) return;
   const today = todayLocal();
   const PAGE = 12;
   const adminAll = typeof isAdmin === 'function' && isAdmin();
-  const rows = _sopAssignedRows;
+  const kwEl = document.getElementById('sopASearch');
+  const kw = ((kwEl && kwEl.value) || '').trim().toLowerCase();
+  const ovEl = document.getElementById('sopAOverdueOnly');
+  const onlyOverdue = !!(ovEl && ovEl.checked);
+  const rows = _sopAssignedRows.filter(t => {
+    if(onlyOverdue && !(t.task_date && t.task_date < today)) return false;
+    if(!kw) return true;
+    return String(t.customer_name || '').toLowerCase().includes(kw)
+        || String(t.task_name || '').toLowerCase().includes(kw);
+  });
+  const tip = document.getElementById('sopAssignedTip');
+  if(tip && (kw || onlyOverdue)){
+    tip.textContent = `（筛出 ${rows.length} 条 / 共 ${_sopAssignedRows.length} 条）`;
+  }else if(tip){
+    const past = _sopAssignedRows.filter(t => t.task_date && t.task_date < today).length;
+    tip.textContent = `（${adminAll ? '全店 ' : ''}${_sopAssignedRows.length} 条待完成${past ? '，' + past + ' 条已逾期' : ''}）`;
+  }
+  if(!rows.length){
+    box.innerHTML = '<div class="empty-state"><div class="empty-text">没有匹配的 SOP 任务</div></div>';
+    return;
+  }
   const shown = _sopAExpanded ? rows : rows.slice(0, PAGE);
   const cards = shown.map(t => {
     const overdue = t.task_date && t.task_date < today;
