@@ -554,33 +554,35 @@ function setCockpitBadge(n){
 
 async function refreshTodoBadge(){
   if(!me || !me.id) return;
-  try{
-    const adminAll = typeof isAdmin === 'function' && isAdmin();
-    if(!adminAll && !isSales()){ setTodoBadge(0); setCockpitBadge(0); return; }
-    const today = todayLocal();
-    let rq = db.from('reminders').select('id', { count: 'exact', head: true }).eq('is_done', false);
-    if(!adminAll) rq = rq.eq('created_by', me.id);
-
-    const scope = q => {
-      let out = q.eq('status', '待完成');
-      if(!adminAll){
-        const ors = ['assignee_user_id.eq.' + me.id];
-        if(me.email) ors.push('assignee_email.eq."' + String(me.email) + '"');
-        out = out.or(ors.join(','));
-      }
-      return out;
-    };
-    const sq = scope(db.from('sop_tasks').select('id', { count: 'exact', head: true }));
-    const cq = scope(db.from('sop_tasks').select('id', { count: 'exact', head: true })).lte('task_date', today);
-
-    const [r, s, c] = await Promise.all([rq, sq, cq]);
-    if(r.error || s.error || c.error){
-      console.warn('[todoBadge] 计数失败', (r.error || s.error || c.error).message);
-      return;
+  const adminAll = typeof isAdmin === 'function' && isAdmin();
+  const mine = typeof isSales === 'function' && isSales();
+  if(!adminAll && !mine){ setTodoBadge(0); setCockpitBadge(0); return; }
+  const today = todayLocal();
+  const scope = q => {
+    let out = q.eq('status', '待完成');
+    if(!adminAll){
+      const ors = ['assignee_user_id.eq.' + me.id];
+      if(me.email) ors.push('assignee_email.eq."' + String(me.email) + '"');
+      out = out.or(ors.join(','));
     }
-    setTodoBadge((r.count || 0) + (s.count || 0));
-    setCockpitBadge(c.count || 0);
-  }catch(e){ console.warn('[todoBadge] 异常', e && e.message); }
+    return out;
+  };
+  try{
+    // 不依赖 count 响应头（走 /api/proxy 时不一定拿得到 Content-Range），直接取 id 回来数行
+    let rq = db.from('reminders').select('id').eq('is_done', false).limit(1000);
+    if(!adminAll) rq = rq.eq('created_by', me.id);
+    const [r, s, c] = await Promise.all([
+      rq,
+      scope(db.from('sop_tasks').select('id')).limit(1000),
+      scope(db.from('sop_tasks').select('id')).lte('task_date', today).limit(1000)
+    ]);
+    const bad = r.error || s.error || c.error;
+    if(bad){ console.warn('[角标] 读取失败：', bad.message, bad.details || ''); return; }
+    const nRem = (r.data || []).length, nSop = (s.data || []).length, nCockpit = (c.data || []).length;
+    console.info('[角标]', { 角色: adminAll ? '店长/超管(全店)' : '销售(仅自己)', 未完成提醒: nRem, 待办SOP: nSop, 今日SOP: nCockpit });
+    setTodoBadge(nRem + nSop);
+    setCockpitBadge(nCockpit);
+  }catch(e){ console.warn('[角标] 异常', e && e.message); }
 }
 
 function sopAToggle(){

@@ -1606,6 +1606,7 @@ function switchPage(key, el){
   if(key === 'remind') loadReminders();
   if(key === 'calendar') loadCalendar(); 
   if(key === 'pool') { _poolPage = 1; loadPool(); }
+  if((key === 'cockpit' || key === 'remind') && typeof refreshTodoBadge === 'function') refreshTodoBadge();
 }
 function updateBottomNavByRole(){
   if(!me) return;
