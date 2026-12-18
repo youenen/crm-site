@@ -710,13 +710,16 @@ a:hover{opacity:.86;}
    · 驾驶舱工单 4 张卡（点击进维修看板）
    =================================================================== */
 
-/* —— 可点 KPI 卡（JS 会给它挂 onclick） —— */
+/* —— 可点 KPI 卡 ——
+   [onclick]：HTML 里直接写 onclick="..." 的卡（驾驶舱工单卡等）
+   .kpi-click：JS 用 el.onclick = fn 绑的卡（BI 周期成交额…待开发客户这 7 张）
+   属性赋值不产生 onclick 特性，所以必须两种都覆盖，否则 BI 顶部一排死活没有悬停。 */
 .kpi-card{transition:transform .16s ease, box-shadow .16s ease;}
-.kpi-card[onclick]{cursor:pointer;}
-.kpi-card[onclick]:hover{transform:translateY(-3px);box-shadow:0 10px 22px rgba(15,23,42,.13);}
-.kpi-card[onclick]:hover .kpi-title{color:var(--brand);}
-.kpi-card[onclick]:hover .kpi-value{color:var(--brand);}
-.kpi-card[onclick]:active{transform:translateY(-1px) scale(.996);box-shadow:0 3px 8px rgba(15,23,42,.10);}
+.kpi-card[onclick],.kpi-card.kpi-click{cursor:pointer;}
+.kpi-card[onclick]:hover,.kpi-card.kpi-click:hover{transform:translateY(-3px);box-shadow:0 10px 22px rgba(15,23,42,.13);}
+.kpi-card[onclick]:hover .kpi-title,.kpi-card.kpi-click:hover .kpi-title{color:var(--brand);}
+.kpi-card[onclick]:hover .kpi-value,.kpi-card.kpi-click:hover .kpi-value{color:var(--brand);}
+.kpi-card[onclick]:active,.kpi-card.kpi-click:active{transform:translateY(-1px) scale(.996);box-shadow:0 3px 8px rgba(15,23,42,.10);}
 
 /* —— BI 图表：整块面板跟着浮一点，鼠标到手型（全部图都能点钻取） —— */
 #page-bi .chart-panel{border:1px solid transparent;transition:transform .18s ease, box-shadow .18s ease, border-color .18s ease;}
@@ -740,8 +743,8 @@ a:hover{opacity:.86;}
 
 /* —— 触屏兜底：别点完还留着悬停态 —— */
 @media (hover:none){
-  .kpi-card[onclick]:hover{transform:none;box-shadow:0 1px 4px rgba(0,0,0,.04);}
-  .kpi-card[onclick]:hover .kpi-value{color:inherit;}
+  .kpi-card[onclick]:hover,.kpi-card.kpi-click:hover{transform:none;box-shadow:0 1px 4px rgba(0,0,0,.04);}
+  .kpi-card[onclick]:hover .kpi-value,.kpi-card.kpi-click:hover .kpi-value{color:inherit;}
   #page-bi .chart-panel:hover{border-color:transparent;box-shadow:0 1px 4px rgba(0,0,0,.04);transform:none;}
   .bd-card:hover,.bd-chip:hover,.bd-ava:hover,.bd-act:hover,.bd-mini:hover{transform:none;box-shadow:none;}
   .bd-ph:hover,.bd-wx:hover{background:transparent;text-decoration:none;box-shadow:none;}

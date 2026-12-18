@@ -3222,7 +3222,16 @@ async function loadBI(){
   const biz = { followCustIds, repeatDeals, sourceMap, referralRows, referralSum,
                 sleepRows: actBuckets['沉睡'], lostRows: actBuckets['流失'], actBuckets };
 
-  const kpiBind = (valId, fn) => { const el = document.getElementById(valId); if(!el) return; const card = el.closest('.kpi-card'); if(!card) return; card.style.cursor = 'pointer'; card.title = '点击查看明细'; card.onclick = fn; };
+  // 注意：card.onclick = fn 只在 DOM 属性上挂函数，不会生成 onclick="..." 特性，
+  // 所以 CSS 的 [onclick] 属性选择器匹配不到 —— 必须同时加 kpi-click 类，悬停效果才生效。
+  const kpiBind = (valId, fn) => {
+    const el = document.getElementById(valId); if(!el) return;
+    const card = el.closest('.kpi-card'); if(!card) return;
+    card.style.cursor = 'pointer';
+    card.title = '点击查看明细';
+    card.classList.add('kpi-click');
+    card.onclick = fn;
+  };
   const dealIds = deals.map(r => r.id);
   kpiBind('biK1', () => drillToCustomers({ ids: dealIds, label: '周期成交客户' }));
   kpiBind('biK2', () => drillToCustomers({ ids: dealIds, label: '周期成交客户' }));
