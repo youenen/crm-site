@@ -181,7 +181,7 @@ async function openAddOrder(preselectCustId = null, orderId = null, isPreFilled 
         <span id="oTotalLabel">订单实收：</span>
         <input id="oTotal" type="number" readonly style="width:120px;text-align:right;font-size:20px;font-weight:800;color:var(--danger);background:transparent;border:none;padding:0;">
       </label>
-      <div id="oNegativeHint" style="display:none;font-size:12px;color:#b45309;margin-top:6px;">⚠️ 旧料价值超过货款，本单为负单，差额需退给客户</div>
+      <div id="oNegativeHint" style="display:none;font-size:12px;color:#b91c1c;font-weight:600;margin-top:6px;line-height:1.5;">⛔ 换货抵扣超过商品原价：多出的部分请把旧料行改成「回收」</div>
     </div>
     
     <div style="display:flex; gap:12px; margin-top:12px;">
@@ -602,9 +602,19 @@ function calcOrderTotal() {
   const roundModeEl = document.getElementById('oRoundMode');
   if (roundModeEl && isNegativeOrder) roundModeEl.value = 'none';
   const totalLabel = document.getElementById('oTotalLabel');
-  if (totalLabel) totalLabel.textContent = finalAmount < -0.005 ? '应退客户：' : '订单实收：';
+  if (totalLabel) totalLabel.textContent = finalAmount < -0.005 ? '差额（需改回收）：' : '订单实收：';
   const negHint = document.getElementById('oNegativeHint');
-  if (negHint) negHint.style.display = finalAmount < -0.005 ? 'block' : 'none';
+  if (negHint) {
+    const show = finalAmount < -0.005;
+    negHint.style.display = show ? 'block' : 'none';
+    if (show) {
+      const overTrade = originalAmount > 0 && tradeAmount > originalAmount + 0.01;
+      negHint.style.color = '#b91c1c';
+      negHint.innerHTML = overTrade
+        ? `⛔ 换货抵扣 ¥${tradeAmount.toFixed(2)} 超过商品原价 ¥${originalAmount.toFixed(2)}：多出的 ¥${(tradeAmount - originalAmount).toFixed(2)} 请把对应旧料行改成「回收」，换货不能抵成负数`
+        : '⛔ 抵扣合计超过货款，请检查旧料类型（换货 / 回收）与积分是否填错';
+    }
+  }
 }
 
 function onOrderCustChange() {
@@ -717,6 +727,21 @@ async function saveOrder(targetStatus = 'pending_review', btnEl = null) {
   // 金额与业绩基数：只算一次，后面直接复用，避免两套口径逐渐漂移
   const tradeWeight = window._currentTradeInWeight || 0;
   const tradeAmount = getTradeInTotal();
+
+  // 2026-12-19 业务口径（老板确认）：换货只能抵扣货款，永远抵不出负数。
+  // 旧料本身已经分「换货 / 回收」两类，价值超过货款的那部分必须记成「回收」（现金收购），
+  // 所以订单实收一定 ≥ 0；一旦换货 > 原价就是录错了，提交前就拦住并告诉怎么改。
+  if (tradeAmount > totalAmount + 0.01) {
+    const over = (tradeAmount - totalAmount).toFixed(2);
+    const msg = `换货抵扣 ¥${tradeAmount.toFixed(2)} 超过商品原价 ¥${totalAmount.toFixed(2)}：多出的 ¥${over} 请把对应旧料行的类型改成「回收」（回收款先抵现，剩余显示为返还客户现金），换货不能抵成负数`;
+    if (targetStatus === 'pending_review') {
+      toast(msg, 'error');
+      const tc = document.getElementById('tradeInContainer');
+      if (tc) tc.scrollIntoView({ behavior: 'smooth', block: 'center' });
+      return false;
+    }
+    toast(`⚠️ 草稿已保存，但换货抵扣超出原价 ¥${over}，正式提交前需要把那部分改成「回收」`, 'warning');
+  }
   const pointsDiscountAmount = parseFloat(document.getElementById('oPointsDiscount')?.value) || 0;
   const usePoints = parseInt(document.getElementById('oUsePoints')?.value) || 0;
   // 旧料价值超过货款时允许为负（负数 = 公司应退客户现金），负数不抹零
