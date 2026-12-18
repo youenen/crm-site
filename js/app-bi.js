@@ -786,10 +786,10 @@ function _focusSopCard(taskId, tries) {
 }
 
 async function renderWarnings(){
+  // 今日寿星先渲染：它不依赖告警容器，哪怕预警模块整个挂了，寿星卡也得在
+  renderBirthdayBoard();
   const warnBox = document.getElementById('sopWarningList');
   if(!warnBox) return;
-  // 今日寿星独立板块（在异常监控上方），和告警列表互不影响
-  renderBirthdayBoard();
   try {
     // 客户数据改为按本页告警涉及的 id 按需查询（见下方 custWMap），不再整表拉取
     await purgeOldWarnings(30);
@@ -1007,17 +1007,33 @@ async function renderWarnings(){
   }
 }
 
-/** 取「今天 / 3 天内过生日」的客户（含缓存 5 分钟，避免每次刷新都查一遍） */
+/** 取「今天 / 3 天内过生日」的客户（含缓存 5 分钟，避免每次刷新都查一遍）
+ *  2026-12-18 加固：原来一次 select 了 wechat_remark / wechat_channel 两个新列，
+ *  只要这一列还没建（迁移没跑）或者权限被挡，整条查询就报错 → 返回空数组 →
+ *  寿星卡整块消失，而且一点提示都没有。现在先查全字段，失败自动退回基础字段，
+ *  并把错误原因留在 window._bdBoardErr 里，界面上会明确写出来。 */
 async function loadBirthdayBoard(){
   const now = Date.now();
   if (window._bdBoard && now - (window._bdBoardAt || 0) < 5 * 60000) return window._bdBoard;
+  const FULL = 'id,name,phone,wechat_id,wechat_remark,wechat_channel,gender,birthday,owner_id,last_visit';
+  const BASE = 'id,name,phone,gender,birthday,owner_id';
+  window._bdBoardErr = '';
+  window._bdTotal = 0;
   try {
-    const { data, error } = await db.from(S.cust)
-      .select('id,name,phone,wechat_id,wechat_remark,wechat_channel,gender,birthday,owner_id,last_visit')
-      .not('birthday', 'is', null)
-      .limit(3000);
-    if (error) throw error;
-    const board = (data || [])
+    let res = await db.from(S.cust).select(FULL).not('birthday', 'is', null).limit(3000);
+    if (res.error) {
+      // 常见原因：wechat_remark / wechat_channel 还没建（迁移未执行）、或字段权限被挡
+      console.warn('寿星名单全字段查询失败，退回基础字段：', res.error.message);
+      res = await db.from(S.cust).select(BASE).not('birthday', 'is', null).limit(3000);
+    }
+    if (res.error) {
+      window._bdBoardErr = res.error.message || '未知错误';
+      console.warn('寿星名单读取失败：', window._bdBoardErr);
+      return [];
+    }
+    const data = res.data || [];
+    window._bdTotal = data.length;
+    const board = data
       .map(c => ({ c, diff: daysToNextOccurrence(c.birthday) }))
       .filter(x => x.diff != null && x.diff >= 0 && x.diff <= 3)
       .sort((a, b) => a.diff - b.diff);
@@ -1025,7 +1041,8 @@ async function loadBirthdayBoard(){
     window._bdBoardAt = now;
     return board;
   } catch (e) {
-    console.warn('寿星名单读取失败：', e && e.message);
+    window._bdBoardErr = (e && e.message) || String(e);
+    console.warn('寿星名单读取异常：', window._bdBoardErr);
     return [];
   }
 }
@@ -1046,17 +1063,44 @@ function _bdCleanName(n){
  * 现在独立成驾驶舱顶部一整块：今天的寿星大卡片，3 天内的排小胶囊，点一下复制祝福。
  */
 async function renderBirthdayBoard(){
-  const box = document.getElementById('birthdayBoardBox');
-  if(!box) return;
+  // 容器可能因为 index.html 传的是旧包而不存在 → 自己补一个，别整块消失
+  let box = document.getElementById('birthdayBoardBox');
+  if(!box){
+    const anchor = document.getElementById('dashTicketRow');
+    const host = (anchor && anchor.parentNode) || document.getElementById('pageDashboard') || document.querySelector('.main-scroll');
+    if(!host) return;
+    box = document.createElement('div');
+    box.id = 'birthdayBoardBox';
+    if(anchor && anchor.parentNode) anchor.parentNode.insertBefore(box, anchor.nextSibling);
+    else host.insertBefore(box, host.firstChild);
+  }
   try {
     if(!_staffRows || !_staffRows.length) await loadStaffCache();
     const board = await loadBirthdayBoard();
+
+    // 读不出来就明说，不要让卡片无声消失
+    if(window._bdBoardErr){
+      box.innerHTML = `<div onclick="window._bdBoardAt=0;renderBirthdayBoard()" style="cursor:pointer;border:1px solid #fde68a;background:#fffbeb;border-radius:12px;padding:10px 14px;margin-bottom:14px;font-size:12px;color:#92400e;">
+        🎂 寿星名单读取失败：${esc(window._bdBoardErr)}　<b>点这里重试</b>
+      </div>`;
+      return;
+    }
+
     window._bdRecMap = {}; window._bdDiffMap = {};
     board.forEach(x => { window._bdRecMap[String(x.c.id)] = x.c; window._bdDiffMap[String(x.c.id)] = x.diff; });
 
     const today = board.filter(x => x.diff === 0);
     const soon  = board.filter(x => x.diff > 0);
-    if(!today.length && !soon.length){ box.innerHTML = ''; return; }
+    if(!today.length && !soon.length){
+      // 不再整块隐藏：留一行说明，省得以为是坏了（有生日档案的客户数一并显示）
+      const total = Number(window._bdTotal) || 0;
+      box.innerHTML = `<div style="font-size:11px;color:var(--text-4);padding:4px 2px 10px;display:flex;gap:8px;align-items:center;">
+        <span style="font-size:14px;">🎂</span>
+        <span>今天和未来 3 天没有客户过生日（共 ${total} 位客户填了生日档案）</span>
+        <span onclick="window._bdBoardAt=0;renderBirthdayBoard()" style="cursor:pointer;color:var(--brand);font-weight:600;">刷新</span>
+      </div>`;
+      return;
+    }
 
     const ownerName = (c) => {
       const uid = c[S.cOwner] || c.owner_id;
@@ -1137,9 +1181,22 @@ async function renderBirthdayBoard(){
       </div>`;
   } catch (e) {
     console.warn('今日寿星板块渲染失败：', e && e.message);
-    box.innerHTML = '';
+    box.innerHTML = `<div style="border:1px solid #fde68a;background:#fffbeb;border-radius:12px;padding:10px 14px;margin-bottom:14px;font-size:12px;color:#92400e;">
+      🎂 寿星卡渲染出错：${esc((e && e.message) || String(e))}
+    </div>`;
   }
 }
+
+/** 控制台排查用：bdDebug() 会打印寿星卡的原料和判定过程
+ *  卡片不显示时，先在浏览器控制台跑这一句，就知道是「没数据」还是「查询失败」。 */
+window.bdDebug = async function(){
+  window._bdBoardAt = 0;
+  const board = await loadBirthdayBoard();
+  console.log('[寿星卡] 错误:', window._bdBoardErr || '无');
+  console.log('[寿星卡] 有生日档案的客户数:', window._bdTotal || 0);
+  console.log('[寿星卡] 今天/3 天内命中:', board.length, board.map(x => ({ id: x.c.id, name: x.c.name, birthday: x.c.birthday, 还有几天: x.diff })));
+  return board;
+};
 
 /** 点「今日寿星」里的名字：一键复制这个客户的生日祝福
  *  2026-12-18 修正：原来调 copyText() 是异步的，成功了也不弹提示，
