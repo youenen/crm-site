@@ -633,3 +633,69 @@ body.app-booting #loginPage{display:flex!important}
   .rem-card:hover{box-shadow:none;}
   .sop-card.danger:hover{transform:none;box-shadow:0 1px 4px rgba(0,0,0,.04);}
 }
+
+/* =================================================================
+   可点元素悬停（2026-12-19 扩充）
+   原则：能点的东西鼠标移上去必须有回应——按钮变深、卡片浮起、
+   列表行变色、文字链出下划线，「›」箭头往右挪一下。
+   触屏（hover:none）下全部生效退回静态，避免点完还留着悬停态。
+   ================================================================= */
+button{transition:filter .15s ease,box-shadow .15s ease,transform .1s ease,background .15s ease,border-color .15s ease,color .15s ease;}
+button:not(:disabled):hover{filter:brightness(.94);}
+button:not(:disabled):active{transform:translateY(1px);filter:brightness(.9);}
+button:disabled{filter:grayscale(.35);}
+a{transition:opacity .15s ease,color .15s ease;}
+a:hover{opacity:.86;}
+
+/* 待办列表卡片：整卡可点开详情 */
+.sop-a-card{transition:box-shadow .15s ease,transform .15s ease,background .15s ease,border-color .15s ease;}
+.sop-a-card:hover{box-shadow:0 3px 12px rgba(26,115,232,.12);background:#fbfdff;}
+.sop-a-card:hover .sop-a-go{transform:translateX(3px);color:var(--brand);}
+.sop-a-card:hover .sop-a-cust{text-decoration:underline;}
+.sop-a-go{transition:transform .15s ease,color .15s ease;}
+.sop-a-cust,.sop-cust-link{cursor:pointer;transition:color .15s ease;}
+.sop-a-cust:hover,.sop-cust-link:hover{color:var(--brand);text-decoration:underline;}
+
+/* 「今天必须先做」聚焦条 */
+.focus-row{transition:background .15s ease,box-shadow .15s ease,transform .15s ease;}
+.focus-row:hover{background:#fff5f5;box-shadow:inset 3px 0 0 #dc2626;transform:translateX(1px);}
+
+/* 异常监控两块 KPI（可点切换筛选） */
+.ab-card{transition:border-color .15s ease,box-shadow .15s ease,transform .15s ease;}
+.ab-card:hover{box-shadow:0 4px 12px rgba(26,115,232,.14);transform:translateY(-1px);}
+.ab-card.a:hover{border-color:#fca5a5;}
+.ab-card.b:hover{border-color:#fdba74;}
+
+/* 分桶组头的「展开全部 / 收起」 */
+.bk-toggle{transition:background .15s ease,border-color .15s ease,color .15s ease;}
+.bk-toggle:hover{background:var(--brand-bg);border-color:var(--brand);color:var(--brand);}
+
+/* 360 画像「待办SOP任务」卡 */
+.profile-sop-row{background:var(--warn-bg);border:1px solid #ffe082;border-radius:8px;padding:10px 14px;font-size:13px;cursor:pointer;
+  transition:border-color .15s ease,box-shadow .15s ease,transform .15s ease,background .15s ease;}
+.profile-sop-row:hover{background:#fffaf0;border-color:#f0b429;box-shadow:0 4px 12px rgba(227,116,0,.16);transform:translateY(-1px);}
+.profile-sop-row:hover .psr-name{color:#b45309;}
+.profile-sop-row:hover .psr-go{transform:translateX(3px);color:var(--warn);}
+.psr-top{display:flex;justify-content:space-between;gap:8px;align-items:flex-start;}
+.psr-name{font-weight:600;color:var(--warn);margin-bottom:4px;min-width:0;flex:1;transition:color .15s ease;}
+.psr-go{color:var(--text-5);font-size:16px;line-height:1;flex-shrink:0;transition:transform .15s ease,color .15s ease;}
+.psr-script{color:var(--text-7);font-size:12px;margin-bottom:8px;}
+.psr-foot{display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;}
+.psr-date{font-size:11px;color:var(--text-5);}
+.psr-acts{display:flex;gap:6px;flex-wrap:wrap;}
+.psr-btn{padding:5px 10px;border-radius:7px;font-size:12px;font-weight:600;cursor:pointer;white-space:nowrap;border:1px solid transparent;transition:filter .15s ease,box-shadow .15s ease,transform .1s ease;}
+.psr-btn.primary{border-color:var(--brand);background:var(--brand);color:#fff;}
+.psr-btn.primary:hover{box-shadow:0 3px 8px rgba(26,115,232,.3);filter:brightness(1.05);}
+.psr-btn.done{border-color:#c6e5cf;background:#eef8f1;color:#137333;}
+.psr-btn.done:hover{background:#e2f4e8;border-color:#9fd5b3;box-shadow:0 2px 6px rgba(19,115,51,.14);}
+
+@media (hover:none){
+  .sop-a-card:hover{box-shadow:none;background:transparent;transform:none;}
+  .sop-a-card:hover .sop-a-go{transform:none;color:inherit;}
+  .focus-row:hover{background:transparent;box-shadow:none;transform:none;}
+  .ab-card:hover{box-shadow:none;transform:none;}
+  .profile-sop-row:hover{background:var(--warn-bg);border-color:#ffe082;box-shadow:none;transform:none;}
+  .profile-sop-row:hover .psr-go{transform:none;color:var(--text-5);}
+  button:not(:disabled):hover{filter:none;}
+  a:hover{opacity:1;}
+}

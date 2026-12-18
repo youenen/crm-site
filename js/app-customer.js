@@ -1491,17 +1491,17 @@ function renderProfile(){
         <div class="timeline-title">📋 待办SOP任务 <span style="font-size:12px;color:var(--danger);font-weight:normal;margin-left:8px;">${_profileSops.length} 项待处理</span></div>
         <div style="display:flex;flex-direction:column;gap:8px;max-height:160px;overflow-y:auto;padding-right:6px;">
           ${_profileSops.map((s, i) => `
-            <div onclick="openProfileSopTask(${i})" title="点开看任务详情" style="background:var(--warn-bg);border:1px solid #ffe082;border-radius:8px;padding:10px 14px;font-size:13px;cursor:pointer;">
-              <div style="display:flex;justify-content:space-between;gap:8px;align-items:flex-start;">
-                <div style="font-weight:600;color:var(--warn);margin-bottom:4px;min-width:0;flex:1;">${esc(s.task_name||s.rule_code||'SOP任务')}</div>
-                <span style="color:var(--text-5);font-size:16px;line-height:1;flex-shrink:0;">›</span>
+            <div class="profile-sop-row" onclick="openProfileSopTask(${i})" title="点开看任务详情">
+              <div class="psr-top">
+                <div class="psr-name">${esc(s.task_name||s.rule_code||'SOP任务')}</div>
+                <span class="psr-go">›</span>
               </div>
-              <div style="color:var(--text-7);font-size:12px;margin-bottom:8px;">${esc(s.script_snippet||'')}</div>
-              <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;">
-                <span style="font-size:11px;color:var(--text-5);">计划日期：${dateStr(s.task_date)}</span>
-                <span style="display:flex;gap:6px;flex-wrap:wrap;">
-                  ${String(s.script_snippet||'').trim() ? `<button onclick="event.stopPropagation();profileSopCopyAndComplete('${s.id}')" style="padding:5px 10px;border-radius:7px;border:1px solid var(--brand);background:var(--brand);color:#fff;font-size:12px;font-weight:600;cursor:pointer;white-space:nowrap;">📋 复制并完成</button>` : ''}
-                  <button onclick="event.stopPropagation();profileSopDone('${s.id}')" style="padding:5px 10px;border-radius:7px;border:1px solid #c6e5cf;background:#eef8f1;color:#137333;font-size:12px;font-weight:600;cursor:pointer;white-space:nowrap;">✅ 完成</button>
+              <div class="psr-script">${esc(s.script_snippet||'')}</div>
+              <div class="psr-foot">
+                <span class="psr-date">计划日期：${dateStr(s.task_date)}</span>
+                <span class="psr-acts">
+                  ${String(s.script_snippet||'').trim() ? `<button class="psr-btn primary" onclick="event.stopPropagation();profileSopCopyAndComplete('${s.id}')">📋 复制并完成</button>` : ''}
+                  <button class="psr-btn done" onclick="event.stopPropagation();profileSopDone('${s.id}')">✅ 完成</button>
                 </span>
               </div>
             </div>`).join('')}
