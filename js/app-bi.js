@@ -1108,6 +1108,45 @@ function bdAssignBtn(cid, big){
 }
 
 /**
+ * 生日指派的候选人（与 SOP 指派同一套原则，2026-12-18）
+ *   可派：客户的「归属顾问」+「最近接待人」
+ *   不可派：其他销售（他既不是归属也不是接待，跟进记录写不进去，派了也是死任务）
+ *   例外：公海客户（没有归属）→ 放开给所有在职销售顾问抢
+ */
+async function _bdAssignCandidates(cust){
+  if(!_staffRows || !_staffRows.length) await loadStaffCache();
+  if(!cust || !cust.id) return { ownerId:'', recentId:'', isPool:true, cands:[], ownerName:'未归属（公海）', recentName:'无记录' };
+  let ownerId = '', recentId = '';
+  try{
+    const { data } = await db.from(S.cust).select('owner_id, last_visit_staff_id').eq('id', cust.id).maybeSingle();
+    if(data){ ownerId = String(data.owner_id || ''); recentId = String(data.last_visit_staff_id || ''); }
+  }catch(e){
+    console.warn('读取归属/最近接待失败，退回客户档案里的归属：', e && e.message);
+  }
+  if(!ownerId) ownerId = String(cust[S.cOwner] || cust.owner_id || '');
+  const isPool = !ownerId;
+  let cands = [];
+  if(isPool){
+    cands = (_staffRows || [])
+      .filter(s => s[S.sUserId] && s.is_active !== false && String(s[S.sRole] || '') === '销售顾问')
+      .map(s => ({ uid: String(s[S.sUserId]), nm: s[S.sName] || '未知', tag: '销售顾问' }));
+  }else{
+    const uidSet = [ownerId];
+    if(recentId && recentId !== ownerId) uidSet.push(recentId);
+    cands = uidSet.map(uid => ({
+      uid,
+      nm: bdStaffName(uid) || '员工档案缺失',
+      tag: uid === ownerId ? (uid === recentId ? '归属·最近接待' : '归属顾问') : '最近接待'
+    }));
+  }
+  return {
+    ownerId, recentId, isPool, cands,
+    ownerName: isPool ? '未归属（公海）' : (bdStaffName(ownerId) || '员工档案缺失'),
+    recentName: bdStaffName(recentId) || '无记录'
+  };
+}
+
+/**
  * 生日卡「指派」弹窗（2026-12-18）
  * 店长看到今日寿星后，最顺手的动作是「让谁去发这句话」。
  * 指派会在该销售的「我的待办」里生成一条带话术的任务，他复制就能发微信。
@@ -1120,20 +1159,31 @@ async function assignBirthdayTask(cid){
   const txt = (typeof buildBlessingScript === 'function')
     ? buildBlessingScript(rec, { days: d == null ? 0 : d, rfm: rec.rfm })
     : '生日快乐！';
-  if(!_staffRows || !_staffRows.length) await loadStaffCache();
-  const ownerId = rec[S.cOwner] || rec.owner_id || '';
-  const staff = (_staffRows || []).filter(r => String(r[S.sRole] || '') !== '财务' && r[S.sUserId]);
-  const opts = staff.map(r => {
-    const uid = String(r[S.sUserId] || '');
-    return `<option value="${esc(uid)}" ${uid === String(ownerId) ? 'selected' : ''}>${esc(r[S.sName] || '未命名')}${r[S.sRole] ? '（' + esc(r[S.sRole]) + '）' : ''}${uid === String(ownerId) ? ' · 归属顾问' : ''}</option>`;
-  }).join('');
+
+  const info = await _bdAssignCandidates(rec);
+  window._bdAssignCands = info.cands.map(x => x.uid);
+  const ownerId = info.ownerId;
+  const opts = info.cands.map(x =>
+    `<option value="${esc(x.uid)}" ${x.uid === ownerId ? 'selected' : ''}>${esc(x.nm)}（${esc(x.tag)}）</option>`
+  ).join('');
+  const noCand = info.cands.length ? '' :
+    `<div style="font-size:12px;color:var(--danger);line-height:1.6;margin-top:6px;">这位客户没有归属、也没有接待记录，且系统里没有可用的在职销售顾问，暂时派不出去。</div>`;
+  const hint = (info.isPool
+      ? `<div style="font-size:12px;color:var(--brand);line-height:1.6;margin-top:6px;">公海客户：没有归属人，任何在职销售都可以跟进，派给谁就由谁认领。</div>`
+      : '')
+    + ((info.ownerId && info.recentId && info.ownerId !== info.recentId)
+      ? `<div style="font-size:12px;color:var(--warn);line-height:1.6;margin-top:6px;">⚠️ 归属和最近接待不是同一个人，默认派给归属人，可以改成最近接待。</div>` : '');
   const whenTxt = (d == null || d === 0) ? '今天生日' : `还有 ${d} 天生日`;
 
   openModal(`👤 指派生日祝福 · ${nm}`, `
-    <div style="font-size:12px;color:var(--text-3);line-height:1.6;background:#fff7ed;border:1px solid #fed7aa;border-radius:10px;padding:8px 12px;margin-bottom:12px;">
-      ${esc(nm)}（${esc(whenTxt)}）· 指派后会在对方的「我的待办」里出现一条任务，任务里带着下面这段话术。
+    <div style="margin-bottom:12px;padding:12px;background:var(--bg);border-radius:8px;border-left:4px solid var(--purple);">
+      <div style="display:flex;justify-content:space-between;margin-bottom:6px;"><span style="color:var(--text-7);">目标客户</span><span style="font-weight:600;">${esc(nm)}（${esc(whenTxt)}）</span></div>
+      <div style="display:flex;justify-content:space-between;margin-bottom:6px;"><span style="color:var(--text-7);">归属顾问</span><span style="font-weight:600;color:var(--primary);">${esc(info.ownerName)}</span></div>
+      <div style="display:flex;justify-content:space-between;"><span style="color:var(--text-7);">最近接待</span><span style="font-weight:600;color:var(--purple);">${esc(info.recentName)}</span></div>
+      ${hint}${noCand}
+      <div style="font-size:12px;color:var(--text-4);line-height:1.5;margin-top:8px;">只能派给归属或最近接待（公海除外），其他销售没有跟进权限，派了也写不进跟进记录。</div>
     </div>
-    <div class="fg"><label>指派给</label><select id="bdAssignTo">${opts || '<option value="">（没有可选员工）</option>'}</select></div>
+    <div class="fg"><label>指派给顾问 *</label><select id="bdAssignTo">${opts || '<option value="">（没有可指派的人）</option>'}</select></div>
     <div class="fg"><label>任务标题</label><input id="bdAssignTitle" value="${esc('生日祝福：' + nm)}"></div>
     <div class="fg"><label>话术（可以改，销售直接复制这条）</label>
       <textarea id="bdAssignScript" style="width:100%;height:130px;font-size:13px;line-height:1.7;">${esc(txt)}</textarea>
@@ -1148,6 +1198,10 @@ async function doAssignBirthdayTask(cid){
   const sel = document.getElementById('bdAssignTo');
   const uid = sel ? sel.value : '';
   if(!uid){ toast('请先选择指派给谁', 'error'); return; }
+  const cands = window._bdAssignCands || [];
+  if(cands.length && !cands.includes(uid)){
+    toast('只能派给归属顾问或最近接待（公海除外）', 'error'); return;
+  }
   const titleEl = document.getElementById('bdAssignTitle');
   const scriptEl = document.getElementById('bdAssignScript');
   const rec = (window._bdRecMap || {})[String(cid)] || {};
