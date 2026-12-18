@@ -873,7 +873,14 @@ function buildBlessingScript(c, opt) {
   const cust = c || {};
   const name = String(cust[S.cName] || cust.name || '').trim();
   const gender = String(cust.gender || '');
-  const call = (typeof _aiSalutation === 'function') ? _aiSalutation(name, gender) : _bdCall(name, gender);
+  // 注意：_aiSalutation 返回的是 {friendly, formal} 对象，不是字符串。
+  // 以前直接拿来拼字符串，话术开头就变成了「[object Object]，生日快乐！…」
+  let call = _bdCall(name, gender);
+  if (typeof _aiSalutation === 'function') {
+    const sal = _aiSalutation(name, gender);
+    if (sal && typeof sal === 'object' && sal.friendly) call = String(sal.friendly);
+    else if (typeof sal === 'string' && sal) call = sal;
+  }
   const store = opt.storeName || '周大福双塔路店';
   const meName = (typeof me !== 'undefined' && me && typeof isSales === 'function' && isSales()) ? (me[S.sName] || '') : '';
   const intro = meName ? `我是${store}的${meName}，` : '';
