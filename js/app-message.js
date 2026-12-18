@@ -660,10 +660,12 @@ function openSopTaskDetail(id){
     <div class="sop-a-foot" style="display:flex;gap:8px;justify-content:flex-end;flex-wrap:wrap;margin-top:6px;">
       <button style="padding:9px 16px;border:1px solid var(--line);border-radius:8px;background:var(--white);color:var(--text-2);font-size:13px;cursor:pointer;" onclick="closeModal()">关闭</button>
       ${t.customer_id ? `<button style="padding:9px 16px;border:1px solid var(--line);border-radius:8px;background:var(--white);color:var(--text-2);font-size:13px;cursor:pointer;" onclick="closeModal();openProfile('${t.customer_id}')">👤 客户档案</button>` : ''}
-      <a href="${wechatHref('wechat')}" onclick="return openAppLink('wechat')" style="padding:9px 16px;border:1px solid var(--wechat);border-radius:8px;background:var(--white);color:var(--wechat);font-size:13px;font-weight:600;text-decoration:none;">💬 微信</a>
-      <a href="${wechatHref('wxwork')}" onclick="return openAppLink('wxwork')" style="padding:9px 16px;border:1px solid var(--wxwork);border-radius:8px;background:var(--white);color:var(--wxwork);font-size:13px;font-weight:600;text-decoration:none;">🏢 企业微信</a>
       <button style="padding:9px 16px;border:1px solid #c6e5cf;border-radius:8px;background:#eef8f1;color:#137333;font-size:13px;cursor:pointer;" onclick="sopAssignedDone('${t.id}')">✅ 直接标记完成</button>
-      ${raw ? `<button class="btn-primary wide" style="padding:9px 16px;font-size:13px;" onclick="sopAssignedCopy('${t.id}','drawer')">📋 复制话术并完成</button>` : ''}
+    </div>
+    <div id="sopDrawerActs" style="margin-top:10px;">
+      ${raw ? `<button class="btn-primary" style="width:100%;padding:11px 16px;font-size:13.5px;font-weight:700;border-radius:8px;cursor:pointer;" onclick="sopAssignedCopy('${t.id}','drawer')">📋 复制话术并完成</button>
+      <div style="font-size:11.5px;color:var(--text-5);margin-top:6px;text-align:center;">复制后这里会出现「打开微信 / 打开企业微信」</div>` : ''}
+    </div>
     </div>`);
 }
 
@@ -763,12 +765,21 @@ async function sopAssignedCopy(id, from){
     return;
   }
 
-  // 详情弹窗里复制的：弹窗要关，改由「去微信 / 去企微」弹窗接力
   toast('✅ 话术已复制，任务已完成', 'success');
-  try{ if(typeof closeModal === 'function') closeModal(); }catch(e){}
   sopPruneTodoRow(t.id, true);
   if(typeof renderSOPTasks === 'function'){ try{ renderSOPTasks(); }catch(e){} }
-  if(r.copied && from === 'drawer') setTimeout(() => _sopJumpToApp(t.customer_name, raw), 220);
+
+  // 详情弹窗里复制的：就在「复制话术并完成」原来的位置换成「已复制 + 打开微信 / 打开企业微信 / 再复制一次」，
+  // 微信、企微是这一下的下一级动作，不再和它并列
+  if(from === 'drawer' && r.copied){
+    const host = document.getElementById('sopDrawerActs');
+    if(host){
+      host.innerHTML = `<div class="sop-a-copied-note" style="margin-bottom:9px;">✅ 话术已复制！去微信/企微粘贴发送给 ${esc(t.customer_name || '客户')}</div>
+        <div style="display:flex;gap:8px;flex-wrap:wrap;">${sopJumpButtonsHtml('list')}</div>`;
+      return;
+    }
+  }
+  try{ if(typeof closeModal === 'function') closeModal(); }catch(e){}
 }
 
 async function sopAssignedDone(id){
@@ -780,28 +791,6 @@ async function sopAssignedDone(id){
   try{ if(typeof closeModal === 'function') closeModal(); }catch(e){}
   sopPruneTodoRow(t.id, true);
   if(typeof renderSOPTasks === 'function'){ try{ renderSOPTasks(); }catch(e){} }
-}
-
-/* ===== 复制完话术 → 一键去微信 / 企业微信 =====
-   待办页原来复制完只弹一句 toast，销售还得自己切 App、翻客户。
-   这里跟驾驶舱 SOP 卡对齐：打开 App 由系统唤起，客户搜索键已复制进剪贴板。 */
-function _sopJumpToApp(name, raw){
-  window._sopJumpScript = raw || '';
-  openModal('✅ 话术已复制', `
-    <div style="font-size:13px;color:var(--text-2);line-height:1.8;margin-bottom:14px;">
-      <b style="color:var(--text);">${esc(name || '这位客户')}</b> 的话术已经在剪贴板，任务也标记完成了。<br>
-      点下面按钮打开 App，找到 TA 的对话框，粘贴发送就行。
-    </div>
-    <div style="display:flex;gap:10px;flex-wrap:wrap;margin-bottom:14px;">
-      <a href="${wechatHref('wechat')}" onclick="return openAppLink('wechat')" style="flex:1 1 140px;text-align:center;padding:11px 16px;border-radius:8px;background:var(--wechat);color:#fff;font-size:14px;font-weight:600;text-decoration:none;">💬 打开微信</a>
-      <a href="${wechatHref('wxwork')}" onclick="return openAppLink('wxwork')" style="flex:1 1 140px;text-align:center;padding:11px 16px;border-radius:8px;background:var(--wxwork);color:#fff;font-size:14px;font-weight:600;text-decoration:none;">🏢 打开企业微信</a>
-    </div>
-    ${raw ? `<div class="fg"><label>已复制的话术</label>
-      <textarea readonly style="width:100%;height:120px;font-size:12.5px;line-height:1.7;resize:vertical;">${esc(raw)}</textarea></div>` : ''}
-    <div class="sop-a-foot" style="display:flex;gap:8px;justify-content:flex-end;flex-wrap:wrap;margin-top:6px;">
-      <button style="padding:9px 16px;border:1px solid var(--line);border-radius:8px;background:var(--white);color:var(--text-2);font-size:13px;cursor:pointer;" onclick="sopReCopy()">📋 再复制一次</button>
-      <button class="btn-primary" style="padding:9px 16px;font-size:13px;" onclick="closeModal()">关闭</button>
-    </div>`);
 }
 
 async function sopReCopy(){
