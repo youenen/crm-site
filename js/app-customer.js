@@ -1300,6 +1300,9 @@ async function openProfile(id, fromCloud, preset){
   _profileVisits = ((visitRes.data)||[]).filter(x => x.source !== 'system_order'); 
   _profileOrders = ((orderRes.data)||[]).filter(o => o.status !== '已取消' && o.status !== 'cancelled'); 
   _profileSops = sopRes.data || [];
+  // 登记一份，详情弹窗 / 复制完成只拿得到 id，靠这张表回查
+  window._sopTaskMap = window._sopTaskMap || {};
+  _profileSops.forEach(t => { if(t && t.id) window._sopTaskMap[String(t.id)] = t; });
   c._tags = tagRes.error ? [] : ((tagRes.data)||[]).filter(x => x.tags).map(x => ({ id: x.tag_id, name: x.tags.name, category: x.tags.category }));
   
   if(_profileOrders.length){ const oIds = _profileOrders.map(o => o.id); const { data: oiData } = await db.from('order_items').select('order_id,product_name,quantity,subtotal').in('order_id', oIds); _profileOrderItems = oiData || []; }
@@ -1487,11 +1490,20 @@ function renderProfile(){
       <div class="timeline-section">
         <div class="timeline-title">📋 待办SOP任务 <span style="font-size:12px;color:var(--danger);font-weight:normal;margin-left:8px;">${_profileSops.length} 项待处理</span></div>
         <div style="display:flex;flex-direction:column;gap:8px;max-height:160px;overflow-y:auto;padding-right:6px;">
-          ${_profileSops.map(s => `
-            <div style="background:var(--warn-bg);border:1px solid #ffe082;border-radius:8px;padding:10px 14px;font-size:13px;">
-              <div style="font-weight:600;color:var(--warn);margin-bottom:4px;">${esc(s.task_name||s.rule_code||'SOP任务')}</div>
-              <div style="color:var(--text-7);font-size:12px;margin-bottom:6px;">${esc(s.script_snippet||'')}</div>
-              <div style="font-size:11px;color:var(--text-5);">计划日期：${dateStr(s.task_date)}</div>
+          ${_profileSops.map((s, i) => `
+            <div onclick="openProfileSopTask(${i})" title="点开看任务详情" style="background:var(--warn-bg);border:1px solid #ffe082;border-radius:8px;padding:10px 14px;font-size:13px;cursor:pointer;">
+              <div style="display:flex;justify-content:space-between;gap:8px;align-items:flex-start;">
+                <div style="font-weight:600;color:var(--warn);margin-bottom:4px;min-width:0;flex:1;">${esc(s.task_name||s.rule_code||'SOP任务')}</div>
+                <span style="color:var(--text-5);font-size:16px;line-height:1;flex-shrink:0;">›</span>
+              </div>
+              <div style="color:var(--text-7);font-size:12px;margin-bottom:8px;">${esc(s.script_snippet||'')}</div>
+              <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;">
+                <span style="font-size:11px;color:var(--text-5);">计划日期：${dateStr(s.task_date)}</span>
+                <span style="display:flex;gap:6px;flex-wrap:wrap;">
+                  ${String(s.script_snippet||'').trim() ? `<button onclick="event.stopPropagation();profileSopCopyAndComplete('${s.id}')" style="padding:5px 10px;border-radius:7px;border:1px solid var(--brand);background:var(--brand);color:#fff;font-size:12px;font-weight:600;cursor:pointer;white-space:nowrap;">📋 复制并完成</button>` : ''}
+                  <button onclick="event.stopPropagation();profileSopDone('${s.id}')" style="padding:5px 10px;border-radius:7px;border:1px solid #c6e5cf;background:#eef8f1;color:#137333;font-size:12px;font-weight:600;cursor:pointer;white-space:nowrap;">✅ 完成</button>
+                </span>
+              </div>
             </div>`).join('')}
         </div>
       </div>`;
@@ -1584,6 +1596,39 @@ function renderProfile(){
   `;
   document.getElementById('profileBody').innerHTML = profileBodyHtml;
   loadPointsHistory(c.id, 'pointsHistoryBox');
+}
+
+/* 画像里的 SOP 卡（2026-12-19）：以前只能看、点了没反应。
+   现在整卡点开任务详情，卡上另给「复制并完成 / 完成」两个直通按钮，完成后画像就地刷新。 */
+function openProfileSopTask(i){
+  const t = (_profileSops || [])[i];
+  if(!t){ toast('任务已刷新，请重新打开画像', 'warning'); return; }
+  openSopTaskDetail(t);
+}
+async function profileSopCopyAndComplete(id){
+  const t = _sopAssignedGet(id);
+  if(!t){ toast('任务已刷新，请重新打开画像', 'warning'); return; }
+  const raw = String(t.script_snippet || '').replace(/^【[^】]*】\s*/, '').trim();
+  const r = await sopCopyAndComplete(t.id, raw);
+  if(!r.ok) return;
+  toast(r.copied ? '✅ 已复制话术并完成任务' : '✅ 任务已完成', 'success');
+  sopPruneTodoRow(t.id, true);
+  _refreshProfileAfterSop();
+}
+async function profileSopDone(id){
+  const t = _sopAssignedGet(id);
+  if(!t){ toast('任务已刷新，请重新打开画像', 'warning'); return; }
+  if(!await appConfirm('确认这条任务已经做完了？', { title:'标记完成', okText:'已完成' })) return;
+  const r = await sopCopyAndComplete(t.id, '');
+  if(!r.ok) return;
+  toast('✅ 任务已完成', 'success');
+  sopPruneTodoRow(t.id, true);
+  _refreshProfileAfterSop();
+}
+function _refreshProfileAfterSop(){
+  try{
+    if(_profileCust && typeof openProfile === 'function') openProfile(_profileCust.id, _profileFromCloud);
+  }catch(e){ console.warn('画像刷新失败', e && e.message); }
 }
 
 async function saveVisitRecord(cid) {

@@ -565,7 +565,10 @@ async function loadSopAssigned(){
 }
 
 function _sopAssignedGet(id){
-  return _sopAssignedRows.find(r => String(r.id) === String(id));
+  const hit = _sopAssignedRows.find(r => String(r.id) === String(id));
+  if(hit) return hit;
+  // 画像里的任务不在待办缓存里，按 id 从临时登记表兜回来
+  return (window._sopTaskMap && window._sopTaskMap[String(id)]) || null;
 }
 
 /* ---- 侧栏「我的待办」未完成数角标 ---- */
@@ -619,8 +622,11 @@ function sopAToggle(){
 }
 
 /* 任务详情弹窗：从列表点一行进来，看完整信息 + 话术全文 + 操作 */
-function openSopTaskDetail(id){
-  const t = _sopAssignedGet(id); if(!t) return;
+function openSopTaskDetail(idOrTask){
+  // 既接受任务 id（待办列表），也接受任务对象（360 画像直接点卡片）
+  const t = (idOrTask && typeof idOrTask === 'object') ? idOrTask : _sopAssignedGet(idOrTask);
+  if(!t) return;
+  if(t.id){ (window._sopTaskMap || (window._sopTaskMap = {}))[String(t.id)] = t; }
   const today = todayLocal();
   const overdue = t.task_date && t.task_date < today;
   const isToday = t.task_date === today;
