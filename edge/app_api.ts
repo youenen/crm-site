@@ -12,6 +12,18 @@ function bad(msg: string) { return json(400, { error: msg }); }
 function forbidden(msg: string) { return json(403, { error: msg, code: 'FORBIDDEN' }); }
 function serverErr(msg: string) { return json(500, { error: msg }); }
 
+// 数据库底层错误只记到服务端日志，客户端回通用文案：
+// PostgREST 的 error.message 常带表名、约束名、SQL 片段，直接回显等于免费送攻击面。
+function dbErr(e: any, scene = '操作'): string {
+  try { console.error(`[${scene}] 数据库错误:`, e?.code, e?.message, e?.details, e?.hint); } catch (_) {}
+  const code = String(e?.code || '');
+  if (code === '23505') return `${scene}失败：数据重复，请检查是否已存在`;
+  if (code === '23503') return `${scene}失败：关联数据不存在`;
+  if (code === '23514') return `${scene}失败：数据不符合业务规则`;
+  if (code === '42501') return `${scene}失败：权限不足`;
+  return `${scene}失败，请稍后重试或联系管理员`;
+}
+
 const PERMISSIONS: Record<string, string[]> = {
   'customers_list': ['超级管理员', '店长', '销售顾问', '财务'],
   'customers_import': ['超级管理员', '店长', '销售顾问'],
@@ -51,11 +63,17 @@ const PERMISSIONS: Record<string, string[]> = {
   'report_export_commission_report': ['超级管理员', '店长', '财务'],
 
   'after_sales_ticket_create': ['超级管理员', '店长', '销售顾问'],
+  'after_sales_ticket_accept': ['超级管理员', '店长', '销售顾问'],
+  'after_sales_ticket_finish': ['超级管理员', '店长', '销售顾问'],
+  'after_sales_ticket_complete': ['超级管理员', '店长', '销售顾问'],
+  'after_sales_ticket_cancel': ['超级管理员', '店长', '销售顾问'],
   'after_sales_ticket_update': ['超级管理员', '店长', '销售顾问'],
   'after_sales_ticket_list': ['超级管理员', '店长', '销售顾问', '财务'],
   'after_sales_ticket_detail': ['超级管理员', '店长', '销售顾问', '财务'],
   'after_sales_get_order_simple': ['超级管理员', '店长', '销售顾问'],
   'after_sales_create_aftersale': ['超级管理员', '店长', '销售顾问'],
+
+  'orders_search_simple': ['超级管理员', '店长', '销售顾问', '财务'],
 
   'after_sales_aftersale_create': ['超级管理员', '店长', '销售顾问'],
   'after_sales_aftersale_update': ['超级管理员', '店长'],
@@ -64,6 +82,15 @@ const PERMISSIONS: Record<string, string[]> = {
   'after_sales_aftersale_audit': ['超级管理员', '店长', '财务'],
   'after_sales_ticket_board': ['超级管理员', '店长', '销售顾问', '财务'],
 };
+
+// 角色等级：只允许操作「比自己低」的账号，防止店长动超管、超管误伤自己
+const ROLE_RANK: Record<string, number> = {
+  '超级管理员': 100,
+  '店长': 80,
+  '财务': 50,
+  '销售顾问': 50,
+};
+const rankOf = (r?: string | null) => ROLE_RANK[r || ''] ?? 0;
 
 const corsHeaders = {
   'Access-Control-Allow-Origin': '*',
@@ -92,6 +119,15 @@ async function addOpLog(supabaseAdmin: any, uid: string, op_type: string, op_des
     console.warn('[操作日志] 写入失败', logErr);
   }
 }
+
+/**
+ * 退款上限校验已下沉到数据库原子函数（db/fix_round5_refund_atomic_20261212.sql）：
+ *   create_aftersale_with_guard / update_aftersale_with_guard
+ * 原因：Edge 的「先查已退 → 再写入」是两步，并发请求可能都通过校验后各自写入，
+ * 造成同一原单累计超额退款（TOCTOU）。数据库函数用 SELECT ... FOR UPDATE 锁住
+ * 原订单行，把查+校验+写放进同一事务，并发退款串行化；客户端金额只当申请值。
+ * 上限口径：min(原单实付 − 该单已退金额, 退货明细金额合计)，驳回单不算占用。
+ */
 
 serve(async (req) => {
   const supabaseUrl = Deno.env.get('SUPABASE_URL');
@@ -129,6 +165,12 @@ serve(async (req) => {
     const userRole = staffData.role;
     const userName = staffData.full_name;
 
+    // 停用账号一律拒之门外。只把 staff_roles.is_active 改成 false 是不够的：
+    // Auth 那边的会话还在，旧 token 依然能调接口，所以入口必须自己拦一道。
+    if (staffData.is_active === false) {
+      return json(403, { message: '账号已停用，请联系管理员', code: 'ACCOUNT_DISABLED' });
+    }
+
     const body = await req.json();
     const { module, action } = body;
 
@@ -149,23 +191,40 @@ serve(async (req) => {
     if (module === 'customers') {
       if (action === 'list') {
         const { keyword } = body;
+        // 剥掉 PostgREST 语法字符，防止 keyword 篡改过滤条件
+        const safe = String(keyword || '').trim().replace(/[(),.!*%]/g, '');
+        if (safe.length < 2) return json(200, { result: [] });
+
         let q = supabaseAdmin.from('customers')
           .select('id, name, phone, current_points')
-          .eq('is_deleted', false);
+          .eq('is_deleted', false)
+          .or(`name.ilike.%${safe}%,phone.ilike.%${safe}%`);
 
-        if (keyword) {
-          const safe = keyword.replace(/[(),.!*%]/g, '');
-          if (safe) {
-            q = q.or(`name.ilike.%${safe}%,phone.ilike.%${safe}%`);
-          }
+        // 这个接口只负责「本人客户」的姓名/号码模糊查（售后页搜索框用）。
+        // 查他人客户统一走 search_customer_by_phone：精确手机号 + 限流 + 审计。
+        if (userRole === '销售顾问') {
+          q = q.or(`owner_id.eq.${userId},last_visit_staff_id.eq.${userId}`);
         }
 
-        const { data, error } = await q.limit(50);
+        const { data, error } = await q.limit(20);
         if (error) throw error;
         return json(200, { result: data });
       }
       if (action === 'update') {
-        const { id, ...updateData } = body;
+        const { id } = body;
+        if (!id) return bad('缺少客户ID');
+        // 白名单：只允许更新客户资料字段，避免 module/action 被当作列名写入，
+        // 同时防止越权修改积分、消费额、生命周期、归属等系统字段
+        const ALLOWED_FIELDS = [
+          'name', 'phone', 'wechat_id', 'birthday', 'anniversary',
+          'wedding_status', 'budget', 'native_place', 'address',
+          'remark', 'source', 'next_follow_date',
+        ];
+        const updateData: Record<string, any> = {};
+        for (const key of ALLOWED_FIELDS) {
+          if (body[key] !== undefined) updateData[key] = body[key];
+        }
+        if (Object.keys(updateData).length === 0) return bad('没有可更新的字段');
         const { error } = await supabaseAdmin.from('customers').update(updateData).eq('id', id);
         if (error) throw error;
         return json(200, { success: true, message: '会员更新成功' });
@@ -244,17 +303,70 @@ serve(async (req) => {
     // 【模块 3：staff】
     if (module === 'staff') {
       if (action === 'list') {
-        const { data, error } = await supabaseAdmin.from('staff_roles').select('*');
+        // 与 staff_manager 的 list 保持一致：非超管看不到超管行，且只返回界面需要的列。
+        // 否则销售/财务能拿到全量员工（含超管的 user_id、email、phone），为冒充/爆破提供素材。
+        let q = supabaseAdmin.from('staff_roles')
+          .select('id, user_id, role, full_name, email, phone, is_active, created_at');
+        if (userRole !== '超级管理员') q = q.in('role', ['店长', '销售顾问']);
+        const { data, error } = await q;
         if (error) throw error;
         return json(200, { data });
       }
       if (action === 'update') {
         const { id, user_id, role, name, phone, is_active } = body;
         const targetUid = user_id || id;
-        const { error } = await supabaseAdmin.from('staff_roles').update({
-          role, full_name: name, phone, is_active,
-        }).eq('user_id', targetUid);
+        if (!targetUid) return bad('缺少目标员工');
+        if (targetUid === userId) return forbidden('不能在这里修改自己的账号，请到「我的」里改');
+
+        const { data: target, error: tErr } = await supabaseAdmin
+          .from('staff_roles')
+          .select('user_id, role, full_name, is_active')
+          .eq('user_id', targetUid)
+          .maybeSingle();
+        if (tErr) throw tErr;
+        if (!target) return bad('目标员工不存在');
+
+        // 只能改比自己权限低的人：店长不能改超管，超管不能改另一个超管
+        if (rankOf(target.role) >= rankOf(userRole)) {
+          return forbidden(`无权修改「${target.role}」账号`);
+        }
+
+        // 逐字段白名单，避免把没传的字段写成 null
+        const updateData: Record<string, any> = {};
+        if (name !== undefined) updateData.full_name = name;
+        if (phone !== undefined) updateData.phone = phone;
+
+        if (role !== undefined && role !== target.role) {
+          if (userRole !== '超级管理员') return forbidden('只有超级管理员可以调整角色');
+          if (!ROLE_RANK[role]) return bad('角色不合法');
+          // 超管可以把人提成超管（同级），其他角色一律只能授予更低权限
+          if (rankOf(role) > rankOf(userRole)) return forbidden('不能授予高于自己的角色');
+          updateData.role = role;
+        }
+
+        if (is_active !== undefined) updateData.is_active = !!is_active;
+        if (Object.keys(updateData).length === 0) return bad('没有可更新的字段');
+
+        const { error } = await supabaseAdmin.from('staff_roles').update(updateData).eq('user_id', targetUid);
         if (error) throw error;
+
+        // 停用/启用要与 Auth 账号同步，否则停用只是数据库里一个标记，
+        // 对方拿着旧 token 照样能登录、照样能调接口。
+        if (updateData.is_active !== undefined) {
+          const { error: banErr } = await supabaseAdmin.auth.admin.updateUserById(targetUid, {
+            ban_duration: updateData.is_active ? 'none' : '876000h',
+          });
+          if (banErr) {
+            console.warn('[staff_update] Auth 封禁同步失败', banErr.message);
+            return json(200, {
+              success: true,
+              warning: `员工信息已更新，但登录账号${updateData.is_active ? '解封' : '封禁'}失败：${banErr.message}`,
+            });
+          }
+        }
+
+        await addOpLog(supabaseAdmin, userId, 'staff_update',
+          `更新员工 ${target.full_name || targetUid}：${Object.keys(updateData).join('、')}`);
         return json(200, { success: true, message: '员工信息更新成功' });
       }
     }
@@ -444,7 +556,10 @@ serve(async (req) => {
             let q = supabaseAdmin.from('aftersale_orders')
               .select('aftersale_type, refund_amount, add_amount')
               .gte('created_at', s).lte('created_at', e);
-            if (staffFilter) q = q.eq('created_by', staffFilter);
+            if (staffFilter) {
+              // 同 getAfterSaleStat：扣原订单销售，无原单才按录单人
+              q = q.or(`source_order_staff_id.eq.${staffFilter},and(source_order_staff_id.is.null,created_by.eq.${staffFilter})`);
+            }
             const { data } = await q;
             let return_count = 0, return_amount = 0, exchange_count = 0, exchange_add_amount = 0;
             for (const row of data || []) {
@@ -496,16 +611,7 @@ serve(async (req) => {
           return { weight_amount, piece_amount };
         })();
 
-        // 客户列表（前端算 RFM / 预警用）
-        const custP = (async () => {
-          let q = supabaseAdmin.from('customers')
-            .select('id,name,owner_id,last_visit_staff_id,lifecycle,last_visit,birthday,anniversary,source,referrer_customer_id,total_spend')
-            .eq('is_deleted', false);
-          if (staffFilter) q = q.eq('owner_id', staffFilter);
-          const { data, error } = await q;
-          if (error) throw error;
-          return data || [];
-        })();
+        // 客户列表不再随驾驶舱下发：前端按需查询，接口少扫一遍全表
 
         // 导购人效排行
         const rankP = (async () => {
@@ -589,11 +695,11 @@ serve(async (req) => {
           }
         })();
 
-        const [curStat, lastStat, asStat, todayNewCust, split, customers, rank, mini14, ticket] = await Promise.all([
+        const [curStat, lastStat, asStat, todayNewCust, split, rank, mini14, ticket] = await Promise.all([
           orderStat(monthStart, monthEnd),
           orderStat(lastMonthStart, lastMonthEnd),
           afterSaleStat(monthStart, monthEnd),
-          todayNewCustP, splitP, custP, rankP, miniP, ticketP,
+          todayNewCustP, splitP, rankP, miniP, ticketP,
         ]);
 
         return json(200, {
@@ -605,7 +711,6 @@ serve(async (req) => {
               curOrderAmount: curStat.sum,
               lastOrderCount: lastStat.count,
               lastOrderAmount: lastStat.sum,
-              customers,
               weight_amount: split.weight_amount,
               piece_amount: split.piece_amount,
               staff_target: {
@@ -656,11 +761,12 @@ serve(async (req) => {
               .select('id, aftersale_type, refund_amount, add_amount, created_by, status, created_at')
               .gte('created_at', s)
               .lte('created_at', e);
-            if (staffFilter) q = q.eq('created_by', staffFilter);
+            if (staffFilter) {
+              // 售后业绩扣原订单销售；没有原单的「直接售后」才算录单人
+              q = q.or(`source_order_staff_id.eq.${staffFilter},and(source_order_staff_id.is.null,created_by.eq.${staffFilter})`);
+            }
             const { data, error } = await q;
             if (error) throw error;
-
-            console.log('[售后统计-原始列表]', data);
 
             let return_count = 0;
             let return_amount = 0;
@@ -756,17 +862,7 @@ serve(async (req) => {
           }
         }
 
-        let myCustomers: any[] = [];
-        {
-          let cq = supabaseAdmin
-            .from('customers')
-            .select('id,name,owner_id,last_visit_staff_id,lifecycle,last_visit,birthday,anniversary,source,referrer_customer_id,total_spend')
-            .eq('is_deleted', false);
-          if (staffFilter) cq = cq.eq('owner_id', staffFilter);
-          const { data, error: cErr } = await cq;
-          if (cErr) throw cErr;
-          myCustomers = data || [];
-        }
+        // 客户列表不再随驾驶舱下发：前端按需查询，接口少扫一遍全表
 
         try {
           await supabaseAdmin.from('operation_logs').insert({
@@ -784,7 +880,6 @@ serve(async (req) => {
             curOrderAmount: curStat.sum,
             lastOrderCount: lastStat.count,
             lastOrderAmount: lastStat.sum,
-            customers: myCustomers,
             weight_amount,
             piece_amount,
             staff_target: {
@@ -1116,13 +1211,17 @@ serve(async (req) => {
         const custIds = custList.map(c => c.id);
         const tagMap: Record<string, string[]> = {};
         if (custIds.length > 0) {
-          const { data: custTagRel } = await supabaseAdmin
-            .from('customer_tags_rel').select('customer_id,tag_id').in('customer_id', custIds);
-          const tagIds = [...new Set((custTagRel || []).map(r => r.tag_id).filter(Boolean))];
+          // 原来读的是 customer_tags_rel —— 这张表在库里根本不存在（42P01），
+          // 报错没被检查，于是导出的标签列一直是空的。真正的关系表是 customer_tags。
+          const { data: custTagRel, error: tagRelErr } = await supabaseAdmin
+            .from('customer_tags').select('customer_id,tag_id').in('customer_id', custIds);
+          if (tagRelErr) console.warn('[BI客户导出] 读取客户标签失败', tagRelErr.code, tagRelErr.message);
+          const tagIds = [...new Set((custTagRel || []).map((r: any) => r.tag_id).filter(Boolean))];
           const tagNameMap: Record<string, string> = {};
           if (tagIds.length > 0) {
-            const { data: tagRows } = await supabaseAdmin.from('tags').select('id,name').in('id', tagIds);
-            tagRows?.forEach(t => { tagNameMap[t.id] = t.name; });
+            const { data: tagRows, error: tagErr } = await supabaseAdmin.from('tags').select('id,name').in('id', tagIds);
+            if (tagErr) console.warn('[BI客户导出] 读取标签名失败', tagErr.code, tagErr.message);
+            tagRows?.forEach((t: any) => { tagNameMap[t.id] = t.name; });
           }
           custTagRel?.forEach((rt: any) => {
             const cid = String(rt.customer_id);
@@ -1402,7 +1501,7 @@ serve(async (req) => {
                 if (again) customer_id = again.id;
               }
               if (!customer_id) {
-                return json(500, { success: false, message: '创建临时客户失败：' + ncErr.message });
+                return json(500, { success: false, message: dbErr(ncErr, '创建临时客户') });
               }
             } else {
               customer_id = nc.id;
@@ -1434,8 +1533,7 @@ serve(async (req) => {
           .single();
 
         if (error) {
-          console.error('after_sales ticket_create insert error:', error.code, error.message);
-          return json(500, { success: false, message: error.message });
+          return json(500, { success: false, message: dbErr(error, '创建售后工单') });
         }
 
         // 2. 同步写跟进记录
@@ -1479,7 +1577,7 @@ serve(async (req) => {
           .select()
           .single();
 
-        if (error) return json(500, { success: false, message: error.message });
+        if (error) return json(500, { success: false, message: dbErr(error, '数据操作') });
         if (!data) return json(409, { success: false, message: '该工单已被接单或状态已变更' });
 
         await addOpLog(supabaseAdmin, uid, 'after_sales_ticket_accept', `接单 ${ticket_id}`);
@@ -1492,7 +1590,7 @@ serve(async (req) => {
         const { ticket_id, repair_fee, repair_note } = body;
         if (!ticket_id) return json(400, { success: false, message: '工单ID必填' });
 
-        const { data, error } = await supabaseAdmin
+        let fq = supabaseAdmin
           .from('after_sales_tickets')
           .update({
             status: 'ready',
@@ -1501,12 +1599,13 @@ serve(async (req) => {
             repair_note: repair_note ?? '',
           })
           .eq('id', ticket_id)
-          .eq('status', 'processing')
-          .select()
-          .single();
+          .eq('status', 'processing');
+        // 销售只能完工自己创建或自己接手的工单；店长/超管/财务不受限
+        if (role === '销售顾问') fq = fq.or(`created_by.eq.${uid},assigned_to.eq.${uid}`);
+        const { data, error } = await fq.select().single();
 
-        if (error) return json(500, { success: false, message: error.message });
-        if (!data) return json(409, { success: false, message: '工单状态已变更，请刷新' });
+        if (error) return json(500, { success: false, message: dbErr(error, '数据操作') });
+        if (!data) return json(409, { success: false, message: '工单不存在、无权操作或状态已变更，请刷新' });
 
         // 自动写跟进：提醒顾问邀约取件
         const now = new Date().toISOString();
@@ -1531,16 +1630,16 @@ serve(async (req) => {
         const { ticket_id } = body;
         if (!ticket_id) return json(400, { success: false, message: '工单ID必填' });
 
-        const { data, error } = await supabaseAdmin
+        let cq = supabaseAdmin
           .from('after_sales_tickets')
           .update({ status: 'completed', pickup_at: new Date().toISOString() })
           .eq('id', ticket_id)
-          .eq('status', 'ready')
-          .select()
-          .single();
+          .eq('status', 'ready');
+        if (role === '销售顾问') cq = cq.or(`created_by.eq.${uid},assigned_to.eq.${uid}`);
+        const { data, error } = await cq.select().single();
 
-        if (error) return json(500, { success: false, message: error.message });
-        if (!data) return json(409, { success: false, message: '工单状态已变更，请刷新' });
+        if (error) return json(500, { success: false, message: dbErr(error, '数据操作') });
+        if (!data) return json(409, { success: false, message: '工单不存在、无权操作或状态已变更，请刷新' });
 
         await addOpLog(supabaseAdmin, uid, 'after_sales_ticket_complete', `取件完成 ${ticket_id}`);
         return json(200, { success: true, result: data });
@@ -1552,19 +1651,19 @@ serve(async (req) => {
         const { ticket_id, reason } = body;
         if (!ticket_id) return json(400, { success: false, message: '工单ID必填' });
 
-        const { data, error } = await supabaseAdmin
+        let xq = supabaseAdmin
           .from('after_sales_tickets')
           .update({
             status: 'cancelled',
             repair_note: reason ? `【取消原因】${reason}` : null,
           })
           .eq('id', ticket_id)
-          .in('status', ['pending', 'processing', 'ready'])
-          .select()
-          .single();
+          .in('status', ['pending', 'processing', 'ready']);
+        if (role === '销售顾问') xq = xq.or(`created_by.eq.${uid},assigned_to.eq.${uid}`);
+        const { data, error } = await xq.select().single();
 
-        if (error) return json(500, { success: false, message: error.message });
-        if (!data) return json(409, { success: false, message: '工单状态已变更' });
+        if (error) return json(500, { success: false, message: dbErr(error, '数据操作') });
+        if (!data) return json(409, { success: false, message: '工单不存在、无权操作或状态已变更' });
 
         await addOpLog(supabaseAdmin, uid, 'after_sales_ticket_cancel', `取消工单 ${ticket_id}`);
         return json(200, { success: true, result: data });
@@ -1578,19 +1677,23 @@ serve(async (req) => {
 
         const patch = {};
         if (description !== undefined) patch.description = description;
-        if (repair_fee !== undefined) patch.repair_fee = Number(repair_fee) || 0;
+        // 维修费涉及金额：销售只能改自己创建/接手的单，且不得自行填写维修费，
+        // 避免给自己的工单虚报费用。店长/超管/财务可以改。
+        if (repair_fee !== undefined && role !== '销售顾问') patch.repair_fee = Number(repair_fee) || 0;
         if (repair_note !== undefined) patch.repair_note = repair_note;
         if (source_order_id !== undefined) patch.source_order_id = source_order_id || null;
         if (source_order_no !== undefined) patch.source_order_no = source_order_no || null;
+        if (Object.keys(patch).length === 0) return json(400, { success: false, message: '没有可更新的字段' });
 
-        const { data, error } = await supabaseAdmin
+        let uq = supabaseAdmin
           .from('after_sales_tickets')
           .update(patch)
-          .eq('id', ticket_id)
-          .select()
-          .single();
+          .eq('id', ticket_id);
+        if (role === '销售顾问') uq = uq.or(`created_by.eq.${uid},assigned_to.eq.${uid}`);
+        const { data, error } = await uq.select().single();
 
-        if (error) return json(500, { success: false, message: error.message });
+        if (error) return json(500, { success: false, message: dbErr(error, '数据操作') });
+        if (!data) return json(409, { success: false, message: '工单不存在或无权操作' });
         await addOpLog(supabaseAdmin, uid, 'after_sales_ticket_update', `更新工单 ${ticket_id}`);
         return json(200, { success: true, result: data });
       }
@@ -1607,14 +1710,14 @@ serve(async (req) => {
           .order('created_at', { ascending: false })
           .range(offset, offset + Number(size) - 1);
 
-        // 销售顾问只看自己建的单
-        //if (role === '销售顾问') q = q.eq('created_by', uid);
+        // 销售顾问只看「自己建的」或「自己接的」单；店长/超管/财务看全店
+        if (role === '销售顾问') q = q.or(`created_by.eq.${uid},assigned_to.eq.${uid}`);
         if (customer_id) q = q.eq('customer_id', customer_id);
         if (status) q = q.eq('status', status);
         if (ticket_type) q = q.eq('ticket_type', ticket_type);
 
         const { data, error, count } = await q;
-        if (error) return json(500, { success: false, message: error.message });
+        if (error) return json(500, { success: false, message: dbErr(error, '数据操作') });
         return json(200, { success: true, result: { list: data, total: count } });
       }
 
@@ -1630,7 +1733,12 @@ serve(async (req) => {
           .eq('id', ticket_id)
           .single();
 
-        if (error) return json(500, { success: false, message: error.message });
+        if (error) return json(500, { success: false, message: dbErr(error, '数据操作') });
+
+        // 详情同样按归属过滤，否则改个 id 就能绕过列表看别人的单
+        if (role === '销售顾问' && data.created_by !== uid && data.assigned_to !== uid) {
+          return json(403, { success: false, message: '无权查看该工单' });
+        }
         return json(200, { success: true, result: data });
       }
 
@@ -1644,17 +1752,22 @@ serve(async (req) => {
           .in('status', ['pending', 'processing', 'ready'])
           .order('finished_at', { ascending: true, nullsFirst: false });
 
-        if (error) return json(500, { success: false, message: error.message });
+        if (error) return json(500, { success: false, message: dbErr(error, '数据操作') });
+
+        // 看板也要跟着归属收窄，否则销售能从看板上看到全店待办
+        const visible = role === '销售顾问'
+          ? (data || []).filter(t => t.created_by === uid || t.assigned_to === uid)
+          : (data || []);
 
         // 单独查客户信息，避免关联查询踩外键名的坑
-        const custIds = [...new Set((data || []).map(t => t.customer_id))];
+        const custIds = [...new Set(visible.map(t => t.customer_id))];
         const { data: custs } = custIds.length
           ? await supabaseAdmin.from('customers').select('id, name, phone').in('id', custIds)
           : { data: [] };
         const custMap = Object.fromEntries((custs || []).map(c => [c.id, c]));
 
         const now = Date.now();
-        const rows = (data || []).map(t => ({
+        const rows = visible.map(t => ({
           ...t,
           customer_name: custMap[t.customer_id]?.name || '未知客户',
           customer_phone: custMap[t.customer_id]?.phone || '',
@@ -1698,44 +1811,63 @@ serve(async (req) => {
           net_amount,
           remark
         } = body;
-        if (!customer_id) return json(400, { success: false, message: '客户ID必填' });
+        if (ticket_id && !source_order_id) return json(400, { success: false, message: '工单转售后订单必须关联原销售订单' });
 
-        if (ticket_id) {
-          if (!source_order_id) return json(400, { success: false, message: '工单转售后订单必须关联原销售订单' });
-          const { data: orderCheck } = await supabaseAdmin
+        // 售后业绩扣原订单销售，所以先把原单的销售抓出来存到这张单上。
+        // 没关联订单的「直接售后」没有原单，留 null，统计时退回按录单人算。
+        // 同时从原单反查 customer_id：前端「关联订单」分支只传 source_order_id，不带客户，
+        // 若这里不补，按单售后会在下面的必填校验处 400（历史遗留，一直建不出来）。
+        let sourceOrderStaffId: string | null = null;
+        let resolvedCustomerId = customer_id ? String(customer_id) : '';
+        if (source_order_id) {
+          const { data: srcOrder } = await supabaseAdmin
             .from('orders')
-            .select('id')
+            .select('id, staff_user_id, customer_id')
             .eq('id', source_order_id)
             .eq('is_deleted', false)
             .maybeSingle();
-          if (!orderCheck) return json(400, { success: false, message: '原销售订单不存在或已删除' });
+          if (ticket_id && !srcOrder) return json(400, { success: false, message: '原销售订单不存在或已删除' });
+          sourceOrderStaffId = srcOrder?.staff_user_id || null;
+          if (!resolvedCustomerId && srcOrder?.customer_id) resolvedCustomerId = String(srcOrder.customer_id);
         }
 
+        if (!resolvedCustomerId) return json(400, { success: false, message: '客户ID必填' });
+
+        // 退款上限由数据库原子函数校验并写入：函数内对原订单行加 FOR UPDATE，
+        // 把「查已退 → 校验 → 插入」放进同一事务，杜绝并发超额退款（Edge 做不到原子 CAS）。
+        // 客户端只提「申请值」，最终入库金额（含 net_amount）由函数重算。
+        const requestedRefund = Number(refund_amount) || 0;
+        const finalAdd = Math.round(Math.max(0, Number(add_amount) || 0) * 100) / 100;
         const now = new Date();
         const aftersale_no = `AS${now.getFullYear()}${String(now.getMonth() + 1).padStart(2, '0')}${String(now.getDate()).padStart(2, '0')}${Math.floor(Math.random() * 10000).toString().padStart(4, '0')}`;
 
-        const { data, error } = await supabaseAdmin
-          .from('aftersale_orders')
-          .insert({
-            aftersale_no,
-            customer_id,
-            source_order_id,
-            source_order_no,
-            aftersale_type,
-            return_items: return_items ?? [],
-            exchange_items: exchange_items ?? [],
-            refund_amount: Number(refund_amount) || 0,
-            add_amount: Number(add_amount) || 0,
-            net_amount: Number(net_amount) || 0,
-            remark: remark ?? '',
-            status: 'pending_review',
-            created_by: uid,
-            creator_name: userName || '' // ⭐ 修复：将未定义的 creator_name 替换为 userName
-          })
-          .select()
-          .single();
+        const payload = {
+          aftersale_no,
+          customer_id: resolvedCustomerId,
+          source_order_id: source_order_id || null,
+          source_order_no: source_order_no || null,
+          aftersale_type,
+          return_items: return_items ?? [],
+          exchange_items: exchange_items ?? [],
+          refund_amount: Math.round(Math.max(0, requestedRefund) * 100) / 100,
+          add_amount: finalAdd,
+          net_amount: 0, // 由函数按 add-refund 重算，不信任客户端
+          remark: remark ?? '',
+          status: 'pending_review',
+          created_by: uid,
+          creator_name: userName || '',
+          source_order_staff_id: sourceOrderStaffId,
+        };
 
-        if (error) return json(500, { success: false, message: error.message });
+        const { data: guardRes, error: guardRpcErr } = await supabaseAdmin.rpc(
+          'create_aftersale_with_guard',
+          { p_payload: payload, p_return_items: return_items ?? [] }
+        );
+        if (guardRpcErr) return json(500, { success: false, message: dbErr(guardRpcErr, '创建售后单') });
+        if (!guardRes || guardRes.ok === false) {
+          return json(400, { success: false, message: guardRes?.reason || '退款校验未通过' });
+        }
+        const data = guardRes.result;
 
         if (ticket_id) {
           await supabaseAdmin
@@ -1749,16 +1881,44 @@ serve(async (req) => {
 
       if (action === 'aftersale_update') {
         if (!hasPerm('after_sales_aftersale_update')) return json(403, { success: false, message: '无权限' });
-        const { id, aftersale_type, return_items, exchange_items, refund_amount, add_amount, net_amount, remark } = body;
+        const { id, aftersale_type, return_items, exchange_items, refund_amount, add_amount, remark } = body;
         if (!id) return json(400, { success: false, message: '售后订单ID必填' });
 
-        const { data, error } = await supabaseAdmin
+        const { data: cur, error: curErr } = await supabaseAdmin
           .from('aftersale_orders')
-          .update({ aftersale_type, return_items, exchange_items, refund_amount, add_amount, net_amount, remark })
+          .select('id, source_order_id, refund_amount, status')
           .eq('id', id)
-          .select()
-          .single();
-        if (error) return json(500, { success: false, message: error.message });
+          .maybeSingle();
+        if (curErr) return json(500, { success: false, message: dbErr(curErr, '读取售后单') });
+        if (!cur) return json(404, { success: false, message: '售后单不存在' });
+        if (cur.status === 'approved') {
+          return json(409, { success: false, message: '已审核通过的售后单不能再改金额，请另建冲销单' });
+        }
+
+        // 同上：金额校验 + 写入走数据库原子函数（行锁串行化并发退款）。
+        const requestedRefund = Number(refund_amount) || 0;
+        const finalAdd = Math.round(Math.max(0, Number(add_amount) || 0) * 100) / 100;
+        const payload = {
+          aftersale_type,
+          return_items: return_items ?? [],
+          exchange_items: exchange_items ?? [],
+          refund_amount: Math.round(Math.max(0, requestedRefund) * 100) / 100,
+          add_amount: finalAdd,
+          net_amount: 0, // 由函数按 add-refund 重算
+          remark,
+        };
+
+        const { data: guardRes, error: guardRpcErr } = await supabaseAdmin.rpc(
+          'update_aftersale_with_guard',
+          { p_id: String(id), p_payload: payload, p_return_items: return_items ?? [] }
+        );
+        if (guardRpcErr) return json(500, { success: false, message: dbErr(guardRpcErr, '更新售后单') });
+        if (!guardRes || guardRes.ok === false) {
+          // 已审核通过的单据在 Edge 侧已用 409 拦截；这里兜底数据库侧的同类拒绝
+          const msg = guardRes?.reason || '退款校验未通过';
+          return json(/审核/.test(msg) ? 409 : 400, { success: false, message: msg });
+        }
+        const data = guardRes.result;
         await addOpLog(supabaseAdmin, uid, 'aftersale_update', `更新售后订单 ${id}`);
         return json(200, { success: true, result: data });
       }
@@ -1769,18 +1929,19 @@ serve(async (req) => {
         const offset = (Number(page) - 1) * Number(size);
         let q = supabaseAdmin
           .from('aftersale_orders')
-          .select('*')
+          .select('*', { count: 'exact' })
           .order('created_at', { ascending: false })
           .range(offset, offset + Number(size) - 1);
 
-        if (role === '销售顾问') q = q.eq('created_by', uid);
+        // 销售能看「自己录的」和自己原单被售后「别人代办的」
+        if (role === '销售顾问') q = q.or(`created_by.eq.${uid},source_order_staff_id.eq.${uid}`);
         if (customer_id) q = q.eq('customer_id', customer_id);
         if (status) q = q.eq('status', status);
         if (source_order_id) q = q.eq('source_order_id', source_order_id);
 
-        const { data, error } = await q;
-        if (error) return json(500, { success: false, message: error.message });
-        return json(200, { success: true, result: data });
+        const { data, error, count } = await q;
+        if (error) return json(500, { success: false, message: dbErr(error, '数据操作') });
+        return json(200, { success: true, result: data, total: count ?? (data || []).length });
       }
 
       if (action === 'aftersale_detail') {
@@ -1788,9 +1949,9 @@ serve(async (req) => {
         const { id } = body;
         if (!id) return json(400, { success: false, message: '售后订单ID必填' });
         let q = supabaseAdmin.from('aftersale_orders').select('*').eq('id', id);
-        if (role === '销售顾问') q = q.eq('created_by', uid);
+        if (role === '销售顾问') q = q.or(`created_by.eq.${uid},source_order_staff_id.eq.${uid}`);
         const { data, error } = await q.single();
-        if (error) return json(500, { success: false, message: error.message });
+        if (error) return json(500, { success: false, message: dbErr(error, '数据操作') });
         return json(200, { success: true, result: data });
       }
 
@@ -1799,6 +1960,10 @@ serve(async (req) => {
         const { id, pass, audit_remark } = body;
         if (!id) return json(400, { success: false, message: '售后订单ID必填' });
         const nextStatus = pass ? 'approved' : 'rejected';
+        // 乐观锁：只允许 pending_review → approved/rejected 一次流转。
+        // 不加这个条件，管理员可以把「已审核通过」的单据再驳回，而
+        // create_aftersale_with_guard 的已退口径是 status <> 'rejected'，
+        // 驳回会释放占用额度，导致同一原单可以重复退款（绕过原子校验）。
         const { data, error } = await supabaseAdmin
           .from('aftersale_orders')
           .update({
@@ -1808,9 +1973,11 @@ serve(async (req) => {
             audit_at: new Date().toISOString()
           })
           .eq('id', id)
+          .eq('status', 'pending_review')
           .select()
-          .single();
-        if (error) return json(500, { success: false, message: error.message });
+          .maybeSingle();
+        if (error) return json(500, { success: false, message: dbErr(error, '审核售后单') });
+        if (!data) return json(409, { success: false, message: '仅待审核的售后单可审核；已通过/已驳回的单据不能再改状态，如需冲销请另建售后单' });
         await addOpLog(supabaseAdmin, uid, 'aftersale_audit', `售后订单${id}审核：${nextStatus}`);
         return json(200, { success: true, result: data });
       }
@@ -1834,11 +2001,15 @@ serve(async (req) => {
 
           // 2. 订单号没命中，再按客户姓名/手机号模糊搜
           if (finalOrders.length === 0) {
-            const { data: custs } = await supabaseAdmin
-              .from('customers')
-              .select('id, name, phone')
-              .or(`name.ilike.%${keyword}%,phone.ilike.%${keyword}%`)
-              .limit(20);
+            // 过滤 PostgREST or 表达式的语法字符，防止 keyword 破坏过滤条件
+            const safeKw = String(keyword ?? '').replace(/[(),.!*%]/g, '');
+            const { data: custs } = safeKw
+              ? await supabaseAdmin
+                  .from('customers')
+                  .select('id, name, phone')
+                  .or(`name.ilike.%${safeKw}%,phone.ilike.%${safeKw}%`)
+                  .limit(20)
+              : { data: [] as any[] };
 
             if (custs && custs.length > 0) {
               const custIds = custs.map(c => c.id);
@@ -1861,9 +2032,14 @@ serve(async (req) => {
           const orderIds = finalOrders.map(o => o.id);
           const custIds = [...new Set(finalOrders.map(o => o.customer_id))];
 
-          const [custRes, itemsRes] = await Promise.all([
+          const staffIds = [...new Set(finalOrders.map(o => o.staff_user_id).filter(Boolean))];
+
+          const [custRes, itemsRes, staffRes] = await Promise.all([
             supabaseAdmin.from('customers').select('id, name, phone').in('id', custIds),
-            supabaseAdmin.from('order_items').select('*').in('order_id', orderIds)
+            supabaseAdmin.from('order_items').select('*').in('order_id', orderIds),
+            staffIds.length
+              ? supabaseAdmin.from('staff_roles').select('user_id, full_name').in('user_id', staffIds)
+              : Promise.resolve({ data: [] as any[] })
           ]);
 
           const custMap = {};
@@ -1875,17 +2051,22 @@ serve(async (req) => {
             itemsMap[it.order_id].push(it);
           });
 
+          const staffMap = {};
+          ((staffRes as any).data || []).forEach(s => { staffMap[s.user_id] = s.full_name; });
+
           const list = finalOrders.map(o => ({
             ...o,
             customers: custMap[o.customer_id] || null,
-            order_items: itemsMap[o.id] || []
+            order_items: itemsMap[o.id] || [],
+            // 让操作人一眼看出这单是谁卖的（售后业绩扣原单销售）
+            staff_name: staffMap[o.staff_user_id] || null
           }));
 
           return json(200, { success: true, list });
 
         } catch (e) {
           console.error('get_order_simple error:', e);
-          return json(500, { message: '查询失败: ' + e.message });
+          return json(500, { message: '查询失败，请稍后重试' });
         }
       }
 
@@ -1895,7 +2076,11 @@ serve(async (req) => {
     return bad('未匹配到具体的业务逻辑');
 
   } catch (err) {
-    console.error('Function Error:', (err as Error).message);
-    return json(500, { success: false, error: (err as Error).message || '服务器内部错误', message: (err as Error).message || '服务器内部错误' });
+    // 兜底异常：业务校验文案可回显，底层错误统一收敛，避免 SQL/表结构等内部信息回流客户端。
+    // 白名单与 staff_manager 保持一致，另加「超出」以放行退款上限一类提示。
+    console.error('Function Error:', (err as Error).message, (err as Error).stack);
+    const msg = (err as Error).message || '';
+    const safe = /失败|至少|必填|无效|不存在|无权|不能|尚未|已存在|越权|未找到|未分配|不合法|格式|超出/.test(msg);
+    return json(500, { success: false, error: '服务器内部错误', message: safe ? msg : '服务器内部错误，请稍后重试' });
   }
 });

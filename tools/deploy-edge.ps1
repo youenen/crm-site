@@ -15,23 +15,25 @@ param(
 $ErrorActionPreference = 'Stop'
 $root = Split-Path -Parent $PSScriptRoot
 
-# 函数名 → 仓库里的源文件
-$map = [ordered]@{
-  'app_api'         = Join-Path $root 'edge\app_api.ts'
-  'sop_scan_engine' = Join-Path $root 'edge\sop_scan_engine.ts'
-  'staff_manager'   = Join-Path $root 'edge\staff_manager.ts'
+# 函数名 → 仓库里的源文件（全部集中在 edge\ 下，和线上保持同一份）
+$known = [ordered]@{
+  'app_api'                   = Join-Path $root 'edge\app_api.ts'
+  'sop_scan_engine'           = Join-Path $root 'edge\sop_scan_engine.ts'
+  'staff_manager'             = Join-Path $root 'edge\staff_manager.ts'
+  'create_order_with_customer'= Join-Path $root 'edge\create_order_with_customer.ts'
 }
 
+$map = [ordered]@{}
 if ($Only.Count -gt 0) {
-  $map = [ordered]@{}
   foreach ($n in $Only) {
-    $known = @{
-      'app_api'         = Join-Path $root 'edge\app_api.ts'
-      'sop_scan_engine' = Join-Path $root 'edge\sop_scan_engine.ts'
-      'staff_manager'   = Join-Path $root 'edge\staff_manager.ts'
-    }
-    if (-not $known.ContainsKey($n)) { throw "未知函数名: $n（可选 app_api / sop_scan_engine / staff_manager）" }
+    if (-not $known.Contains($n)) { throw "未知函数名: $n（可选 $($known.Keys -join ' / ')）" }
+    if (-not (Test-Path -LiteralPath $known[$n])) { throw "找不到源文件: $($known[$n])" }
     $map[$n] = $known[$n]
+  }
+} else {
+  foreach ($k in $known.Keys) {
+    if (Test-Path -LiteralPath $known[$k]) { $map[$k] = $known[$k] }
+    else { Write-Host "[skip] $k 缺少源文件 $($known[$k])，本次不部署（从 Dashboard 拉回源码后即可纳入）" -ForegroundColor DarkYellow }
   }
 }
 
