@@ -1064,28 +1064,32 @@ async function renderBirthdayBoard(){
     };
     const phoneTail = (c) => (c.phone && String(c.phone).length >= 4) ? String(c.phone).slice(-4) : '';
 
-    // 今天的寿星：大卡片 + 一键复制祝福
+    // 今天的寿星：整张卡点进 360 画像；头像和右侧按钮才复制祝福
     const bigCard = (x) => {
       const nm = _bdCleanName(x.c[S.cName] || x.c.name);
       const initial = nm.replace(/[（(].*?[)）]/g, '').slice(-2) || '🎂';
       const pt = phoneTail(x.c);
-      return `<div onclick="copyBirthdayWish('${x.c.id}')" title="点一下复制祝福话术"
+      return `<div onclick="openProfile('${x.c.id}')" title="点卡片看 360 画像"
         style="cursor:pointer;flex:1 1 220px;min-width:200px;display:flex;align-items:center;gap:10px;background:#fff;border:1px solid #fecaca;border-radius:12px;padding:10px 12px;box-shadow:0 1px 4px rgba(220,38,38,.08);">
-        <div style="width:38px;height:38px;flex:0 0 38px;border-radius:50%;background:linear-gradient(135deg,#fb7185,#dc2626);color:#fff;display:flex;align-items:center;justify-content:center;font-size:13px;font-weight:700;">${esc(initial)}</div>
+        <div onclick="event.stopPropagation();copyBirthdayWish('${x.c.id}')" title="点头像复制生日祝福"
+          style="cursor:pointer;width:38px;height:38px;flex:0 0 38px;border-radius:50%;background:linear-gradient(135deg,#fb7185,#dc2626);color:#fff;display:flex;align-items:center;justify-content:center;font-size:13px;font-weight:700;">${esc(initial)}</div>
         <div style="flex:1;min-width:0;">
           <div style="font-size:16px;font-weight:800;color:#b91c1c;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;">${esc(nm)}${pt ? `<span style="font-size:10px;color:#9f1239;font-weight:400;margin-left:6px;">…${esc(pt)}</span>` : ''}</div>
           <div style="font-size:11px;color:var(--text-3);margin-top:2px;">归属 ${esc(ownerName(x.c))} · 今天就过生日</div>
         </div>
-        <span style="flex:0 0 auto;background:#dc2626;color:#fff;font-size:11px;font-weight:700;padding:5px 10px;border-radius:999px;white-space:nowrap;">复制祝福</span>
+        <span onclick="event.stopPropagation();copyBirthdayWish('${x.c.id}')" title="复制生日祝福"
+          style="flex:0 0 auto;background:#dc2626;color:#fff;font-size:11px;font-weight:700;padding:5px 10px;border-radius:999px;white-space:nowrap;">复制祝福</span>
       </div>`;
     };
 
-    // 3 天内的寿星：小胶囊
+    // 3 天内的寿星：点胶囊进画像，点里面的 📋 才复制
     const chip = (x) => {
       const nm = _bdCleanName(x.c[S.cName] || x.c.name);
-      return `<span onclick="copyBirthdayWish('${x.c.id}')" title="${esc(nm)}（归属 ${esc(ownerName(x.c))}）· ${x.diff} 天后生日，点一下复制祝福"
-        style="cursor:pointer;display:inline-flex;align-items:center;gap:4px;background:#fffbeb;border:1px solid #fde68a;color:#b45309;border-radius:999px;padding:3px 10px;font-size:12px;font-weight:600;">
-        🗓️ ${esc(nm)} · ${x.diff}天后</span>`;
+      return `<span onclick="openProfile('${x.c.id}')" title="${esc(nm)}（归属 ${esc(ownerName(x.c))}）· ${x.diff} 天后生日，点一下看画像"
+        style="cursor:pointer;display:inline-flex;align-items:center;gap:4px;background:#fffbeb;border:1px solid #fde68a;color:#b45309;border-radius:999px;padding:3px 8px 3px 10px;font-size:12px;font-weight:600;">
+        🗓️ ${esc(nm)} · ${x.diff}天后
+        <b onclick="event.stopPropagation();copyBirthdayWish('${x.c.id}')" title="复制生日祝福"
+          style="cursor:pointer;background:#fff;border:1px solid #fde68a;border-radius:999px;padding:0 5px;font-size:11px;font-weight:600;color:#b45309;">📋</b></span>`;
     };
     const soonShown = soon.slice(0, 10);
     const soonMore = soon.length - soonShown.length;
@@ -1097,7 +1101,7 @@ async function renderBirthdayBoard(){
           <span style="font-size:17px;font-weight:800;color:${today.length ? '#b91c1c' : '#b45309'};letter-spacing:.3px;white-space:nowrap;">
             ${today.length ? `今日寿星 ${today.length} 人` : `3 天内生日 ${soon.length} 人`}
           </span>
-          <span style="font-size:11px;color:#9f1239;background:#fff;border:1px solid #fecaca;border-radius:999px;padding:2px 10px;white-space:nowrap;">说句生日快乐，比发优惠券更管用 · 点名字可复制话术</span>
+          <span style="font-size:11px;color:#9f1239;background:#fff;border:1px solid #fecaca;border-radius:999px;padding:2px 10px;white-space:nowrap;">点卡片看 360 画像 · 点头像或「复制祝福」发话术</span>
         </div>
         ${today.length ? `<div style="display:flex;gap:10px;flex-wrap:wrap;">${today.map(bigCard).join('')}</div>` : ''}
         ${soon.length ? `
