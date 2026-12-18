@@ -793,7 +793,23 @@ async function saveOrder(targetStatus = 'pending_review', btnEl = null) {
     else { const modal = document.querySelector('.modal-overlay') || document.querySelector('.modal'); if (modal) modal.style.display = 'none'; }
 
     toast(`✅ ${isEditingMsg ? '订单已修改' : '订单创建成功'}${targetStatus === 'draft' ? '（草稿）' : '，已提交审核'}，单号：${resOrderNo}`, 'success');
-    
+
+    // 特价标记自校正（2026-12-19）：create_order_with_items 老版本不写 is_special_audit，
+    // 前端算对了也会在落库时丢掉，店长就看不到特价标。这里回读一次，缺了就补上。
+    if (isSpecialAudit && ret?.order?.id) {
+      try {
+        const { data: chk } = await db.from('orders').select('is_special_audit').eq('id', ret.order.id).maybeSingle();
+        if (chk && chk.is_special_audit !== true) {
+          const { error: upErr } = await db.from('orders').update({ is_special_audit: true }).eq('id', ret.order.id);
+          if (upErr) console.warn('[特价标记] 回写失败：', upErr.message);
+          else {
+            console.info('[特价标记] RPC 没写 is_special_audit，已回写补齐 order_id=', ret.order.id);
+            toast('已自动补记「特价审批」标记（建议顺便执行 db\\fix_create_order_special_audit_20261215.sql 彻底修复）', 'warning');
+          }
+        }
+      } catch (e) { console.warn('[特价标记] 回读失败', e && e.message); }
+    }
+
     invalidateOrderCache();
     loadOrders();
     return true;

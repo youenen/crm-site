@@ -1249,8 +1249,14 @@ async function saveTempOrder(custId){
       try {
         const { data: chk } = await db.from('orders').select('is_special_audit').eq('id', ret.order.id).maybeSingle();
         if (chk && chk.is_special_audit !== true) {
-          console.warn('[临时开单] is_special_audit 未写入，请执行 db\\fix_create_order_special_audit_20261215.sql');
-          toast('订单已创建，但「特价审批」标记没写进库（需执行 db\\fix_create_order_special_audit_20261215.sql），请提醒店长手工核价', 'warning');
+          console.warn('[临时开单] is_special_audit 未写入，尝试回写补齐');
+          const { error: upErr } = await db.from('orders').update({ is_special_audit: true }).eq('id', ret.order.id);
+          if (upErr) {
+            console.warn('[临时开单] 回写失败', upErr.message);
+            toast('订单已创建，但「特价审批」标记没写进库（需执行 db\\fix_create_order_special_audit_20261215.sql），请提醒店长手工核价', 'warning');
+          } else {
+            console.info('[临时开单] 已回写 is_special_audit=true, order_id=', ret.order.id);
+          }
         }
       } catch (e) { console.warn('[临时开单] 特价标记回读失败', e.message); }
     }

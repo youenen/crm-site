@@ -356,7 +356,10 @@ async function loadOrders() {
       (custList || []).forEach(c => { custMap[String(c.id)] = c; });
     }
     rows = rows.map(r => ({ ...r, customers: custMap[String(r.customer_id)] || {} }));
-    
+
+    // 开单 RPC 曾漏写 is_special_audit，历史单可能是 false，店长就看不到特价标
+    await _backfillSpecialFlags(rows);
+
     _orderRows = rows.map(r => ({ ...r, status: normStatus(r.status) }));
     _orderTotalCount = totalCount;
     
@@ -373,6 +376,71 @@ async function loadOrders() {
     
   } catch (e) {
     if (_seq === _orderLoadSeq) toast('加载订单异常：' + (e?.message || ''), 'error');
+  }
+}
+
+/* ================== 特价标记兜底 ==================
+ * 背景：正式开单与临时开单都走 RPC create_order_with_items，
+ *   该函数原版只写 16 个字段、没有 is_special_audit（修复脚本 db\fix_create_order_special_audit_20261215.sql），
+ *   在跑修复脚本之前，凡是「大克减 / 低折扣」的单，库里的标记都是 false，
+ *   于是店长在列表里看到的只是普通「待审核」，白白放过了该重点核价的单。
+ * 做法：对当页「待审核且未标记」的单，按 order_items 现算一次规则，
+ *   命中就在本页补显 🔥特价待批，并回写库（回写失败只影响下次加载，不影响本页）。
+ * 口径与开单页完全一致：计价 gram_discount >= 克减线，计件 discount_rate < 折扣线。
+ */
+let _specialTh = null;
+async function _loadSpecialThresholds(){
+  if (_specialTh) return _specialTh;
+  let piece = _auditDiscountPiece || 6, weight = _auditDiscountWeight || 50;
+  try {
+    const { data, error } = await db.from('system_settings')
+      .select('key,value').in('key', ['audit_discount_piece', 'audit_discount_weight']);
+    if (error) throw error;
+    (data || []).forEach(r => {
+      const v = Number(r.value);
+      if (r.key === 'audit_discount_piece' && Number.isFinite(v) && v > 0 && v < 10) piece = v;
+      if (r.key === 'audit_discount_weight' && Number.isFinite(v) && v > 0) weight = v;
+    });
+  } catch (e) {
+    console.warn('[特价兜底] 审批线读取失败，改用默认 6 折 / 50 元/克', e && e.message);
+  }
+  _specialTh = { piece, weight };
+  return _specialTh;
+}
+
+async function _backfillSpecialFlags(rows){
+  try {
+    const cand = (rows || []).filter(r =>
+      r && r.is_special_audit !== true &&
+      (r.status === undefined || normStatus(r.status) === '待审核')
+    );
+    if (!cand.length) return;
+    const th = await _loadSpecialThresholds();
+    const ids = cand.map(r => r.id);
+    const { data: items, error } = await db.from('order_items')
+      .select('order_id, pricing_mode, discount_rate, gram_discount').in('order_id', ids);
+    if (error) { console.warn('[特价兜底] 明细读取失败', error.message); return; }
+
+    const hit = new Set();
+    (items || []).forEach(it => {
+      const rate = Number(it.discount_rate), gd = Number(it.gram_discount);
+      const lowPiece = it.pricing_mode === 'piece' && Number.isFinite(rate) && rate > 0 && rate < th.piece;
+      const bigWeight = it.pricing_mode === 'weight' && Number.isFinite(gd) && gd >= th.weight;
+      if (lowPiece || bigWeight) hit.add(String(it.order_id));
+    });
+    if (!hit.size) return;
+
+    cand.forEach(r => { if (hit.has(String(r.id))) r.is_special_audit = true; });
+    const fixIds = cand.filter(r => hit.has(String(r.id))).map(r => r.id);
+    console.info('[特价兜底] 明细命中特价规则但库里没标记，本页已补显：', fixIds);
+
+    const { error: upErr } = await db.from('orders')
+      .update({ is_special_audit: true })
+      .in('id', fixIds)
+      .in('status', ['待审核', 'pending_review']);
+    if (upErr) console.warn('[特价兜底] 回写库失败（权限或 RLS），本页显示不受影响：', upErr.message);
+  } catch (e) {
+    console.warn('[特价兜底] 异常', e && e.message);
   }
 }
 
@@ -448,6 +516,9 @@ async function openBatchApprovePick() {
   }
 
   if (!rows.length) { toast('当前筛选下没有待审核订单', 'warning'); return; }
+
+  // 批量审批这块也必须兜底：库里的标记可能是旧的 false，否则特价单会被当普通单一键通过
+  await _backfillSpecialFlags(rows);
 
   window._batchPickRows = rows;
   const normal = rows.filter(r => r.is_special_audit !== true);
