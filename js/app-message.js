@@ -603,9 +603,20 @@ async function refreshTodoNow(btn){
   }
 }
 
-/** 只数行数：head:true 不返回数据体，比拉 1000 行 id 轻很多。
- *  走 /api/proxy 万一拿不到 Content-Range，count 会是 null —— 此时保留旧数字，不清零。 */
-function _cntOf(res){ return (res && !res.error && typeof res.count === 'number') ? res.count : null; }
+/** 数行数：先走 head+count（不传数据体，最省流量），拿不到 Content-Range 就退回拉 id 数行。
+ *  2026-12-19 修复：上一版只用 head+count，线上经 /api/proxy 拿不到那个响应头时 count 全是 null，
+ *  结果导航栏一个角标都不显示。现在两条路都试，哪条通就用哪条。 */
+async function _countRows(table, build){
+  try{
+    const r = await build(db.from(table).select('id', { count: 'exact', head: true }));
+    if(r && !r.error && typeof r.count === 'number') return r.count;
+    const r2 = await build(db.from(table).select('id').limit(5000));
+    if(r2 && !r2.error) return (r2.data || []).length;
+    if(r && r.error) console.warn('[角标] ' + table + ' 计数失败：', r.error.message);
+    if(r2 && r2.error) console.warn('[角标] ' + table + ' 计数回退失败：', r2.error.message);
+    return null;
+  }catch(e){ console.warn('[角标] ' + table + ' 计数异常', e && e.message); return null; }
+}
 
 /** 待办页头「最近更新 HH:MM」 */
 function _stampTodoUpdatedAt(){
@@ -625,8 +636,7 @@ async function refreshTodoBadge(){
   try{
     // 财务不做 SOP / 提醒，但订单审核要看得见（原来所有角标一律归 0，等于对财务是瞎的）
     if(fin && !adminAll && !mine){
-      const of = await db.from('orders').select('id', { count: 'exact', head: true }).in('status', ['待审核', 'pending_review']);
-      const nf = _cntOf(of);
+      const nf = await _countRows('orders', q => q.in('status', ['待审核', 'pending_review']));
       if(nf !== null) setOrderBadge(nf);
       setTodoBadge(0); setCockpitBadge(0); setPoolBadge(0);
       _stampTodoUpdatedAt();
@@ -634,22 +644,20 @@ async function refreshTodoBadge(){
     }
 
     // SOP / 提醒的范围交给 RLS 决定，与「我的待办」页列表、驾驶舱看板保持同一口径。
-    let rq = db.from('reminders').select('id', { count: 'exact', head: true }).eq('is_done', false);
-    if(!adminAll) rq = rq.eq('created_by', me.id);
     // 待审核订单：店长/超管看全店；销售只看自己名下的（他只能审自己的单，全店数字对他没意义）
-    let oq = db.from('orders').select('id', { count: 'exact', head: true }).in('status', ['待审核', 'pending_review']);
-    if(!adminAll) oq = oq.eq('staff_user_id', me.id);
-    const [r, s, c, p, o] = await Promise.all([
-      rq,
-      db.from('sop_tasks').select('id', { count: 'exact', head: true }).eq('status', '待完成'),
-      db.from('sop_tasks').select('id', { count: 'exact', head: true }).eq('status', '待完成').lte('task_date', today),
-      db.from('customers').select('id', { count: 'exact', head: true }).is('owner_id', null).eq('is_deleted', false),
-      oq
+    const [nRem, nSop, nCockpit, nPool, nAudit] = await Promise.all([
+      _countRows('reminders', q => {
+        q = q.eq('is_done', false);
+        return adminAll ? q : q.eq('created_by', me.id);
+      }),
+      _countRows('sop_tasks', q => q.eq('status', '待完成')),
+      _countRows('sop_tasks', q => q.eq('status', '待完成').lte('task_date', today)),
+      _countRows('customers', q => q.is('owner_id', null).eq('is_deleted', false)),
+      _countRows('orders', q => {
+        q = q.in('status', ['待审核', 'pending_review']);
+        return adminAll ? q : q.eq('staff_user_id', me.id);
+      })
     ]);
-    const bad = r.error || s.error || c.error;
-    if(bad){ console.warn('[角标] 读取失败：', bad.message, bad.details || ''); return; }
-    const nRem = _cntOf(r), nSop = _cntOf(s), nCockpit = _cntOf(c);
-    const nPool = _cntOf(p), nAudit = _cntOf(o);
     if(nRem !== null && nSop !== null) setTodoBadge(nRem + nSop);
     if(nCockpit !== null) setCockpitBadge(nCockpit);
     if(nPool !== null) setPoolBadge(nPool);
