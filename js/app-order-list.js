@@ -1004,6 +1004,20 @@ async function _doUpdateOrderStatus(orderId, newStatus, cancelReason = '') {
 
   // 特价单：审核通过必须先填店长审批意见（写入独立字段，不再污染 remark）
   if (newStatus === '已完成' && Boolean(cur.is_special_audit)) {
+    // 销售申请特价时被强制在【备注】里写原因，这里回查一次带出来给审批人看，
+    // 列表查询可能没取 remark（COLS 里没有），所以单独查一列，不依赖缓存。
+    let applyReason = cur.remark;
+    if (applyReason === undefined) {
+      const { data: _rmk } = await db.from('orders').select('remark').eq('id', orderId).maybeSingle();
+      applyReason = _rmk ? _rmk.remark : '';
+    }
+    applyReason = String(applyReason || '').trim();
+    const reasonHtml = applyReason
+      ? `<div style="background:#f7f8fa;border-left:3px solid var(--brand,#1a73e8);padding:10px 12px;border-radius:0 6px 6px 0;margin-bottom:12px;">
+           <div style="font-size:12px;color:var(--text-6,#888);margin-bottom:4px;">销售填写的特价原因</div>
+           <div style="font-size:13px;color:var(--text-8,#222);line-height:1.6;white-space:pre-wrap;">${esc(applyReason)}</div>
+         </div>`
+      : `<div style="background:#fdecea;color:#b3261e;padding:10px 12px;border-radius:6px;margin-bottom:12px;font-size:13px;">⚠️ 这张单没有填写特价原因（多为老订单），建议退回让销售补一句。</div>`;
     openFormDrawer({
       title: '📝 特价订单审批意见', submitText: '确认审核通过', accent: '#1e8e3e',
       onConfirm: async () => {
@@ -1015,7 +1029,7 @@ async function _doUpdateOrderStatus(orderId, newStatus, cancelReason = '') {
           special_approved_at: new Date().toISOString()
         });
       },
-      body: `<div style="background:#fff3e0;padding:12px;border-radius:8px;margin-bottom:12px;color:var(--warn);">⚠️ 该订单为特价审批订单，请填写本次审批意见，系统将永久留痕。</div><div class="fg"><label>审批意见 *</label><textarea id="specialApproveReason" rows="3" placeholder="例如：老客户维护、店庆活动优惠等"></textarea></div>`
+      body: `<div style="background:#fff3e0;padding:12px;border-radius:8px;margin-bottom:12px;color:var(--warn);">⚠️ 该订单为特价审批订单，请看完销售填的原因再写审批意见，系统将永久留痕。</div>${reasonHtml}<div class="fg"><label>审批意见 *</label><textarea id="specialApproveReason" rows="3" placeholder="例如：老客户维护、店庆活动优惠等"></textarea></div>`
     });
     return;
   }

@@ -1080,7 +1080,7 @@ async function routeOrderByOwnership(custId, preset){
     if(c) _profileCust = c;
     toast(isMine ? '该客户归属本人，按正常单/跟进单开单' : '管理员权限，按正常单开单', 'success');
     if(c){
-      _prefillCustInfo = { id: custId, nameVal: c.name || c[S.cName] || '未填写', phoneVal: c.phone || c[S.cPhone] || '', gender: c.gender || '', pts: Number(c.current_points || 0) };
+      _prefillCustInfo = { id: custId, nameVal: c.name || c[S.cName] || '未填写', phoneVal: c.phone || c[S.cPhone] || '', pts: Number(c.current_points || 0) };
     }
     await openAddOrder(custId, null, true);
   } else {

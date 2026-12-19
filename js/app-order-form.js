@@ -210,7 +210,7 @@ async function openAddOrder(preselectCustId = null, orderId = null, isPreFilled 
     
     if (_prefillCustInfo) {
       const pc = _prefillCustInfo;
-      const showText = custPickLabel({ name: pc.nameVal, phone: pc.phoneVal, gender: pc.gender });
+      const showText = pc.phoneVal ? `${pc.nameVal}（${pc.phoneVal}）` : pc.nameVal;
       selectCustItem(pc.id, showText, pc.pts, false);
       _prefillCustInfo = null;
     }
@@ -219,7 +219,7 @@ async function openAddOrder(preselectCustId = null, orderId = null, isPreFilled 
       const { data: cData } = await db.from(S.cust).select('*').eq('id', editData.customer_id).maybeSingle();
       if (cData) {
         const realPhone = cData[S.cPhone] || cData['mobile'] || cData['phone'];
-        const showText = custPickLabel({ name: cData[S.cName] || '未命名', phone: realPhone, gender: cData.gender });
+        const showText = realPhone ? `${cData[S.cName] || '未命名'}（${realPhone}）` : (cData[S.cName] || '未命名');
         selectCustItem(cData.id, showText, cData.current_points || 0, false);
       }
       
@@ -299,9 +299,9 @@ async function openAddOrder(preselectCustId = null, orderId = null, isPreFilled 
       }
 
       if (preselectCustId && !isPreFilled) {
-        const { data: cData } = await db.from(S.cust).select(S.cName, S.cPhone, 'current_points', 'gender').eq('id', preselectCustId).maybeSingle();
+        const { data: cData } = await db.from(S.cust).select(S.cName, S.cPhone, 'current_points').eq('id', preselectCustId).maybeSingle();
         if (cData) {
-          const showText = custPickLabel({ name: cData[S.cName] || '未命名', phone: cData[S.cPhone], gender: cData.gender });
+          const showText = cData[S.cPhone] ? `${cData[S.cName] || '未命名'}（${cData[S.cPhone]}）` : (cData[S.cName] || '未命名');
           setTimeout(() => { selectCustItem(cData.id, showText, cData.current_points || 0, false); }, 350);
         }
       }

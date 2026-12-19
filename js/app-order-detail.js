@@ -204,6 +204,7 @@ async function openOrderDetail(orderId) {
     <div style="background:${_spPending ? 'var(--danger-bg)' : 'var(--bg-3)'}; border:1px solid ${_spPending ? '#fca5a5' : '#d9d9d9'}; border-left:4px solid ${_spPending ? 'var(--danger)' : '#9e9e9e'}; padding:12px; border-radius:6px; margin-bottom:16px;">
       <div style="font-weight:700; color:${_spPending ? 'var(--danger)' : 'var(--text-2)'}; font-size:14px; margin-bottom:4px;">${_spPending ? '🚨 特价订单 · 待审批' : '🔥 特价订单 · 已审批'}</div>
       <div style="font-size:12px; color:var(--text-2); line-height:1.5;">该订单包含了低折扣或大克减商品，请重点核对下方“商品清单”中的折扣/克减数据。</div>
+      ${String(order.remark || '').trim() ? `<div style="margin-top:8px;font-size:12px;color:var(--text-8);line-height:1.6;white-space:pre-wrap;"><b>销售原因：</b>${esc(String(order.remark).trim())}</div>` : (order.is_special_audit && _spPending ? `<div style="margin-top:8px;font-size:12px;color:var(--danger);">⚠️ 销售没填特价原因</div>` : '')}
       ${!_spPending && order.special_approve_remark ? `<div style="margin-top:8px;padding-top:8px;border-top:1px dashed #d9d9d9;font-size:12px;color:var(--text-8);"><b>审批意见：</b>${esc(order.special_approve_remark)}</div>` : ''}
       ${!_spPending && (order.special_approved_at || order.special_approve_remark) ? `<div style="font-size:11px;color:#9e9e9e;margin-top:4px;">审批人：${esc(order._approverName || '未记录')} · 审批时间：${order.special_approved_at ? new Date(order.special_approved_at).toLocaleString('zh-CN', { hour12: false }) : '未记录（历史数据）'}</div>` : ''}
     </div>
@@ -780,6 +781,9 @@ window.debounceCustSearch = function(kw) {
   }, 300);
 };
 
+// 上一次的搜索结果留在内存里，补完称谓要就地重绘，不必再查一次接口
+let _lastCustKw = '', _lastCustData = null;
+
 async function searchCustData(kw, mode) {
   // PostgREST 的 or 表达式用 , . ( ) 等字符做语法分隔，用户输入里带这些会破坏过滤条件，
   // 必须先剥掉再拼接（与 app-customer.js、公海搜索保持一致的处理方式）。
@@ -789,9 +793,58 @@ async function searchCustData(kw, mode) {
   if (isSales()) q = q.eq(S.cOwner, me.id);
   
   const { data } = await q;
+  _lastCustKw = safe; _lastCustData = data || [];
   if (mode === 'pc') renderPcDrop(data, safe);
   else renderMobilePanel(data, safe);
 }
+
+/** 客户名后面的称谓徽标：已有称谓显示品牌色标签，缺失显示「补称谓」可点标签
+ *  统计过客户表里 gender 空着一大把，销售开单时就地补最快，不用再跑客户页。
+ */
+function _custSfxBadge(c, mode) {
+  const sfx = custPickSuffix(c);
+  if (sfx) {
+    return `<span style="font-weight:normal;font-size:12px;color:var(--brand);background:var(--brand-bg);border-radius:4px;padding:1px 6px;margin-left:6px;">${sfx}</span>`;
+  }
+  if (/(先生|女士|小姐|太太|老板)$/.test(c[S.cName] || '')) return '';
+  return `<span onclick="event.stopPropagation();quickSetGender('${c.id}','${mode}')" style="font-weight:normal;font-size:12px;color:#b25000;background:#fff3e0;border:1px dashed #f0b37e;border-radius:4px;padding:1px 6px;margin-left:6px;cursor:pointer;">补称谓</span>`;
+}
+
+/** 就地补称谓：把下拉替换成「先生 / 女士」两个按钮，选完直接存库并重绘列表 */
+window.quickSetGender = function (custId, mode) {
+  const host = mode === 'pc' ? document.getElementById('oCustDropPc') : document.getElementById('custSearchList');
+  if (!host) return;
+  const row = (_lastCustData || []).find(x => String(x.id) === String(custId));
+  const nm = row ? (row[S.cName] || '') : '';
+  host.innerHTML = `
+    <div style="padding:14px;">
+      <div style="font-size:13px;color:var(--text-7);margin-bottom:10px;">给「${esc(nm || '该客户')}」补一个称谓</div>
+      <div style="display:flex;gap:8px;">
+        <button class="btn-primary" style="flex:1;padding:10px;font-size:14px;" onclick="saveCustGender('${custId}','男','${mode}')">先生</button>
+        <button class="btn-primary" style="flex:1;padding:10px;font-size:14px;background:#d6336c;border-color:#d6336c;" onclick="saveCustGender('${custId}','女','${mode}')">女士</button>
+        <button class="btn-secondary" style="padding:10px 14px;font-size:14px;" onclick="closeCustGenderPanel('${mode}')">返回</button>
+      </div>
+    </div>`;
+};
+
+/** 关闭补称谓面板，回到刚才那份搜索结果 */
+window.closeCustGenderPanel = function (mode) {
+  if (mode === 'pc') renderPcDrop(_lastCustData, _lastCustKw);
+  else renderMobilePanel(_lastCustData, _lastCustKw);
+};
+
+window.saveCustGender = async function (custId, gender, mode) {
+  try {
+    const { error } = await db.from(S.cust).update({ gender }).eq('id', custId);
+    if (error) throw error;
+    const row = (_lastCustData || []).find(x => String(x.id) === String(custId));
+    if (row) row.gender = gender;
+    toast(`已补上称谓：${gender === '男' ? '先生' : '女士'}`, 'success');
+  } catch (e) {
+    toast('补称谓失败：' + (e && e.message ? e.message : e), 'error');
+  }
+  closeCustGenderPanel(mode);
+};
 
 function renderPcDrop(data, kw = '') {
   const drop = document.getElementById('oCustDropPc'); if (!drop) return;
@@ -800,10 +853,10 @@ function renderPcDrop(data, kw = '') {
     return;
   }
   drop.innerHTML = data.map(c => {
-    const text = custPickLabel(c);
-    const sfx = custPickSuffix(c);
+    // 回填输入框保持原样「姓名 (手机)」，称谓只做下拉里的可读提示 + 缺失提醒
+    const text = `${c[S.cName] || '未命名'} (${c[S.cPhone] || '无手机'})`;
     return `<div onclick="selectCustItem('${c.id}', '${jsAttr(text)}', ${c.current_points || 0})" style="padding:10px;border-bottom:1px solid var(--line-3);cursor:pointer;" onmouseover="this.style.background='#f5f5f5'" onmouseout="this.style.background='#fff'">
-      <div style="font-weight:600;font-size:14px;color:var(--text-8);">${esc(c[S.cName] || '未命名')}${sfx ? `<span style="font-weight:normal;font-size:12px;color:var(--brand);background:var(--brand-bg);border-radius:4px;padding:1px 5px;margin-left:6px;">${sfx}</span>` : ''}<span style="font-weight:normal;color:var(--text-7);font-size:13px;margin-left:6px;">${esc(c[S.cPhone] || '')}</span></div>
+      <div style="font-weight:600;font-size:14px;color:var(--text-8);">${esc(c[S.cName] || '未命名')}${_custSfxBadge(c, 'pc')}<span style="font-weight:normal;color:var(--text-7);font-size:13px;margin-left:6px;">${esc(c[S.cPhone] || '')}</span></div>
       <div style="font-size:12px;color:var(--text-6);margin-top:2px;">${c.member_card_no ? '卡号：'+esc(c.member_card_no) : ''}<span style="color:var(--warn);float:right;font-weight:600;">🪙 ${c.current_points || 0} 分</span></div>
     </div>`;
   }).join('');
@@ -847,10 +900,9 @@ function renderMobilePanel(data, kw = '') {
     return;
   }
   listEl.innerHTML = data.map(c => {
-    const text = custPickLabel(c);
-    const sfx = custPickSuffix(c);
+    const text = `${c[S.cName] || '未命名'} (${c[S.cPhone] || '无手机'})`;
     return `<div onclick="selectCustItem('${c.id}', '${jsAttr(text)}', ${c.current_points || 0}, true)" style="padding:14px; border-bottom:1px solid var(--line-3); cursor:pointer;">
-      <div style="font-weight:600; font-size:15px; color:var(--text-8);">${esc(c[S.cName] || '未命名')}${sfx ? `<span style="font-weight:normal; font-size:12px; color:var(--brand); background:var(--brand-bg); border-radius:4px; padding:1px 5px; margin-left:6px;">${sfx}</span>` : ''}<span style="font-weight:normal; color:var(--text-7); font-size:13px; margin-left:6px;">${esc(c[S.cPhone] || '')}</span></div>
+      <div style="font-weight:600; font-size:15px; color:var(--text-8);">${esc(c[S.cName] || '未命名')}${_custSfxBadge(c, 'mobile')}<span style="font-weight:normal; color:var(--text-7); font-size:13px; margin-left:6px;">${esc(c[S.cPhone] || '')}</span></div>
       <div style="font-size:12px; color:var(--text-6); margin-top:4px;">${c.member_card_no ? '卡号：'+esc(c.member_card_no) : ''}<span style="color:var(--warn); float:right; font-weight:600;">🪙 ${c.current_points || 0} 分</span></div>
     </div>`;
   }).join('');
@@ -973,7 +1025,7 @@ window.submitQuickNewCust = async function(mode) {
         }
         if (String(hit.owner_id) === String(me && me.id)) {
           toast(`该手机号已有你的客户「${hit.name || ''}」，已直接选中`, 'warning');
-          selectCustItem(hit.id, custPickLabel({ name: hit.name, phone: hit.phone, gender: hit.gender }), Number(hit.current_points || 0), mode === 'mobile');
+          selectCustItem(hit.id, `${hit.name || ''} (${hit.phone || ''})`, Number(hit.current_points || 0), mode === 'mobile');
           return;
         }
         return toast(`手机号 ${phone} 已存在，归属「${hit.owner_name || '其他同事'}」，请用「📞 手机号查客户」走临时接待`, 'error');
@@ -1005,7 +1057,7 @@ window.submitQuickNewCust = async function(mode) {
   const newCust = data[0];
   toast('客户创建成功', 'success');
   
-  const text = custPickLabel(newCust);
+  const text = `${newCust.name} (${newCust.phone || ''})`;
   selectCustItem(newCust.id, text, 0, mode === 'mobile');
 };
 
