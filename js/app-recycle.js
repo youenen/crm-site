@@ -13,7 +13,7 @@ let _rcCustId = null;           // 手机号实时查到的客户档案 id，nul
 let _rcCustName = '';           // 档案里的姓名，保存时用来核对有没有串号
 let _rcPhoneTimer = null;       // 手机号查询防抖
 let _rcPhoneSeq = 0;            // 查询序号，防止慢请求把新号码的结果覆盖掉
-let _rcLockedWindow = false;    // 当前账号是否被锁在「近 2 个月」（店长/销售为 true，超管 false）
+let _rcLockedWindow = false;    // 当前账号是否被锁在「近 2 个月」（店长/销售为 true，超管/财务 false）
 
 /* ================== 工具 ================== */
 function genRecycleNo() {
@@ -98,17 +98,20 @@ function _fillRecycleStaffOptions() {
 }
 
 /* ================== 可见窗口（2026-12-19） ==================
- * 超管：不限时间，全部可查。
+ * 超管 / 财务：不限时间，全部可查。
  * 店长 / 销售顾问：只看近 2 个月——列表、统计卡、成色汇总、按顾问汇总都按这条线截断。
  * 说明：这是前端口径，SQL 里仍然取得到更早的数据。要真正「看不到」，
- *       需要配套的 RLS / 视图策略（见 db/recycle_2m_window_20261219.sql）。
+ *       需要配套的 RLS / 视图策略（见 db/recycle_2m_window_20261219.sql、
+ *       db/recycle_finance_read_20261219.sql）。
  */
 function _rcAdminAll() {
-  // 2026-12-19：只有超级管理员不受窗口限制。店长纳入「近 2 个月」，
-  // 和销售同一口径（原来这里用的是 isAdmin()，而 ADMIN_ROLES 含店长，
+  // 2026-12-19：不限窗口的只有超管和财务。
+  // 店长纳入「近 2 个月」，和销售同一口径（原来这里用的是 isAdmin()，而 ADMIN_ROLES 含店长，
   // 所以店长实际上能看到全部历史，和上面注释写的不一致）。
-  // 库层对应的策略是 db/recycle_2m_window_20261219.sql，前端只是界面，门在 RLS。
-  return typeof isSuperAdmin === 'function' && isSuperAdmin();
+  // 财务对账要看全部历史：库层 recycle_orders_select_finance 已放行
+  // （db/recycle_finance_read_20261219.sql），这里放行才能解开日期框。
+  return (typeof isSuperAdmin === 'function' && isSuperAdmin())
+      || (typeof isFinance === 'function' && isFinance());
 }
 
 /** 店长/销售的时间下界（YYYY-MM-DD）；超管返回空字符串表示不限 */
@@ -199,7 +202,7 @@ function renderRecycleList() {
     ? _recycleRows.filter(r => ((_rcPurityByRecycle[r.id] || {})[_rcPurityFilter] || 0) > 0)
     : _recycleRows;
   if (cnt) {
-    const lockTip = _rcLockedWindow ? `　🔒 仅近 2 个月（超管不限）` : '';
+    const lockTip = _rcLockedWindow ? `　🔒 仅近 2 个月（超管/财务不限）` : '';
     cnt.textContent = `共 ${visible.length} 条${_rcPurityFilter ? `（成色：${_rcPurityFilter}，全部 ${_recycleRows.length} 条）` : ''}${_recycleRows.length >= 300 ? '（已达 300 条上限，请缩小日期范围）' : ''}${lockTip}`;
   }
   if (!tbody) return;
