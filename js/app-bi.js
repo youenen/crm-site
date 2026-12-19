@@ -1589,20 +1589,38 @@ function bdStaffName(uid){
 async function loadBdAssigned(){
   window._bdAssigned = window._bdAssigned || {};
   try{
+    // 2026-12-19 修正（老板提问：销售做完以后店长端变回「待指派」还是「已完成」）：
+    // 原来只查 status='待完成'，销售一完成（或在画像里存了跟进记录被自动销卡），
+    // 这条任务就查不到了，卡片原地退回「👤 指派」——看起来像根本没人派过，店长会重复派。
+    // 现在把「已完成」也读出来，卡片显示 ✅ 已完成（不可再改派）。
+    // task_date 限定在这批寿星的天数范围内，去年的已完成任务不会串到今年。
+    const pad = n => String(n).padStart(2, '0');
+    const ymd = d => d.getFullYear() + '-' + pad(d.getMonth() + 1) + '-' + pad(d.getDate());
+    const from = ymd(new Date(Date.now() - 3 * 86400000));
+    const to   = ymd(new Date(Date.now() + 10 * 86400000));
+
     const { data, error } = await db.from('sop_tasks')
-      .select('id, customer_id, task_name, assignee_user_id')
-      .eq('status', '待完成')
+      .select('id, customer_id, task_name, assignee_user_id, status, task_date')
       .like('task_name', '生日%')
+      .in('status', ['待完成', '已完成'])
+      .gte('task_date', from).lte('task_date', to)
       .limit(800);
     if(error) throw error;
-    const map = {}; const tmap = {};
+
+    const pend = {}, done = {};
     (data || []).forEach(t => {
       const k = String(t.customer_id);
-      map[k] = t.assignee_user_id || '待认领';
-      tmap[k] = { id: t.id, uid: t.assignee_user_id || '', name: t.task_name || '' };
+      const rec = { id: t.id, uid: t.assignee_user_id || '', name: t.task_name || '', status: t.status };
+      if (t.status === '待完成') pend[k] = rec;
+      else if (!done[k]) done[k] = rec;
     });
+    // 同一客户既有一条已完成、又有一条待派时，以「待完成」为准（说明又派了一次）
+    Object.keys(done).forEach(k => { if (!pend[k]) pend[k] = done[k]; });
+
+    const map = {}; 
+    Object.keys(pend).forEach(k => { map[k] = pend[k].uid || '待认领'; });
     window._bdAssigned = map;
-    window._bdAssignedTask = tmap;
+    window._bdAssignedTask = pend;
   }catch(e){
     console.warn('生日指派状态读取失败（不影响其它功能）：', e && e.message);
   }
@@ -1612,12 +1630,22 @@ async function loadBdAssigned(){
  *  2026-12-19：已指派的卡改成可点（改派），不然引擎按归属派完人之后，
  *  店长想换人完全没入口，只能干看着「已指派」。 */
 function bdAssignBtn(cid, big){
+  const rec = (window._bdAssignedTask || {})[String(cid)];
   const asg = (window._bdAssigned || {})[String(cid)];
+
+  // 已完成：销售已经发过祝福（或跟进记录把这条 SOP 销掉了）。绿色实心，不可点，避免店长再派一次。
+  if (rec && rec.status === '已完成') {
+    const who = bdStaffName(rec.uid);
+    const label = (who && who !== '待认领') ? '· ' + who : '';
+    if (big) return `<span class="bd-act bd-done" title="这条生日任务已由${esc(label || '销售')}完成"><i>✅</i><em><span class="bd-done-full">已完成${esc(label)}</span><span class="bd-done-short">完成</span></em></span>`;
+    return `<b class="bd-mini bd-done" title="生日任务已完成">✅</b>`;
+  }
+
   if(asg){
     const who = bdStaffName(asg);
     const label = (who && who !== '待认领') ? '· ' + who : '';
-    if(big) return `<span class="bd-act bd-done bd-done-click" onclick="event.stopPropagation();reassignBirthdayTask('${cid}')" title="已指派${label}，点一下改派"><i>✅</i><em><span class="bd-done-full">已指派${esc(label)}</span><span class="bd-done-short">已指派</span></em></span>`;
-    return `<b class="bd-mini bd-done bd-done-click" onclick="event.stopPropagation();reassignBirthdayTask('${cid}')" title="已指派${label}，点一下改派">✅</b>`;
+    if(big) return `<span class="bd-act bd-assigned bd-done-click" onclick="event.stopPropagation();reassignBirthdayTask('${cid}')" title="已指派${label}，销售还没完成，点一下改派"><i>📤</i><em><span class="bd-done-full">已指派${esc(label)}</span><span class="bd-done-short">已指派</span></em></span>`;
+    return `<b class="bd-mini bd-assigned bd-done-click" onclick="event.stopPropagation();reassignBirthdayTask('${cid}')" title="已指派${label}，销售还没完成，点一下改派">📤</b>`;
   }
   if(big) return `<span class="bd-act bd-assign" onclick="event.stopPropagation();assignBirthdayTask('${cid}')" title="指派给销售去发祝福"><i>👤</i><em>指派</em></span>`;
   return `<b class="bd-mini" onclick="event.stopPropagation();assignBirthdayTask('${cid}')" title="指派给销售去发祝福">👤</b>`;
@@ -1935,8 +1963,11 @@ function _bdEnsureCss(){
   .bd-assign:active{transform:translateY(0);}
   .bd-done:not(.bd-done-click):hover{transform:none;box-shadow:none;}
   /* 已指派 = 可点改派 */
+  .bd-assigned{background:#eff6ff;color:#1d4ed8;border:1px solid #bfdbfe;}
+  .bd-mini.bd-assigned{background:#eff6ff;border-color:#bfdbfe;color:#1d4ed8;}
   .bd-done-click{cursor:pointer;}
   .bd-done-click:hover{background:#d7f5e3;border-color:#7fcfa4;transform:translateY(-1px);box-shadow:0 3px 10px rgba(4,120,87,.16);}
+  .bd-assigned.bd-done-click:hover{background:#dbeafe;border-color:#93c5fd;box-shadow:0 3px 10px rgba(29,78,216,.16);}
   .bd-done-click:active{transform:translateY(0);box-shadow:none;}
   .bd-chip{transition:border-color .15s ease,box-shadow .15s ease,transform .15s ease;}
   .bd-chip:hover{border-color:#f59e0b;box-shadow:0 3px 10px rgba(180,83,9,.16);transform:translateY(-1px);}

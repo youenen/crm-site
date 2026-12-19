@@ -629,7 +629,11 @@ async function _todoSilentReload(){
   _todoReloading = true;
   try{
     if(_pageActive('page-remind')) await loadReminders();          // 内部会带着 loadSopAssigned()
-    else if(_pageActive('page-cockpit') && typeof renderSOPTasks === 'function') await renderSOPTasks();
+    else if(_pageActive('page-cockpit')){
+      if(typeof renderSOPTasks === 'function') await renderSOPTasks();
+      // 生日看板的「已指派 / 已完成」也跟着刷，否则销售做完了店长看到的还是旧状态
+      if(typeof renderBirthdayBoard === 'function'){ try{ window._bdBoardAt = 0; await renderBirthdayBoard(); }catch(e){} }
+    }
   }catch(e){ console.warn('[待办] 静默刷新失败', e && e.message); }
   finally{
     _todoReloading = false;
