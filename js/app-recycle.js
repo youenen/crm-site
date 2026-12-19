@@ -202,7 +202,7 @@ function renderRecycleList() {
     ? _recycleRows.filter(r => ((_rcPurityByRecycle[r.id] || {})[_rcPurityFilter] || 0) > 0)
     : _recycleRows;
   if (cnt) {
-    const lockTip = _rcLockedWindow ? `　🔒 仅近 2 个月（超管/财务不限）` : '';
+    const lockTip = _rcLockedWindow ? `　🔒 仅近 2 个月` : '';
     cnt.textContent = `共 ${visible.length} 条${_rcPurityFilter ? `（成色：${_rcPurityFilter}，全部 ${_recycleRows.length} 条）` : ''}${_recycleRows.length >= 300 ? '（已达 300 条上限，请缩小日期范围）' : ''}${lockTip}`;
   }
   if (!tbody) return;
