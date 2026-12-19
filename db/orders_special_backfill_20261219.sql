@@ -71,7 +71,11 @@ LIMIT 20;
 -- ── 第 3 段（可选）：已完成的特价单也要留灰标「特价」 ──────────────────────
 -- 说明：列表里状态不是「待审核」的特价单会显示灰色「特价」标，用来事后追溯。
 --       但历史单的 is_special_audit 也丢了，所以这些单连灰标都没有。
---       下面这段按同样口径回填「已完成」的单，默认只回填近 180 天，避免动到远古账。
+--       下面这段按同样口径回填「已完成」的单，默认只回填近 90 天，避免动到远古账。
+--       90 天与前端 app-order-list.js 里 _backfillSpecialFlags 的兜底范围保持一致，
+--       否则会出现「SQL 补了灰标、前端却认为超期不补」的口径差。
+--       日期取 COALESCE(order_date, created_at::date)：老单 order_date 可能为空，
+--       直接用 order_date 比较会把它们整批漏掉。
 --       想全量回填就把下面两个日期条件删掉。
 WITH th AS (
   SELECT
@@ -93,12 +97,12 @@ WHERE h.order_id = o.id
   AND o.is_deleted = false
   AND o.is_special_audit IS NOT TRUE
   AND o.status = '已完成'
-  AND o.order_date >= CURRENT_DATE - INTERVAL '180 days';
+  AND COALESCE(o.order_date, o.created_at::date) >= CURRENT_DATE - INTERVAL '90 days';
 
--- 验证：近 180 天已完成单里的特价单
+-- 验证：近 90 天已完成单里的特价单
 SELECT id, order_no, status, is_special_audit, total_amount, order_date
 FROM public.orders
 WHERE is_deleted = false AND status = '已完成' AND is_special_audit IS TRUE
-  AND order_date >= CURRENT_DATE - INTERVAL '180 days'
-ORDER BY order_date DESC
+  AND COALESCE(order_date, created_at::date) >= CURRENT_DATE - INTERVAL '90 days'
+ORDER BY COALESCE(order_date, created_at::date) DESC
 LIMIT 30;

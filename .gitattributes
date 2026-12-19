@@ -1,0 +1,24 @@
+# 统一换行符，避免编辑器/脚本整文件重写后 git diff 出现整篇改动（15788eb 就这么多了 2000 行噪音）
+# 项目里的 js/css/html/sql 在 macOS 上由脚本按 CRLF 写盘，Windows 上 git 也按 CRLF 检出
+* text=auto
+
+*.js        text eol=crlf
+*.css       text eol=crlf
+*.html      text eol=crlf
+*.sql       text eol=crlf
+*.ps1       text eol=crlf
+
+*.md        text eol=lf
+*.json      text eol=lf
+*.ts        text eol=lf
+*.yml       text eol=lf
+*.yaml      text eol=lf
+
+# 二进制，别让它参与换行转换
+*.png       binary
+*.jpg       binary
+*.jpeg      binary
+*.webp      binary
+*.ico       binary
+*.woff      binary
+*.woff2     binary

@@ -1601,7 +1601,10 @@ async function loadBdAssigned(){
 
     const { data, error } = await db.from('sop_tasks')
       .select('id, customer_id, task_name, assignee_user_id, status, task_date')
-      .like('task_name', '生日%')
+      // 用子串匹配：任务名来自规则配置（baseTaskName 取 rule.task_name/rule_name），
+      // 可能是「🎂 生日祝福」「客户生日关怀」，前缀匹配会整批漏掉 → 卡片又退回「指派」。
+      // 项目里其它脚本（sop_park_import_list）也是 '%生日%' 这个口径。
+      .like('task_name', '%生日%')
       .in('status', ['待完成', '已完成'])
       .gte('task_date', from).lte('task_date', to)
       .limit(800);
@@ -1699,10 +1702,21 @@ async function doReassignBirthdayTask(cid){
   if(cands.length && !cands.includes(uid)){ toast('只能派给归属顾问或最近接待（公海除外）', 'error'); return; }
   const staffRow = (_staffRows || []).find(r => String(r[S.sUserId]) === String(uid)) || {};
   try{
-    const { error } = await db.from('sop_tasks')
+    // 带 status='待完成' 条件：改派弹窗打开期间销售可能已经把任务做完，
+    // 无条件 update 会把「已完成」的单改成别人，卡片变成「已完成 · 新人」，记录就假了。
+    const { data: updRows, error } = await db.from('sop_tasks')
       .update({ assignee_user_id: uid, assignee_email: staffRow[S.sEmail] || null, updated_at: new Date().toISOString() })
-      .eq('id', t.id);
+      .eq('id', t.id)
+      .eq('status', '待完成')
+      .select('id');
     if(error) throw error;
+    if(!updRows || !updRows.length){
+      closeModal();
+      toast('这条生日任务已经被销售完成了，不用再改派', 'warning');
+      await loadBdAssigned();
+      renderBirthdayBoard();
+      return;
+    }
     // 改派也要通知：新负责人知道自己接了这条，原负责人不再白等
     const rec = (window._bdRecMap || {})[String(cid)] || {};
     const nm = _bdCleanName(rec[S.cName] || rec.name) || '客户';
@@ -1850,7 +1864,7 @@ async function doAssignBirthdayTask(cid){
       .select('id').eq('customer_id', cid).eq('status', '待完成')
       // 引擎生成的生日任务名是「生日当天祝福：…」，手派的是「生日祝福：…」，
       // 所以用「生日%」一起命中，避免同一客户重复派单
-      .like('task_name', '生日%').limit(1);
+      .like('task_name', '%生日%').limit(1);
     if(dupErr) throw dupErr;
     if(dup && dup.length){
       // 已经有待办了（多数是 SOP 引擎按归属顾问派的）：刷新一下状态，

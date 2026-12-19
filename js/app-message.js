@@ -120,11 +120,12 @@ async function startNotifyEngine(){
   await scanDueNotifications(true);
   refreshTodoBadge();   // 登录后先把侧栏角标点出来，不用等用户点进待办页
   _notifyTimer = setInterval(() => {
-    if(me && _appBooted){
-      scanDueNotifications(false);
-      refreshTodoBadge();
-      _todoSilentReload();   // 列表跟着角标一起刷，别让「数字变了、列表还是旧的」
-    }
+    if(!me || !_appBooted) return;
+    // 切到后台标签页就整轮跳过：原来的 60s 不管可见性照跑，店长账号一天下来是上千个请求
+    if(document.hidden) return;
+    scanDueNotifications(false);
+    refreshTodoBadge();
+    _todoSilentReload();   // 列表跟着角标一起刷，别让「数字变了、列表还是旧的」
     if(isMsgOpen()) loadMessages(); // 面板开着时顺带刷新列表与未读角标
   }, 60000);
   try{
@@ -622,7 +623,19 @@ function _pageActive(id){
 
 /** 静默重载当前页的列表：不闪加载态、不跳滚动位置、不动搜索框里的字 */
 let _todoReloading = false;
-async function _todoSilentReload(){
+
+/** 生日板要不要重画：指针正停在卡片上就跳过，别把人正在看的卡片刷没；
+ *  Realtime/手动刷新（force）立即重查；普通轮询兜底 3 分钟一次就够。 */
+function _bdShouldRefresh(force){
+  const box = document.getElementById('birthdayBoardBox');
+  if(box && box.matches && box.matches(':hover')) return false;
+  if(force){ window._bdBoardAt = 0; return true; }
+  if(Date.now() - (window._bdReloadAt || 0) < 180000) return false;
+  window._bdBoardAt = 0;
+  return true;
+}
+
+async function _todoSilentReload(force){
   if(_todoReloading || !me || !_appBooted) return;
   const sc = document.querySelector('.main-scroll');
   const top = sc ? sc.scrollTop : 0;
@@ -632,7 +645,9 @@ async function _todoSilentReload(){
     else if(_pageActive('page-cockpit')){
       if(typeof renderSOPTasks === 'function') await renderSOPTasks();
       // 生日看板的「已指派 / 已完成」也跟着刷，否则销售做完了店长看到的还是旧状态
-      if(typeof renderBirthdayBoard === 'function'){ try{ window._bdBoardAt = 0; await renderBirthdayBoard(); }catch(e){} }
+      if(typeof renderBirthdayBoard === 'function' && _bdShouldRefresh(force)){
+        try{ await renderBirthdayBoard(); window._bdReloadAt = Date.now(); }catch(e){}
+      }
     }
   }catch(e){ console.warn('[待办] 静默刷新失败', e && e.message); }
   finally{
@@ -645,14 +660,14 @@ async function _todoSilentReload(){
 let _todoChangedTimer = null;
 function _onTodoChangedSoon(){
   clearTimeout(_todoChangedTimer);
-  _todoChangedTimer = setTimeout(() => { refreshTodoBadge(); _todoSilentReload(); }, 800);
+  _todoChangedTimer = setTimeout(() => { refreshTodoBadge(); _todoSilentReload(true); }, 800);
 }
 
 /** 「🔄 刷新」按钮：立即重拉当前页列表 + 角标 */
 async function refreshTodoNow(btn){
   if(btn){ btn.disabled = true; btn.textContent = '刷新中…'; }
   try{
-    await Promise.all([refreshTodoBadge(), _todoSilentReload()]);
+    await Promise.all([refreshTodoBadge(), _todoSilentReload(true)]);
     if(_pageActive('page-pool') && typeof loadPool === 'function') await loadPool();
     toast('已刷新', 'success');
   }catch(e){
@@ -662,39 +677,58 @@ async function refreshTodoNow(btn){
   }
 }
 
+/** 只数行数：head:true 不返回数据体，比拉 1000 行 id 轻很多。
+ *  走 /api/proxy 万一拿不到 Content-Range，count 会是 null —— 此时保留旧数字，不清零。 */
+function _cntOf(res){ return (res && !res.error && typeof res.count === 'number') ? res.count : null; }
+
+/** 待办页头「最近更新 HH:MM」 */
+function _stampTodoUpdatedAt(){
+  const up = document.getElementById('todoUpdatedAt');
+  if(!up) return;
+  const n = new Date();
+  up.textContent = '最近更新 ' + pad2(n.getHours()) + ':' + pad2(n.getMinutes());
+}
+
 async function refreshTodoBadge(){
   if(!me || !me.id) return;
   const adminAll = typeof isAdmin === 'function' && isAdmin();
   const mine = typeof isSales === 'function' && isSales();
-  if(!adminAll && !mine){ setTodoBadge(0); setCockpitBadge(0); setPoolBadge(0); setOrderBadge(0); return; }
+  const fin = typeof isFinance === 'function' && isFinance();
+  if(!adminAll && !mine && !fin){ setTodoBadge(0); setCockpitBadge(0); setPoolBadge(0); setOrderBadge(0); return; }
   const today = todayLocal();
   try{
-    // 不依赖 count 响应头（走 /api/proxy 时不一定拿得到 Content-Range），直接取 id 回来数行。
-    // SOP 的范围交给 RLS 决定，与「我的待办」页列表、驾驶舱看板保持同一口径。
-    let rq = db.from('reminders').select('id').eq('is_done', false).limit(1000);
+    // 财务不做 SOP / 提醒，但订单审核要看得见（原来所有角标一律归 0，等于对财务是瞎的）
+    if(fin && !adminAll && !mine){
+      const of = await db.from('orders').select('id', { count: 'exact', head: true }).in('status', ['待审核', 'pending_review']);
+      const nf = _cntOf(of);
+      if(nf !== null) setOrderBadge(nf);
+      setTodoBadge(0); setCockpitBadge(0); setPoolBadge(0);
+      _stampTodoUpdatedAt();
+      return;
+    }
+
+    // SOP / 提醒的范围交给 RLS 决定，与「我的待办」页列表、驾驶舱看板保持同一口径。
+    let rq = db.from('reminders').select('id', { count: 'exact', head: true }).eq('is_done', false);
     if(!adminAll) rq = rq.eq('created_by', me.id);
+    // 待审核订单：店长/超管看全店；销售只看自己名下的（他只能审自己的单，全店数字对他没意义）
+    let oq = db.from('orders').select('id', { count: 'exact', head: true }).in('status', ['待审核', 'pending_review']);
+    if(!adminAll) oq = oq.eq('staff_user_id', me.id);
     const [r, s, c, p, o] = await Promise.all([
       rq,
-      db.from('sop_tasks').select('id').eq('status', '待完成').limit(1000),
-      db.from('sop_tasks').select('id').eq('status', '待完成').lte('task_date', today).limit(1000),
-      db.from('customers').select('id').is('owner_id', null).eq('is_deleted', false).limit(1000),
-      db.from('orders').select('id').in('status', ['待审核', 'pending_review']).limit(1000)
+      db.from('sop_tasks').select('id', { count: 'exact', head: true }).eq('status', '待完成'),
+      db.from('sop_tasks').select('id', { count: 'exact', head: true }).eq('status', '待完成').lte('task_date', today),
+      db.from('customers').select('id', { count: 'exact', head: true }).is('owner_id', null).eq('is_deleted', false),
+      oq
     ]);
     const bad = r.error || s.error || c.error;
     if(bad){ console.warn('[角标] 读取失败：', bad.message, bad.details || ''); return; }
-    const nRem = (r.data || []).length, nSop = (s.data || []).length, nCockpit = (c.data || []).length;
-    const nPool = p.error ? 0 : (p.data || []).length;
-    const nAudit = o.error ? 0 : (o.data || []).length;
-    console.info('[角标]', { 角色: adminAll ? '店长/超管(全店)' : '销售(仅自己)', 未完成提醒: nRem, 待办SOP: nSop, 今日SOP: nCockpit, 公海: nPool, 待审核订单: nAudit });
-    setTodoBadge(nRem + nSop);
-    setCockpitBadge(nCockpit);
-    setPoolBadge(nPool);
-    setOrderBadge(nAudit);
-    const _up = document.getElementById('todoUpdatedAt');
-    if(_up){
-      const _n = new Date();
-      _up.textContent = '最近更新 ' + pad2(_n.getHours()) + ':' + pad2(_n.getMinutes());
-    }
+    const nRem = _cntOf(r), nSop = _cntOf(s), nCockpit = _cntOf(c);
+    const nPool = _cntOf(p), nAudit = _cntOf(o);
+    if(nRem !== null && nSop !== null) setTodoBadge(nRem + nSop);
+    if(nCockpit !== null) setCockpitBadge(nCockpit);
+    if(nPool !== null) setPoolBadge(nPool);
+    if(nAudit !== null) setOrderBadge(nAudit);
+    _stampTodoUpdatedAt();
   }catch(e){ console.warn('[角标] 异常', e && e.message); }
 }
 

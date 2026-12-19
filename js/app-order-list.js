@@ -357,9 +357,6 @@ async function loadOrders() {
     }
     rows = rows.map(r => ({ ...r, customers: custMap[String(r.customer_id)] || {} }));
 
-    // 开单 RPC 曾漏写 is_special_audit，历史单可能是 false，店长就看不到特价标
-    await _backfillSpecialFlags(rows);
-
     _orderRows = rows.map(r => ({ ...r, status: normStatus(r.status) }));
     _orderTotalCount = totalCount;
     
@@ -373,6 +370,16 @@ async function loadOrders() {
     renderOrders();
     const ce = document.getElementById('orderCount');
     if (ce) ce.textContent = `共 ${_orderTotalCount} 条`;
+
+    // 开单 RPC 曾漏写 is_special_audit，历史单可能是 false → 店长看不到特价标。
+    // 原来 await 在渲染前，每翻一页多 2~3 个请求、列表要等它才出来；
+    // 现在先出列表，兜底跑完只在「确实补到标」且没被新翻页顶掉时局部重画一次。
+    const _seqAt = _seq;
+    _backfillSpecialFlags(_orderRows).then(n => {
+      if (n > 0 && _seq === _seqAt) {
+        try { renderOrders(); } catch (e) { console.warn('[特价兜底] 重画失败', e && e.message); }
+      }
+    });
     
   } catch (e) {
     if (_seq === _orderLoadSeq) toast('加载订单异常：' + (e?.message || ''), 'error');
@@ -422,12 +429,12 @@ async function _backfillSpecialFlags(rows){
       }
       return false;
     });
-    if (!cand.length) return;
+    if (!cand.length) return 0;
     const th = await _loadSpecialThresholds();
     const ids = cand.map(r => r.id);
     const { data: items, error } = await db.from('order_items')
       .select('order_id, pricing_mode, discount_rate, gram_discount').in('order_id', ids);
-    if (error) { console.warn('[特价兜底] 明细读取失败', error.message); return; }
+    if (error) { console.warn('[特价兜底] 明细读取失败', error.message); return 0; }
 
     const hit = new Set();
     (items || []).forEach(it => {
@@ -436,19 +443,24 @@ async function _backfillSpecialFlags(rows){
       const bigWeight = it.pricing_mode === 'weight' && Number.isFinite(gd) && gd >= th.weight;
       if (lowPiece || bigWeight) hit.add(String(it.order_id));
     });
-    if (!hit.size) return;
+    if (!hit.size) return 0;
 
     cand.forEach(r => { if (hit.has(String(r.id))) r.is_special_audit = true; });
     const fixIds = cand.filter(r => hit.has(String(r.id))).map(r => r.id);
-    console.info('[特价兜底] 明细命中特价规则但库里没标记，本页已补显：', fixIds);
+
+    // 回写是永久改历史数据，销售没有 orders 的写权限（成不成全看线上 RLS）→
+    // 只在店长 / 超管端落库；销售端仅在本页补显红标 / 灰标。
+    if (!(typeof isAdmin === 'function' && isAdmin())) return fixIds.length;
 
     const { error: upErr } = await db.from('orders')
       .update({ is_special_audit: true })
       .in('id', fixIds)
       .in('status', ['待审核', 'pending_review', '已完成']);
     if (upErr) console.warn('[特价兜底] 回写库失败（权限或 RLS），本页显示不受影响：', upErr.message);
+    return fixIds.length;
   } catch (e) {
     console.warn('[特价兜底] 异常', e && e.message);
+    return 0;
   }
 }
 

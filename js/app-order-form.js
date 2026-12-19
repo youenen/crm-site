@@ -330,7 +330,7 @@ function addOrderItemRow() {
 
     <div class="fg" style="flex:1.5;min-width:120px;margin:0;">
       <label>商品牌仔/模号</label>
-      <input class="oi-model" value="ZM" placeholder="中央模号 ZM…" onfocus="modelCaretEnd(this)" oninput="autoModeFromModel(this)">
+      <input class="oi-model" value="ZM" placeholder="中央模号 ZM…" onfocus="modelCaretEnd(this)" oninput="modelNormalize(this)">
     </div>
     <div class="fg" style="flex:1;min-width:110px;margin:0;">
       <label>计价方式</label>
@@ -640,6 +640,28 @@ function modelCaretEnd(el) {
     const v = String(el.value || '');
     if (/^ZM$/i.test(v)) el.setSelectionRange(v.length, v.length);
   } catch (e) { /* 某些输入类型不支持 setSelectionRange，忽略 */ }
+}
+
+/**
+ * 模号归一化：把重复的 ZM 前缀合成一个。
+ * 解决的三个真实场景：
+ *  ① 粘贴整模号 ZM12345 → 原来是 "ZMZM12345"，现在还是 ZM12345；
+ *  ② 直接敲数字 12345（光标已被 modelCaretEnd 放到 ZM 后面）→ ZM12345；
+ *  ③ 用户主动全选删掉 ZM 输入 GZ-001 → 尊重用户，保持 GZ-001，不再强行补 ZM。
+ * 只「压重复前缀」+「数字开头补 ZM」，带字母的牌仔不会被写脏。
+ */
+function modelNormalize(el) {
+  if (!el) return;
+  const v = String(el.value || '');
+  let fixed = v.replace(/^(?:\s*ZM)+/i, 'ZM');
+  // 全选之后直接敲数字，会把预置的 ZM 一起删掉（值变成 "12345"）→ 补回来。
+  // 只对「数字开头」补：用户删 ZM 改敲牌仔（GZ-001 / PT-12）时不动，尊重输入。
+  if (/^\d/.test(fixed)) fixed = 'ZM' + fixed;
+  if (fixed !== v) {
+    el.value = fixed;
+    try { el.setSelectionRange(fixed.length, fixed.length); } catch (e) {}
+  }
+  autoModeFromModel(el);
 }
 
 function collectOrderItemsFromDOM(containerSelector = '#orderItemsContainer > div[id^="oItem_"]') {
