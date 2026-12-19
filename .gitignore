@@ -25,3 +25,6 @@ supabase/.temp/
 *.bak5_*
 *.bak6_*
 *.bak7_*
+
+# 压缩产物（tools\build-min.ps1 生成，每次改源码重跑；不进版本控制，免得 diff 全是噪音）
+js/min/

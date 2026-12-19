@@ -6,6 +6,9 @@
 *.css       text eol=crlf
 *.html      text eol=crlf
 *.sql       text eol=crlf
+
+# 压缩产物（esbuild 输出 LF），不要被换行转换改写字节
+js/min/*.js -text
 *.ps1       text eol=crlf
 
 *.md        text eol=lf

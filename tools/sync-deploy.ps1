@@ -40,8 +40,48 @@ foreach ($dir in @('js', 'images')) {
   }
 }
 
+# 源目录 js\ 下有、发布目录里还没有的文件（典型：js\min\*.min.js 压缩产物）也要一起带上去，
+# 否则 index.html 引用了它们、Pages 却是 404，整站白屏。
+$sdJs = Join-Path $Src 'js'
+if (Test-Path -LiteralPath $sdJs) {
+  Get-ChildItem -LiteralPath $sdJs -File -Recurse -Filter *.js | Where-Object { $_.Name -notmatch '\.bak' } | ForEach-Object {
+    $rel = $_.FullName.Substring($Src.Length).TrimStart('\')
+    $d = Join-Path $Dst $rel
+    $dup = $false
+    foreach ($x in $pairs) { if ($x[1] -eq $d) { $dup = $true; break } }
+    if (-not $dup) { $pairs += ,@($_.FullName, $d) }
+  }
+}
+
+# 压缩产物过期检查：源码改了却没重跑 build-min → 传上去线上还是旧代码。宁可不传。
+$minDir = Join-Path $Src 'js\min'
+if ((Test-Path -LiteralPath $minDir) -and -not $Check) {
+  $stale = @()
+  Get-ChildItem -LiteralPath $minDir -Filter *.min.js -File | ForEach-Object {
+    $base = $_.Name -replace '\.min\.js$', '.js'
+    $srcFile = Join-Path $Src ('js\' + $base)
+    if ((Test-Path -LiteralPath $srcFile) -and ((Get-Item -LiteralPath $srcFile).LastWriteTime -gt $_.LastWriteTime.AddSeconds(2))) { $stale += $base }
+  }
+  if ($stale.Count) {
+    Write-Host "❌ 这些源文件比压缩产物新，先跑 .\tools\build-min.ps1 再同步：" -ForegroundColor Red
+    $stale | ForEach-Object { Write-Host "   js\$_" -ForegroundColor Red }
+    exit 1
+  }
+}
+
 $changed = @(); $same = 0; $blocked = @(); $missing = @()
 foreach ($p in $pairs) {
+  $rel0 = $p[1].Substring($Dst.Length).TrimStart('\')
+  if (-not (Test-Path -LiteralPath $p[1])) {
+    # 源目录里新增的文件（典型：js\min 下的压缩产物）：发布目录还没有，建目录直接复制
+    $changed += [pscustomobject]@{ 文件 = $rel0 + '（新增）'; 源 = (Get-FileHash -Algorithm MD5 -LiteralPath $p[0]).Hash.Substring(0,8); 发布 = '—' }
+    if (-not $Check) {
+      $parent = Split-Path -Parent $p[1]
+      if (-not (Test-Path -LiteralPath $parent)) { New-Item -ItemType Directory -Path $parent -Force | Out-Null }
+      Copy-Item -LiteralPath $p[0] -Destination $p[1] -Force
+    }
+    continue
+  }
   $sHash = (Get-FileHash -Algorithm MD5 -LiteralPath $p[0]).Hash
   $dHash = (Get-FileHash -Algorithm MD5 -LiteralPath $p[1]).Hash
   if ($sHash -eq $dHash) { $same++; continue }

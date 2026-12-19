@@ -8,7 +8,9 @@ const path = require('path');
 const root = path.resolve(__dirname, '..');
 const order = (() => {
   const html = fs.readFileSync(path.join(root, 'index.html'), 'utf8');
-  const list = [...html.matchAll(/<script\s+src="\.?\/?js\/(app-[\w.-]+\.js|config\.js)(?:\?[^"]*)?"/g)].map(m => m[1]);
+  // 兼容引用压缩产物（js/min/app-core.min.js）的情况：映射回源码文件名，检查的永远是源文件
+  const list = [...html.matchAll(/<script\s+src="\.?\/?js\/(?:min\/)?(app-[\w.-]+?|config)(?:\.min)?\.js(?:\?[^"]*)?"/g)]
+    .map(m => m[1] + '.js');
   // 懒加载模块不在 index.html 的 <script> 里，但仍共用全局作用域，必须一起体检
   // （否则它们导出的函数会被判成「内联处理器调用了不存在的函数」）
   const insertAfter = { 'app-bi-reports.js': 'app-bi.js', 'app-recycle.js': 'app-calendar.js' };

@@ -1585,9 +1585,10 @@ function closeMoreSheet(){
    摘掉会让驾驶舱的售后卡片变空——首屏省 72KB 不值这个回归。
    下载过的记在 _loadedScripts，再切页不重复请求；并发调用共用同一个 Promise。 */
 const _loadedScripts = new Set();
+// 路径与 index.html 保持同一套产物（压缩版）。要切回未压缩调试，这里也要改成 'js/xxx.js'
 const _lazyPageModule = {
-  bi: 'js/app-bi-reports.js',
-  recycle: 'js/app-recycle.js'
+  bi: 'js/min/app-bi-reports.min.js',
+  recycle: 'js/min/app-recycle.min.js'
 };
 function ensureScript(src){
   if (_loadedScripts.has(src)) return Promise.resolve();
