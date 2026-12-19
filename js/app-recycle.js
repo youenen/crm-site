@@ -104,7 +104,11 @@ function _fillRecycleStaffOptions() {
  *       需要配套的 RLS / 视图策略（见 db/recycle_2m_window_20261219.sql）。
  */
 function _rcAdminAll() {
-  return typeof isAdmin === 'function' && isAdmin();
+  // 2026-12-19：只有超级管理员不受窗口限制。店长纳入「近 2 个月」，
+  // 和销售同一口径（原来这里用的是 isAdmin()，而 ADMIN_ROLES 含店长，
+  // 所以店长实际上能看到全部历史，和上面注释写的不一致）。
+  // 库层对应的策略是 db/recycle_2m_window_20261219.sql，前端只是界面，门在 RLS。
+  return typeof isSuperAdmin === 'function' && isSuperAdmin();
 }
 
 /** 店长/销售的时间下界（YYYY-MM-DD）；超管返回空字符串表示不限 */
