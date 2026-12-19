@@ -8,7 +8,7 @@ const path = require('path');
 const root = path.resolve(__dirname, '..');
 const order = (() => {
   const html = fs.readFileSync(path.join(root, 'index.html'), 'utf8');
-  const list = [...html.matchAll(/<script\s+src="\.?\/?js\/(app-[\w.-]+\.js|config\.js)"/g)].map(m => m[1]);
+  const list = [...html.matchAll(/<script\s+src="\.?\/?js\/(app-[\w.-]+\.js|config\.js)(?:\?[^"]*)?"/g)].map(m => m[1]);
   return [...new Set(list)];
 })();
 if (!order.length) { console.error('没能从 index.html 里读出脚本顺序'); process.exit(2); }

@@ -779,3 +779,276 @@ a:hover{opacity:.86;}
 .bd-ava.male{background:linear-gradient(135deg,#60a5fa,#1d4ed8);}
 .bd-ava.female{background:linear-gradient(135deg,#fb7185,#dc2626);}
 .bd-ava.unknown{background:linear-gradient(135deg,#cbd5e1,#94a3b8);}
+
+/* ══════════════════════════════════════════════════════════════════
+   [分桶看板] 由 JS 注入 → 搬到此处（原 分桶看板（驾驶舱 / 异常监控））
+   2026-12-19 第 1 批性能优化：样式原先写在 JS 的 _bkEnsureCss / _bdEnsureCss / _sopAEnsureCss 里，
+   现在移到样式表：JS 少解析一份样式串，样式也能进浏览器的 CSS 缓存。
+   位置保持在样式表末尾，层叠关系与「运行时最后注入」时一致。
+   ══════════════════════════════════════════════════════════════════ */
+.bk-group{margin:0 0 10px;}
+.bk-head{display:flex;align-items:center;gap:8px;flex-wrap:wrap;padding:0 0 7px;margin:0 0 9px;border-bottom:1px solid var(--line-3);}
+.bk-title{display:flex;align-items:center;gap:6px;min-width:0;font-size:12.5px;font-weight:700;color:var(--text-2);}
+.bk-ico{font-size:13px;line-height:1;}
+.bk-num{min-width:18px;height:18px;padding:0 6px;border-radius:9px;background:#f1f3f4;color:var(--text-2);font-size:11px;font-weight:700;line-height:18px;text-align:center;}
+.bk-label{white-space:nowrap;}
+.bk-hint{font-size:11px;font-weight:400;color:var(--text-4);white-space:nowrap;margin-left:4px;}
+.bk-hint::before{content:"·";margin:0 3px 0 1px;color:var(--text-4);}
+.bk-toggle{margin-left:auto;flex-shrink:0;border:none;background:none;color:var(--brand);font-size:12px;cursor:pointer;padding:3px 6px;border-radius:6px;transition:background .15s;}
+.bk-toggle:hover{background:#eef3fe;}
+.bk-body{display:flex;flex-direction:column;gap:8px;}
+.bk-body .sop-card{margin-bottom:0 !important;}   /* 驾驶舱/异常监控的卡片自带 12px 底边，桶里改由 gap 负责间距 */
+.bk-overdue .bk-title{color:#b91c1c;}
+.bk-overdue .bk-num{background:#fee2e2;color:#b91c1c;}
+.bk-today .bk-title{color:#b45309;}
+.bk-today .bk-num{background:#fff7ed;color:#b45309;}
+.bk-done .bk-title{color:var(--text-4);}
+.bk-done .bk-num{background:var(--success-bg,#eef8f1);color:#137333;}
+@media (hover:none){.bk-toggle:hover{background:none;}}
+/* 急度信号（2026-12-19）：左色条 + 角标，销售不读字也知道先做哪条 */
+.sop-urg{display:inline-flex;align-items:center;gap:3px;font-size:11px;font-weight:700;padding:2px 8px;border-radius:10px;white-space:nowrap;line-height:1.5;}
+.sop-urg-p0{background:#dc2626;color:#fff;box-shadow:0 1px 4px rgba(220,38,38,.28);}
+.sop-urg-p1{background:#fff7ed;color:#b45309;border:1px solid #fde3bd;}
+/* 待办列表行：左侧 4px 色条，列表里最容易"扫"的一种信号 */
+.sop-a-card.urg-p0{border-left:4px solid #dc2626;background:#fffafa;}
+.sop-a-card.urg-p1{border-left:4px solid #f59e0b;}
+.sop-a-card.urg-p0:hover{border-color:#dc2626;border-left-color:#dc2626;}
+/* 驾驶舱卡片：内阴影当色条，不破坏原有左下角任务色条 */
+.sop-card.urg-p0{box-shadow:inset 4px 0 0 #dc2626;}
+.sop-card.urg-p1{box-shadow:inset 4px 0 0 #f59e0b;}
+.sop-card.urg-p0 .sop-script{border-left-color:#dc2626;}
+/* 店长：待派徽标 */
+.sop-fu,.sop-a-fu{font-size:10px;padding:1px 6px;border-radius:9px;background:#eef8f1;color:#137333;border:1px solid #cfe9d8;white-space:nowrap;font-weight:600;}
+.sop-todo-badge{display:inline-flex;align-items:center;gap:3px;font-size:10.5px;font-weight:700;padding:2px 8px;border-radius:10px;background:#fef2f2;color:#b91c1c;border:1px solid #fecaca;white-space:nowrap;}
+.sop-todo-badge.mine{background:#f5f3ff;color:#6d28d9;border-color:#ddd6fe;}
+
+/* 「今天必须先做」聚焦条 */
+#sopFocusRail{margin:0 0 14px;}
+#sopFocusRail:empty{display:none;margin:0;}
+.focus-rail{border:1px solid #fecaca;background:#fff8f8;border-radius:12px;padding:10px 12px 11px;}
+.focus-head{display:flex;align-items:baseline;gap:8px;flex-wrap:wrap;font-size:12.5px;font-weight:700;color:#b91c1c;margin-bottom:8px;}
+.focus-head .focus-sub{font-size:11px;font-weight:400;color:var(--text-3);}
+.focus-row{display:flex;align-items:center;gap:9px;padding:7px 8px;border-radius:9px;background:#fff;border:1px solid #fee2e2;cursor:pointer;transition:border-color .15s,box-shadow .15s;}
+.focus-row+.focus-row{margin-top:6px;}
+.focus-row:hover{border-color:#dc2626;box-shadow:0 1px 6px rgba(220,38,38,.12);}
+.focus-idx{flex-shrink:0;width:18px;height:18px;border-radius:50%;background:#dc2626;color:#fff;font-size:11px;font-weight:700;line-height:18px;text-align:center;}
+.focus-main{flex:1;min-width:0;font-size:13px;color:var(--text);white-space:nowrap;overflow:hidden;text-overflow:ellipsis;}
+.focus-main b{font-weight:700;}
+.focus-why{color:#b91c1c;font-size:11.5px;font-weight:600;}
+.focus-row .sop-a-btn{flex-shrink:0;}
+@media (max-width:560px){
+  .focus-row{flex-wrap:wrap;}
+  .focus-main{white-space:normal;line-height:1.5;}
+  .focus-row .sop-a-btn{width:100%;margin-top:7px;justify-content:center;text-align:center;}
+}
+
+/* 店长「待派」条 */
+.sop-todo-bar{display:flex;align-items:center;gap:10px;flex-wrap:wrap;padding:8px 12px;margin:0 0 10px;border-radius:10px;background:#fff8f8;border:1px solid #fecaca;font-size:12.5px;}
+.sop-todo-bar b{color:#b91c1c;font-size:14px;}
+.sop-todo-bar .tbd-sub{font-size:11.5px;color:var(--text-3);}
+.sop-todo-bar label{margin-left:auto;display:inline-flex;align-items:center;gap:6px;font-size:12px;color:var(--text-2);cursor:pointer;}
+.sop-todo-bar label:hover{color:var(--brand);}
+
+/* 异常监控 A/B 两块 KPI */
+#warnKpi{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:10px;margin:0 0 14px;}
+@media (max-width:700px){#warnKpi{grid-template-columns:1fr;}}
+.ab-card{display:flex;align-items:center;gap:10px;padding:10px 13px;border-radius:12px;border:1px solid var(--line-3);background:var(--white);cursor:pointer;text-align:left;font:inherit;transition:border-color .15s,box-shadow .15s;}
+.ab-card:hover{border-color:#dc2626;box-shadow:0 2px 10px rgba(220,38,38,.10);}
+.ab-card.on{border-color:#dc2626;box-shadow:0 0 0 2px rgba(220,38,38,.14);}
+.ab-num{font-size:22px;font-weight:800;line-height:1;letter-spacing:-.5px;flex-shrink:0;}
+.ab-card.a .ab-num{color:#b91c1c;}
+.ab-card.b .ab-num{color:#c2410c;}
+.ab-main{min-width:0;}
+.ab-label{font-size:12.5px;font-weight:700;color:var(--text);}
+.ab-label span{display:block;font-size:10.5px;font-weight:400;color:var(--text-4);margin-top:2px;}
+.ab-sub{font-size:11px;color:var(--text-3);margin-top:2px;}
+.ab-who{grid-column:1 / -1;display:flex;gap:6px;flex-wrap:wrap;font-size:11px;color:var(--text-3);}
+.ab-who span{background:#fff;border:1px solid var(--line-3);border-radius:9px;padding:2px 8px;}
+
+/* ══════════════════════════════════════════════════════════════════
+   [生日看板] 由 JS 注入 → 搬到此处（原 生日看板）
+   2026-12-19 第 1 批性能优化：样式原先写在 JS 的 _bkEnsureCss / _bdEnsureCss / _sopAEnsureCss 里，
+   现在移到样式表：JS 少解析一份样式串，样式也能进浏览器的 CSS 缓存。
+   位置保持在样式表末尾，层叠关系与「运行时最后注入」时一致。
+   ══════════════════════════════════════════════════════════════════ */
+#birthdayBoardBox{margin-bottom:14px;}
+  .bd-panel{border:1px solid #fecaca;border-radius:14px;padding:14px 16px;background:linear-gradient(135deg,#fff1f2 0%,#fff7ed 55%,#fffdf8 100%);box-shadow:0 3px 14px rgba(220,38,38,.09);}
+  .bd-panel.is-soon{border-color:#fde68a;box-shadow:none;}
+  .bd-head{display:flex;align-items:center;gap:8px;flex-wrap:wrap;margin-bottom:12px;}
+  .bd-cake{font-size:22px;line-height:1;}
+  .bd-count{font-size:17px;font-weight:800;color:#b91c1c;letter-spacing:.3px;white-space:nowrap;}
+  .bd-panel.is-soon .bd-count{color:#b45309;}
+  .bd-tip{font-size:11px;color:#9f1239;background:#fff;border:1px solid #fecaca;border-radius:999px;padding:2px 10px;}
+  .bd-today{display:grid;grid-template-columns:repeat(auto-fill,minmax(320px,1fr));gap:10px;}
+  .bd-card{display:flex;align-items:center;gap:10px;background:#fff;border:1px solid #fecaca;border-radius:12px;padding:10px 12px;cursor:pointer;min-width:0;}
+  .bd-ava{flex:0 0 38px;width:38px;height:38px;border-radius:50%;background:linear-gradient(135deg,#fb7185,#dc2626);color:#fff;display:flex;align-items:center;justify-content:center;font-size:13px;font-weight:700;}
+  .bd-main{flex:1 1 auto;min-width:0;}
+  .bd-name{font-size:15px;font-weight:800;color:#b91c1c;line-height:1.25;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;}
+  .bd-name-row{display:flex;align-items:center;gap:5px;min-width:0;}
+  .bd-name-row .bd-name{min-width:0;}
+  .bd-meta{font-size:11px;color:#9f1239;opacity:.8;margin-top:1px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;}
+  .bd-meta-short{display:none;}
+  .bd-contact{font-size:12px;color:var(--text-2);margin-top:3px;display:flex;gap:8px;align-items:center;overflow:hidden;}
+  .bd-contact>span{white-space:nowrap;overflow:hidden;text-overflow:ellipsis;font-weight:600;}
+  .bd-contact .bd-ph{flex:0 0 auto;}
+  .bd-contact .bd-wx{flex:1 1 auto;min-width:0;}
+  .bd-tag{font-size:10px;border-radius:6px;padding:0 5px;background:#f3f4f6;color:#4b5563;white-space:nowrap;flex:0 0 auto;font-weight:600;}
+  .bd-tag.is-work{background:#e8f0fe;color:#1a73e8;}
+  .bd-tag.is-both{background:#ecfdf5;color:#047857;}
+  .bd-acts{display:flex;flex-direction:column;gap:6px;flex:0 0 auto;}
+  .bd-act{display:inline-flex;align-items:center;justify-content:center;gap:4px;font-size:11px;font-weight:700;border-radius:999px;padding:5px 10px;white-space:nowrap;cursor:pointer;line-height:1.2;}
+  .bd-act i{font-style:normal;}
+  .bd-copy{background:#dc2626;color:#fff;}
+  .bd-assign{background:#fff;color:#b91c1c;border:1px solid #fecaca;}
+  .bd-done{background:#ecfdf5;color:#047857;border:1px solid #a7f3d0;cursor:default;}
+  .bd-done-short{display:none;}
+  .bd-soon{margin-top:12px;padding-top:10px;border-top:1px dashed #fecdd3;}
+  .bd-soon-label{font-size:11px;color:var(--text-3);margin-bottom:8px;display:flex;align-items:center;gap:4px;}
+  .bd-chips{display:grid;grid-template-columns:repeat(auto-fill,minmax(178px,1fr));gap:8px;}
+  .bd-chip{background:#fffbeb;border:1px solid #fde68a;border-radius:10px;padding:6px 9px;cursor:pointer;min-width:0;}
+  .bd-chip-l1{display:flex;align-items:center;gap:5px;min-width:0;font-size:12px;font-weight:700;color:#92400e;}
+  .bd-chip-nm{min-width:0;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;}
+  .bd-chip-day{font-size:10px;font-weight:700;color:#b45309;background:#fef3c7;border-radius:5px;padding:0 4px;line-height:15px;white-space:nowrap;flex:0 0 auto;margin-left:2px;}
+  .bd-chip-act{margin-left:auto;display:flex;gap:4px;align-items:center;flex:0 0 auto;}
+  .bd-mini{display:inline-flex;align-items:center;justify-content:center;min-width:22px;height:20px;padding:0 5px;border-radius:999px;background:#fff;border:1px solid #fde68a;font-size:11px;color:#b45309;cursor:pointer;font-weight:600;}
+  .bd-mini.bd-done{background:#ecfdf5;border-color:#a7f3d0;color:#047857;}
+  .bd-chip-l2{font-size:11px;color:#a16207;margin-top:3px;display:flex;gap:8px;align-items:center;overflow:hidden;}
+  .bd-chip-l2>span{white-space:nowrap;overflow:hidden;text-overflow:ellipsis;font-weight:600;}
+  .bd-chip-l2 .bd-ph{flex:1 1 auto;min-width:0;}
+  .bd-chip-l2 .bd-wx{flex:1 1 auto;min-width:0;}
+  .bd-chip-ch{font-style:normal;opacity:.85;font-weight:500;}
+  .bd-more{font-size:11px;color:var(--text-4);margin-top:8px;}
+  /* ---------- 悬停反馈（2026-12-19）：卡片、头像、电话/微信、按钮都要有回应 ---------- */
+  .bd-card{transition:border-color .15s ease,box-shadow .15s ease,transform .15s ease;}
+  .bd-card:hover{border-color:#fca5a5;box-shadow:0 4px 14px rgba(220,38,38,.16);transform:translateY(-1px);}
+  .bd-card:active{transform:translateY(0);box-shadow:0 1px 4px rgba(220,38,38,.12);}
+  .bd-ava{transition:box-shadow .15s ease,filter .15s ease;}
+  .bd-card:hover .bd-ava{box-shadow:0 0 0 3px rgba(220,38,38,.18);}
+  .bd-ph,.bd-wx{border-radius:6px;padding:0 3px;margin:0 -3px;transition:background .15s ease,color .15s ease;}
+  .bd-ph:hover{background:#fee2e2;color:#b91c1c;}
+  .bd-wx:hover{background:#e8f0fe;color:#1a73e8;}
+  .bd-act{transition:filter .15s ease,background .15s ease,border-color .15s ease,transform .15s ease,box-shadow .15s ease;}
+  .bd-copy:hover{filter:brightness(.92);transform:translateY(-1px);box-shadow:0 3px 10px rgba(220,38,38,.28);}
+  .bd-copy:active{transform:translateY(0);box-shadow:none;}
+  .bd-assign:hover{background:#fef2f2;border-color:#fca5a5;transform:translateY(-1px);}
+  .bd-assign:active{transform:translateY(0);}
+  .bd-done:not(.bd-done-click):hover{transform:none;box-shadow:none;}
+  /* 已指派 = 可点改派 */
+  .bd-assigned{background:#eff6ff;color:#1d4ed8;border:1px solid #bfdbfe;}
+  .bd-mini.bd-assigned{background:#eff6ff;border-color:#bfdbfe;color:#1d4ed8;}
+  .bd-done-click{cursor:pointer;}
+  .bd-done-click:hover{background:#d7f5e3;border-color:#7fcfa4;transform:translateY(-1px);box-shadow:0 3px 10px rgba(4,120,87,.16);}
+  .bd-assigned.bd-done-click:hover{background:#dbeafe;border-color:#93c5fd;box-shadow:0 3px 10px rgba(29,78,216,.16);}
+  .bd-done-click:active{transform:translateY(0);box-shadow:none;}
+  .bd-chip{transition:border-color .15s ease,box-shadow .15s ease,transform .15s ease;}
+  .bd-chip:hover{border-color:#f59e0b;box-shadow:0 3px 10px rgba(180,83,9,.16);transform:translateY(-1px);}
+  .bd-chip:active{transform:translateY(0);}
+  .bd-chip:hover .bd-chip-nm{color:#b45309;}
+  .bd-mini{transition:background .15s ease,border-color .15s ease,color .15s ease;}
+  .bd-mini:hover{background:#fef3c7;border-color:#f59e0b;color:#92400e;}
+  .bd-mini.bd-done:hover{background:#ecfdf5;border-color:#a7f3d0;color:#047857;}
+  @media (hover:none){
+    .bd-card:hover,.bd-chip:hover,.bd-copy:hover,.bd-assign:hover{transform:none;box-shadow:none;}
+  }
+  @media (max-width:640px){
+    .bd-panel{padding:12px;border-radius:12px;}
+    .bd-head{gap:6px;margin-bottom:10px;}
+    .bd-cake{font-size:19px;}
+    .bd-count{font-size:16px;}
+    .bd-tip{display:none;}
+    .bd-today{grid-template-columns:1fr;gap:8px;}
+    .bd-card{padding:9px 10px;gap:9px;}
+    .bd-ava{flex:0 0 34px;width:34px;height:34px;font-size:12px;}
+    .bd-name{font-size:14px;}
+    .bd-meta{font-size:10.5px;}
+    .bd-meta-full{display:none;}
+    .bd-meta-short{display:inline;}
+    .bd-contact{font-size:12px;gap:6px;}
+    .bd-contact .bd-tag{display:none;}
+    /* 手机一行放不下「手机号 + 微信」时，先保手机号完整，微信收到 360 画像里看 */
+    .bd-contact.has-ph .bd-wx{display:none;}
+    .bd-acts{flex-direction:column;gap:5px;}
+    .bd-act{padding:4px 8px;font-size:10.5px;}
+    .bd-done-full{display:none;}
+    .bd-done-short{display:inline;}
+    .bd-chips{grid-template-columns:repeat(2,minmax(0,1fr));gap:6px;}
+    .bd-chip{padding:6px 7px;}
+    .bd-chip-l1{font-size:12px;}
+    .bd-chip-l2{gap:3px;margin-top:2px;}
+    .bd-chip-act{gap:3px;}
+    .bd-mini{min-width:20px;height:19px;padding:0 4px;font-size:10px;}
+  }
+
+/* ══════════════════════════════════════════════════════════════════
+   [待办 / SOP 指派面板] 由 JS 注入 → 搬到此处（原 我的待办 / SOP 指派面板）
+   2026-12-19 第 1 批性能优化：样式原先写在 JS 的 _bkEnsureCss / _bdEnsureCss / _sopAEnsureCss 里，
+   现在移到样式表：JS 少解析一份样式串，样式也能进浏览器的 CSS 缓存。
+   位置保持在样式表末尾，层叠关系与「运行时最后注入」时一致。
+   ══════════════════════════════════════════════════════════════════ */
+#sopAssignedPanel{max-width:100%;margin:0 0 20px;}
+/* 列表行：第一行客户 / 归属 / 到期，第二行任务名 + 按钮靠右。
+   这样在宽屏两列（每列约 340px）里也不会把「复制并完成」挤到第三行去。 */
+.sop-a-card{display:grid;grid-template-columns:minmax(0,1fr) auto auto;align-items:center;gap:2px 10px;padding:9px 12px;border:1px solid var(--line-3);border-radius:10px;background:var(--white);margin-bottom:8px;cursor:pointer;transition:border-color .15s,box-shadow .15s;}
+.sop-a-card:hover{border-color:var(--brand);box-shadow:0 1px 6px rgba(26,115,232,.10);}
+.sop-a-main{grid-column:1;grid-row:1;min-width:0;}
+.sop-a-title{display:flex;align-items:baseline;gap:8px;min-width:0;flex-wrap:wrap;}
+.sop-a-cust{font-size:14px;font-weight:600;color:var(--text);cursor:pointer;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;max-width:100%;}
+.sop-a-cust:hover{color:var(--brand);}
+.sop-a-due{font-size:12px;font-weight:500;white-space:nowrap;flex-shrink:0;}
+.sop-a-owner{font-size:12px;color:var(--brand);background:var(--brand-bg,#e8f0fe);border-radius:6px;padding:1px 6px;white-space:nowrap;flex-shrink:0;}
+.sop-a-sub{grid-column:1;grid-row:2;font-size:12px;color:var(--text-3);margin-top:0;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;}
+.sop-a-acts{grid-column:2;grid-row:1 / span 2;align-self:center;display:flex;gap:6px;justify-content:flex-end;flex-wrap:wrap;margin-top:0;}
+.sop-a-btn{padding:6px 11px;font-size:12px;line-height:1.25;border-radius:8px;border:1px solid var(--line);background:var(--white);color:var(--text-2);cursor:pointer;white-space:nowrap;
+  transition:background .15s,border-color .15s,color .15s,filter .15s,transform .12s ease,box-shadow .15s ease;}
+.sop-a-btn.primary{background:var(--brand);border-color:var(--brand);color:#fff;}
+.sop-a-btn.done{color:#137333;border-color:#c6e5cf;background:#eef8f1;}
+/* 悬停：抬 3px + 投影，按下立刻回位。
+   选择器写成「卡片里的按钮」——全局 button:hover 的权重更高，
+   只写 .sop-a-btn:hover 会被它压回去，抬 1px 等于没有。 */
+.sop-a-card .sop-a-btn:hover,.focus-row .sop-a-btn:hover,.sop-a-card.copied .sop-a-btn:hover{border-color:var(--brand);color:var(--brand);transform:translateY(-3px);box-shadow:0 6px 16px rgba(26,115,232,.22);}
+.sop-a-card .sop-a-btn.primary:hover,.focus-row .sop-a-btn.primary:hover{border-color:var(--brand);filter:brightness(.96);color:#fff;transform:translateY(-3px);box-shadow:0 7px 18px rgba(26,115,232,.36);}
+.sop-a-card .sop-a-btn.done:hover,.sop-a-card.copied .sop-a-btn.done:hover{background:#dcf3e4;border-color:#9fd9b4;color:#0f6b32;transform:translateY(-3px);box-shadow:0 6px 14px rgba(19,115,51,.24);}
+.sop-a-card .sop-a-btn:active,.focus-row .sop-a-btn:active{transform:translateY(0) scale(.98);box-shadow:none;}
+.sop-a-card .sop-a-btn.primary:active,.focus-row .sop-a-btn.primary:active{filter:brightness(.9);}
+.sop-a-go{grid-column:3;grid-row:1 / span 2;align-self:center;color:var(--text-4);font-size:18px;line-height:1;flex-shrink:0;transition:color .15s,transform .15s;}
+.sop-a-card:hover .sop-a-go{color:var(--brand);transform:translateX(2px);}
+.sop-a-more{text-align:center;font-size:12px;color:var(--brand);cursor:pointer;padding:8px 0;user-select:none;border-radius:8px;transition:background .15s,color .15s;}
+.sop-a-more:hover{background:#eef3fe;color:var(--brand-dark,#1557b0);}
+/* 复制完：整行变绿，下面长出「打开微信 / 打开企业微信 / 再复制一次」 */
+.sop-a-card.copied{display:block;background:#f4fbf6;border-color:#c6e5cf;cursor:default;}
+.sop-a-card.copied:hover{border-color:#c6e5cf;box-shadow:none;}
+.sop-a-copied-note{font-size:12.5px;color:#137333;font-weight:600;line-height:1.55;}
+.sop-a-card.copied .sop-a-acts{display:flex;flex-wrap:wrap;gap:8px;margin-top:9px;justify-content:flex-start;grid-row:auto;}
+.sop-a-jump{padding:7px 13px;font-size:12.5px;border-radius:8px;text-decoration:none;font-weight:600;white-space:nowrap;line-height:1.4;text-align:center;box-sizing:border-box;}
+.sop-a-jump.wx{background:var(--wechat);color:#fff;}
+.sop-a-card .sop-a-jump.wx:hover{filter:brightness(.96);transform:translateY(-3px);box-shadow:0 6px 16px rgba(7,193,96,.32);}
+.sop-a-jump.wxw{background:var(--wxwork);color:#fff;}
+.sop-a-card .sop-a-jump.wxw:hover{filter:brightness(.96);transform:translateY(-3px);box-shadow:0 6px 16px rgba(0,130,239,.32);}
+.sop-a-jump.re{border:1px solid var(--line);background:#fff;color:var(--text-2);cursor:pointer;}
+.sop-a-card .sop-a-jump.re:hover{border-color:var(--brand);color:var(--brand);transform:translateY(-3px);box-shadow:0 6px 14px rgba(26,115,232,.18);}
+#sopAFilterBar input,#sopAFilterBar select{transition:border-color .15s,box-shadow .15s;}
+#sopAFilterBar input:focus,#sopAFilterBar select:focus{outline:none;border-color:var(--brand);box-shadow:0 0 0 3px rgba(26,115,232,.12);}
+#sopAFilterBar label:hover input,#sopAFilterBar label:hover span{color:var(--brand);}
+@media (max-width:560px){
+  .sop-a-card.copied .sop-a-jump{flex:1 1 calc(50% - 4px);}
+  .sop-a-card.copied .sop-a-jump.re{flex:1 1 100%;}
+  .sop-a-btn{padding:8px 12px;font-size:12.5px;}
+  .sop-a-acts{grid-column:1;grid-row:3;justify-content:flex-start;margin-top:6px;max-width:100%;}
+  .sop-a-go{grid-column:2;grid-row:1 / span 3;}
+  .sop-a-foot{display:grid!important;grid-template-columns:1fr 1fr;gap:8px;}
+  .sop-a-foot>*{width:100%;text-align:center;box-sizing:border-box;}
+  .sop-a-foot>.wide{grid-column:1/-1;}
+}
+@media (hover:none){
+  .sop-a-card:hover{box-shadow:none;}
+  .sop-a-card:hover .sop-a-go{transform:none;}
+  .sop-a-btn:hover{transform:none;box-shadow:none;}
+  .sop-a-btn:active{transform:none;}
+}
+/* 分桶后：分组竖排，只有每组的卡片区在够宽时走两列。
+   1820 起才两列：待办页右栏常驻，1440 时每张卡只剩 330px，
+   客户名会被压成一个字、按钮也挤。单列时卡片能拿到 700+，读起来更顺。 */
+@media (min-width:1820px){
+  #sopAssignedList .bk-body{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:10px;}
+  .sop-a-card{margin-bottom:0;}
+}

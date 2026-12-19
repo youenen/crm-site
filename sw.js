@@ -1,4 +1,9 @@
-const CACHE_NAME = 'crm-cache-v5'; 
+const CACHE_NAME = 'crm-cache-v6';
+// 版本号 ?v=20261219 这类 query 只用来破浏览器缓存，SW 的缓存 key 只认路径，
+// 否则每发一次版就多囤一套 JS/CSS，缓存越滚越大。
+function cacheKeyOf(req){
+  try { const u = new URL(req.url); u.search = ''; return u.toString(); } catch (e) { return req.url; }
+}
 
 const PRECACHE_ASSETS = [
   './',
@@ -48,13 +53,13 @@ self.addEventListener('fetch', (event) => {
   // 【核心修改】针对 JS、CSS、HTML 采用“网络优先”策略
   if (url.pathname.endsWith('.js') || url.pathname.endsWith('.css') || url.pathname.endsWith('.html')) {
     event.respondWith(
-      fetch(event.request)
+      fetch(event.request, { cache: 'no-cache' })
         .then((networkResponse) => {
           // 如果网络请求成功，第一时间克隆一份存入缓存
           if (networkResponse && networkResponse.status === 200) {
             const responseToCache = networkResponse.clone();
             caches.open(CACHE_NAME).then((cache) => {
-              cache.put(event.request, responseToCache);
+              cache.put(cacheKeyOf(event.request), responseToCache);
             });
           }
           // 返回网络上的最新文件给页面
@@ -62,7 +67,7 @@ self.addEventListener('fetch', (event) => {
         })
         .catch(() => {
           // 如果断网了，网络请求失败，才降级去读取缓存
-          return caches.match(event.request);
+          return caches.match(cacheKeyOf(event.request));
         })
     );
     return;
