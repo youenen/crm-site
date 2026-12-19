@@ -14,8 +14,12 @@
 --      堵住「视图绕过 RLS」这条路
 --
 -- 不受影响：
---   · 财务 / 行政 —— 保留原 recycle_orders_select_finance（无时间限制，对账需要）
+--   · 财务 / 行政 —— 库层本来就只有 4 条策略（pg_policies 实测），没有单独的
+--     recycle_orders_select_finance；他们在回收页看的是 v_gold_recycle_summary，
+--     视图里已把这两个角色放行，仍可看全部历史
 --   · 写入 —— recycle_orders_write / recycle_items_write 一行未动
+--   · 「谁的单」范围 —— 与原策略逐字一致：店长看全店，销售只看自己
+--     （本次只在时间维度加闸，不碰人的范围）
 --   · v_monthly_recycle_commissions —— 没有任何前端在用，不动
 --
 -- 执行位置：Supabase → SQL Editor → 整段粘贴运行（策略用 DROP + CREATE，可重复执行）
@@ -48,14 +52,14 @@ create policy recycle_orders_select on public.gold_recycle_orders
       where sr.user_id = auth.uid() and sr.role = '超级管理员'
     )
     -- 其他角色：近 2 个月（滚动窗口，与前端 _rcWindowStart 一致），
-    -- 且仍是「本人 或 店长看全店」
+    -- 且「谁的单」保持原策略口径：店长看全店，销售只看自己的
     or (
       recycle_date >= (current_date - interval '2 months')::date
       and (
         staff_user_id = auth.uid()
         or exists (
           select 1 from public.staff_roles sr
-          where sr.user_id = auth.uid() and sr.role in ('店长', '销售顾问')
+          where sr.user_id = auth.uid() and sr.role = '店长'
         )
       )
     )
@@ -83,7 +87,7 @@ create policy recycle_items_select on public.gold_recycle_items
               r.staff_user_id = auth.uid()
               or exists (
                 select 1 from public.staff_roles sr
-                where sr.user_id = auth.uid() and sr.role in ('店长', '销售顾问')
+                where sr.user_id = auth.uid() and sr.role = '店长'
               )
             )
           )
@@ -167,7 +171,8 @@ order by tablename, policyname;
 -- 真正的验证要回前端：
 --   ① 店长账号开「旧料回收」页 → 台账最早一条应在 2 个月内，起始日输入框被锁并提示「仅近 2 个月」
 --   ② 超管账号 → 照常能翻到更早的记录
---   ③ 财务账号 → 不受影响（原 finance 策略未动）
+--   ③ 财务账号 → 统计卡照旧有数（走视图，视图放行财务），列表只有自己开的单
+--      （这是改动前就这样的既有状态，本次没让情况变坏）
 --   ④ 店长新建一张回收单（写权限没动），保存后仍能在列表里看到刚建的单
 
 
