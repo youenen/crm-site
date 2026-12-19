@@ -185,6 +185,19 @@ let _lockActive = false;
 let _lastActiveAt = Date.now();
 let _lockWatcherInstalled = false;
 
+// 锁屏状态必须落盘：只靠内存变量时，刷新一下就回到主界面，等于没锁。
+// 注意这是「界面锁」——挡住顺手看屏幕的人；真要防技术攻击，得靠 Supabase 会话与 RLS。
+const CRM_LOCK_KEY = 'crm_locked_at';
+function _persistLock(){
+  try{ localStorage.setItem(CRM_LOCK_KEY, String(Date.now())); }catch(e){ console.warn('[锁屏] 写入锁屏标记失败，刷新后可能需要重新锁屏', e); }
+}
+function _clearPersistLock(){
+  try{ localStorage.removeItem(CRM_LOCK_KEY); }catch(e){ /* 忽略 */ }
+}
+function _hasPersistLock(){
+  try{ return !!localStorage.getItem(CRM_LOCK_KEY); }catch(e){ return false; }
+}
+
 function _markActive(){ _lastActiveAt = Date.now(); }
 
 function _installLockWatcher(){
@@ -203,6 +216,7 @@ function _installLockWatcher(){
 function showLockScreen(){
   if(_lockActive || !_appBooted || !me) return;
   _lockActive = true;
+  _persistLock();      // 落盘：刷新、误关标签页后回来仍然是锁着的
   const old = document.getElementById('lockMask');
   if(old) old.remove();
 
@@ -234,6 +248,7 @@ function hideLockScreen(){
   const mask = document.getElementById('lockMask');
   if(mask) mask.remove();
   _lockActive = false;
+  _clearPersistLock();
   _lastActiveAt = Date.now();
 }
 
@@ -350,6 +365,8 @@ async function doLogin() {
 
         // 登录成功
     clearLoginErr();
+    // 刚刚是重新输入密码登进来的，上一次的锁屏标记就没意义了，清掉免得进系统又弹锁屏
+    _clearPersistLock();
     // 记住账号：勾了就存邮箱，没勾就清掉（只存邮箱，密码永远不落地）
     try {
       const box = document.getElementById('rememberMe');
@@ -506,6 +523,9 @@ async function bootApp(){
     document.body.classList.remove('app-booting');
     _appBooted = true;
     _booting = false;
+    // 上次是锁屏状态（刷新 / 关掉标签页又打开）：在渲染任何数据之前先把遮罩盖上，
+    // 否则刷新一次就绕过锁屏直接看到全部客户和订单。
+    if(_hasPersistLock()) showLockScreen();
     // 进来就装闲置锁屏监听，并把 chips 上的姓名补成真实姓名
     _installLockWatcher();
     _lastActiveAt = Date.now();
