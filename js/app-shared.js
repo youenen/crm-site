@@ -1592,11 +1592,14 @@ const _lazyPageModule = {
 };
 function ensureScript(src){
   if (_loadedScripts.has(src)) return Promise.resolve();
+  // 带上发布版本号：SW 缓存 key 用完整 URL，版本一变 URL 就变，不会命中旧脚本
+  const ver = (typeof ASSET_VER !== 'undefined') ? ASSET_VER : String(Date.now());
+  const full = src + (src.indexOf('?') >= 0 ? '&' : '?') + 'v=' + ver;
   if (!window._scriptLoading) window._scriptLoading = {};
   if (window._scriptLoading[src]) return window._scriptLoading[src];
   window._scriptLoading[src] = new Promise((resolve, reject) => {
     const el = document.createElement('script');
-    el.src = src;
+    el.src = full;
     el.async = true;
     el.onload = () => { _loadedScripts.add(src); resolve(); };
     el.onerror = () => { delete window._scriptLoading[src]; reject(new Error('加载失败：' + src)); };

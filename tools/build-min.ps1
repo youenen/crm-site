@@ -21,6 +21,25 @@ $files = @(
 $outDir = Join-Path $Root 'js\min'
 if (-not (Test-Path -LiteralPath $outDir)) { New-Item -ItemType Directory -Path $outDir | Out-Null }
 
+# ---- 自动发布版本号 ----
+# Service Worker 用「完整 URL」做缓存 key，?v= 是它判断「文件换没换」的唯一依据。
+# 所以每次压缩都顺手把 index.html 的 ?v= 和 config.js 的 ASSET_VER 改成当前时间，
+# 免得人忘了改、发版后用户还在用旧缓存里的脚本。
+$stamp = (Get-Date).ToString('yyyyMMddHHmm')
+$utf8 = New-Object System.Text.UTF8Encoding($false)
+
+$idxPath = Join-Path $Root 'index.html'
+$idx = [System.IO.File]::ReadAllText($idxPath)
+$idxNew = [regex]::Replace($idx, '\?v=[0-9A-Za-z\-\.]+', ('?v=' + $stamp))
+if ($idxNew -ne $idx) { [System.IO.File]::WriteAllText($idxPath, $idxNew, $utf8) }
+
+$cfgPath = Join-Path $Root 'js\config.js'
+$cfg = [System.IO.File]::ReadAllText($cfgPath)
+$cfgNew = [regex]::Replace($cfg, "const ASSET_VER = '[^']*';", ("const ASSET_VER = '" + $stamp + "';"))
+if ($cfgNew -ne $cfg) { [System.IO.File]::WriteAllText($cfgPath, $cfgNew, $utf8) }
+
+Write-Host ("发布版本号 → {0}" -f $stamp) -ForegroundColor Cyan
+
 $before = 0; $after = 0
 foreach ($f in $files) {
   $src = Join-Path $Root "js\$f.js"
