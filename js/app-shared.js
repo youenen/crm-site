@@ -1579,7 +1579,45 @@ function closeMoreSheet(){
 }
 
 // ==== 4. 页面路由切换 ====
+/* ======== 按需加载大模块（2026-12-19 第 2 批性能优化）========
+   BI 报表（65KB）与旧料回收（66KB）从首屏脚本里摘出来，第一次进这两页才下载。
+   售后模块（72KB）**没有**跟着摘：它加载时会包装 window.switchPage，切回驾驶舱要刷新工单卡，
+   摘掉会让驾驶舱的售后卡片变空——首屏省 72KB 不值这个回归。
+   下载过的记在 _loadedScripts，再切页不重复请求；并发调用共用同一个 Promise。 */
+const _loadedScripts = new Set();
+const _lazyPageModule = {
+  bi: 'js/app-bi-reports.js',
+  recycle: 'js/app-recycle.js'
+};
+function ensureScript(src){
+  if (_loadedScripts.has(src)) return Promise.resolve();
+  if (!window._scriptLoading) window._scriptLoading = {};
+  if (window._scriptLoading[src]) return window._scriptLoading[src];
+  window._scriptLoading[src] = new Promise((resolve, reject) => {
+    const el = document.createElement('script');
+    el.src = src;
+    el.async = true;
+    el.onload = () => { _loadedScripts.add(src); resolve(); };
+    el.onerror = () => { delete window._scriptLoading[src]; reject(new Error('加载失败：' + src)); };
+    document.head.appendChild(el);
+  });
+  return window._scriptLoading[src];
+}
+window.ensureScript = ensureScript;
+
 function switchPage(key, el){
+  // 懒加载页：第一次进来先把脚本拉下来，再走原来的切页逻辑（同一函数递归一次，避免改异步签名）
+  const lazySrc = _lazyPageModule[key];
+  if (lazySrc && !_loadedScripts.has(lazySrc)) {
+    document.body.style.cursor = 'progress';
+    ensureScript(lazySrc)
+      .then(() => { document.body.style.cursor = ''; switchPage(key, el); })
+      .catch(err => {
+        document.body.style.cursor = '';
+        toast('页面资源加载失败：' + (err && err.message || err), 'error');
+      });
+    return;
+  }
   if (isFinance() && !['cockpit', 'bi', 'remind'].includes(key)) {
     toast('财务身份仅可查看报表与个人资料', 'warning');
     return;
@@ -1612,7 +1650,11 @@ function switchPage(key, el){
   if(titleEl) titleEl.textContent = titleMap[key] || '';
   
   if(key === 'cockpit') loadCockpit();
-  if(key === 'bi') loadBI();
+  if(key === 'bi'){
+    loadBI();
+    // 「📥 导出客户报表」按钮平时在 updateRoleUI 里渲染，懒加载后那时函数还没到 → 进 BI 页补一次
+    if(typeof renderExportBIBtn === 'function'){ try{ renderExportBIBtn(); }catch(e){ console.warn('[BI] 导出按钮渲染失败', e && e.message); } }
+  }
   if(key === 'customers') loadCustomers();
   if(key === 'orders'){ loadStaffCache(); loadOrders(); getReferredByOptions(); }
   if(key === 'recycle'){ loadStaffCache(); loadRecycleOrders(); }

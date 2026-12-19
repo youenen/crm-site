@@ -1,6 +1,9 @@
 <!DOCTYPE html>
 <html lang="zh-CN"><head>
 <meta charset="UTF-8">
+<!-- 按需加载：js/app-bi-reports.js（BI 报表）、js/app-recycle.js（旧料回收）不在首屏，
+     第一次进入对应页面时由 js/app-shared.js 的 ensureScript() 下载。
+     改这两个文件仍要照常上传，只是不占首屏带宽。 -->
 <!-- 【发布版本号】每次发布把下面所有 ?v= 的值改一次（当前 20261219）。
      浏览器会把 URL 不同的资源当新文件，用户普通刷新就能拿到新 JS/CSS，不用 Ctrl+F5。 -->
 <meta name="color-scheme" content="light only">
@@ -560,10 +563,8 @@
 <script src="js/app-order-ai.js?v=20261219" defer></script>
 <script src="js/app-script.js?v=20261219" defer></script>
 <script src="js/app-calendar.js?v=20261219" defer></script>
-<script src="js/app-recycle.js?v=20261219" defer></script>
 <script src="js/app-customer.js?v=20261219" defer></script>
 <script src="js/app-bi.js?v=20261219" defer></script>
-<script src="js/app-bi-reports.js?v=20261219" defer></script>
 <script src="js/app-aftersales.js?v=20261219" defer></script>
 <script src="js/app-system.js?v=20261219" defer></script>
 <script src="js/app-message.js?v=20261219" defer></script>
