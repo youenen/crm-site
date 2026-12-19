@@ -194,6 +194,32 @@ function jsAttr(v) {
     .replace(/\r?\n/g, ' '));
 }
 
+/** 客户选择/开单回显的统一文案：`万（18800252233）先生`
+ *  · 姓名里已经带称谓的（如「万先生」「李女士」）原样输出，不再截首字，避免「万先生先生」；
+ *  · 性别未知就退回全名 + 手机号（只截首字会变成「万（…）」，看起来像漏字）；
+ *  · 只取首字当姓——店里没有复姓场景，取首字读起来最自然。
+ *  传对象：{ name, phone, gender }（gender 为 '男' / '女' / 空）
+ */
+function custPickLabel(c) {
+  const o = c || {};
+  const raw = o.name || '';
+  const nm = raw || '未命名';
+  const ph = o.phone || '无手机';
+  if (/(先生|女士|小姐|太太|老板)$/.test(nm)) return `${nm}（${ph}）`;
+  const sfx = o.gender === '男' ? '先生' : o.gender === '女' ? '女士' : '';
+  // 没性别、或名字本来就是空的：退回全名，别把「未命名」截成「未」
+  if (!sfx || !raw) return `${nm}（${ph}）`;
+  return `${raw.slice(0, 1)}（${ph}）${sfx}`;
+}
+
+/** 客户性别对应的称谓（姓名里已带称谓时返回空，避免重复显示） */
+function custPickSuffix(c) {
+  const o = c || {};
+  const nm = o.name || '';
+  if (/(先生|女士|小姐|太太|老板)$/.test(nm)) return '';
+  return o.gender === '男' ? '先生' : o.gender === '女' ? '女士' : '';
+}
+
 function todayLocal() {
   return localDateStr(new Date());
 }

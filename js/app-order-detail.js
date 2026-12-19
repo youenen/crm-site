@@ -784,7 +784,7 @@ async function searchCustData(kw, mode) {
   // PostgREST 的 or 表达式用 , . ( ) 等字符做语法分隔，用户输入里带这些会破坏过滤条件，
   // 必须先剥掉再拼接（与 app-customer.js、公海搜索保持一致的处理方式）。
   const safe = String(kw || '').trim().replace(/[(),.!*%]/g, '');
-  let q = db.from(S.cust).select('id, name, phone, member_card_no, current_points').eq('is_deleted', false).limit(50);
+  let q = db.from(S.cust).select('id, name, phone, member_card_no, current_points, gender').eq('is_deleted', false).limit(50);
   if (safe) q = q.or(`${S.cName}.ilike.%${safe}%,${S.cPhone}.ilike.%${safe}%,member_card_no.ilike.%${safe}%`);
   if (isSales()) q = q.eq(S.cOwner, me.id);
   
@@ -800,9 +800,10 @@ function renderPcDrop(data, kw = '') {
     return;
   }
   drop.innerHTML = data.map(c => {
-    const text = `${c[S.cName] || '未命名'} (${c[S.cPhone] || '无手机'})`;
+    const text = custPickLabel(c);
+    const sfx = custPickSuffix(c);
     return `<div onclick="selectCustItem('${c.id}', '${jsAttr(text)}', ${c.current_points || 0})" style="padding:10px;border-bottom:1px solid var(--line-3);cursor:pointer;" onmouseover="this.style.background='#f5f5f5'" onmouseout="this.style.background='#fff'">
-      <div style="font-weight:600;font-size:14px;color:var(--text-8);">${esc(c[S.cName] || '未命名')}<span style="font-weight:normal;color:var(--text-7);font-size:13px;margin-left:6px;">${esc(c[S.cPhone] || '')}</span></div>
+      <div style="font-weight:600;font-size:14px;color:var(--text-8);">${esc(c[S.cName] || '未命名')}${sfx ? `<span style="font-weight:normal;font-size:12px;color:var(--brand);background:var(--brand-bg);border-radius:4px;padding:1px 5px;margin-left:6px;">${sfx}</span>` : ''}<span style="font-weight:normal;color:var(--text-7);font-size:13px;margin-left:6px;">${esc(c[S.cPhone] || '')}</span></div>
       <div style="font-size:12px;color:var(--text-6);margin-top:2px;">${c.member_card_no ? '卡号：'+esc(c.member_card_no) : ''}<span style="color:var(--warn);float:right;font-weight:600;">🪙 ${c.current_points || 0} 分</span></div>
     </div>`;
   }).join('');
@@ -846,9 +847,10 @@ function renderMobilePanel(data, kw = '') {
     return;
   }
   listEl.innerHTML = data.map(c => {
-    const text = `${c[S.cName] || '未命名'} (${c[S.cPhone] || '无手机'})`;
+    const text = custPickLabel(c);
+    const sfx = custPickSuffix(c);
     return `<div onclick="selectCustItem('${c.id}', '${jsAttr(text)}', ${c.current_points || 0}, true)" style="padding:14px; border-bottom:1px solid var(--line-3); cursor:pointer;">
-      <div style="font-weight:600; font-size:15px; color:var(--text-8);">${esc(c[S.cName] || '未命名')}<span style="font-weight:normal; color:var(--text-7); font-size:13px; margin-left:6px;">${esc(c[S.cPhone] || '')}</span></div>
+      <div style="font-weight:600; font-size:15px; color:var(--text-8);">${esc(c[S.cName] || '未命名')}${sfx ? `<span style="font-weight:normal; font-size:12px; color:var(--brand); background:var(--brand-bg); border-radius:4px; padding:1px 5px; margin-left:6px;">${sfx}</span>` : ''}<span style="font-weight:normal; color:var(--text-7); font-size:13px; margin-left:6px;">${esc(c[S.cPhone] || '')}</span></div>
       <div style="font-size:12px; color:var(--text-6); margin-top:4px;">${c.member_card_no ? '卡号：'+esc(c.member_card_no) : ''}<span style="color:var(--warn); float:right; font-weight:600;">🪙 ${c.current_points || 0} 分</span></div>
     </div>`;
   }).join('');
@@ -971,7 +973,7 @@ window.submitQuickNewCust = async function(mode) {
         }
         if (String(hit.owner_id) === String(me && me.id)) {
           toast(`该手机号已有你的客户「${hit.name || ''}」，已直接选中`, 'warning');
-          selectCustItem(hit.id, `${hit.name || ''} (${hit.phone || ''})`, Number(hit.current_points || 0), mode === 'mobile');
+          selectCustItem(hit.id, custPickLabel({ name: hit.name, phone: hit.phone, gender: hit.gender }), Number(hit.current_points || 0), mode === 'mobile');
           return;
         }
         return toast(`手机号 ${phone} 已存在，归属「${hit.owner_name || '其他同事'}」，请用「📞 手机号查客户」走临时接待`, 'error');
@@ -1003,7 +1005,7 @@ window.submitQuickNewCust = async function(mode) {
   const newCust = data[0];
   toast('客户创建成功', 'success');
   
-  const text = `${newCust.name} (${newCust.phone || ''})`;
+  const text = custPickLabel(newCust);
   selectCustItem(newCust.id, text, 0, mode === 'mobile');
 };
 
