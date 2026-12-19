@@ -10,10 +10,11 @@ const order = (() => {
   const html = fs.readFileSync(path.join(root, 'index.html'), 'utf8');
   let list;
   if (/js\/min\/app-bundle\.min\.js/.test(html)) {
-    // 首屏已合并成 app-bundle.min.js：顺序从拼接产物里的分段注释读，
+    // 首屏已合并成 app-bundle.min.js：顺序从拼接稿里的分段注释读，
     // 保证体检仍在「按源文件」进行，能精确指出是哪个文件出的问题。
-    const rawPath = path.join(root, 'js', 'min', '_bundle.raw.js');
-    if (!fs.existsSync(rawPath)) { console.error('找不到 js/min/_bundle.raw.js，先跑 .\\tools\\build-min.ps1'); process.exit(2); }
+    // 拼接稿放在 tools/.cache（中间产物，不进站点目录）。
+    const rawPath = path.join(root, 'tools', '.cache', 'bundle.raw.js');
+    if (!fs.existsSync(rawPath)) { console.error('找不到 tools/.cache/bundle.raw.js，先跑 .\\tools\\build-min.ps1'); process.exit(2); }
     list = [...fs.readFileSync(rawPath, 'utf8').matchAll(/\/\* =+ (app-[\w.-]+?) =+ \*\//g)].map(m => m[1] + '.js');
   } else {
     // 兼容引用压缩产物（js/min/app-core.min.js）的情况：映射回源码文件名，检查的永远是源文件

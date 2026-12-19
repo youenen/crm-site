@@ -12,11 +12,10 @@ param(
 )
 
 $ErrorActionPreference = 'Stop'
-$files = @(
-  'config', 'app-core', 'app-shared', 'app-order-list', 'app-order-form', 'app-order-detail',
-  'app-order-ai', 'app-script', 'app-calendar', 'app-recycle', 'app-customer', 'app-bi',
-  'app-bi-reports', 'app-aftersales', 'app-system', 'app-message', 'app-boot'
-)
+# 只压缩「真正会被单独加载」的三个：config（首屏另一个请求）+ 两个懒加载模块。
+# 其余 12 个首屏脚本已经全部合进 app-bundle.min.js，单独再压一份没人引用，
+# 只会让 js\min 看起来很大、还容易被误当成线上加载的东西。
+$files = @('config', 'app-bi-reports', 'app-recycle')
 
 $outDir = Join-Path $Root 'js\min'
 if (-not (Test-Path -LiteralPath $outDir)) { New-Item -ItemType Directory -Path $outDir | Out-Null }
@@ -64,11 +63,18 @@ Write-Host ''
 Write-Host '--- 合并首屏脚本 ---' -ForegroundColor Cyan
 & node (Join-Path $Root 'tools\build-bundle.js')
 if ($LASTEXITCODE -ne 0) { throw 'build-bundle.js 失败' }
-$rawBundle = Join-Path $outDir '_bundle.raw.js'
+# 拼接稿是中间产物（约 900KB），放 tools\.cache 不进站点目录，免得被误当成线上加载的文件
+$rawBundle = Join-Path $Root 'tools\.cache\bundle.raw.js'
 $minBundle = Join-Path $outDir 'app-bundle.min.js'
 & npx --yes esbuild $rawBundle --minify --target=es2020 --charset=utf8 --outfile=$minBundle --log-level=error
 if ($LASTEXITCODE -ne 0) { throw 'esbuild 合并失败' }
-"首屏合并 {0:N0} → {1:N0} 字节（{2} 个请求变 1 个）" -f (Get-Item -LiteralPath $rawBundle).Length, (Get-Item -LiteralPath $minBundle).Length, $files.Count
+"首屏合并 {0:N0} → {1:N0} 字节（{2} 个请求变 1 个）" -f (Get-Item -LiteralPath $rawBundle).Length, (Get-Item -LiteralPath $minBundle).Length, 14
+
+# 清掉合并前遗留的单文件压缩产物（已无人引用）
+$keep = @('app-bundle.min.js') + ($files | ForEach-Object { "$_.min.js" })
+Get-ChildItem -LiteralPath $outDir -File -Filter *.min.js |
+  Where-Object { $keep -notcontains $_.Name } |
+  ForEach-Object { Remove-Item -LiteralPath $_.FullName -Force }
 
 "产物目录：$outDir"
 "下一步：.\tools\sync-deploy.ps1"

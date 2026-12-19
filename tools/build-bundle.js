@@ -12,7 +12,9 @@ const fs = require('fs');
 const path = require('path');
 
 const root = path.resolve(__dirname, '..');
-const rawPath = path.join(root, 'js', 'min', '_bundle.raw.js');
+// 拼接稿是中间产物，放 tools\.cache（不进站点目录）；上线只带 app-bundle.min.js
+const cacheDir = path.join(root, 'tools', '.cache');
+const rawPath = path.join(cacheDir, 'bundle.raw.js');
 // 这两个是懒加载模块，不进 bundle（否则首次就把它们下载了，懒加载白做）
 const LAZY = ['app-bi-reports', 'app-recycle'];
 
@@ -28,8 +30,27 @@ function orderFromRaw() {
   return [...raw.matchAll(/\/\* =+ (app-[\w-]+?) =+ \*\//g)].map((m) => m[1]);
 }
 
-let names = orderFromIndex().filter((n) => n !== 'app-bundle');   // 排除对 bundle 自身的引用
-if (!names.length) names = orderFromRaw();     // index.html 已经切到 bundle 模式时沿用上一次的顺序
+// 兜底顺序 = 合并前 index.html 的真实加载顺序，不能靠注释块推断（注释块的先后不代表执行顺序，
+// app-shared 里用到 app-core 定义的 db/S，顺序一swap 就会因 TDZ 直接白屏）。
+const DEFAULT_ORDER = [
+  'app-core', 'app-shared', 'app-order-list', 'app-order-form', 'app-order-detail', 'app-order-ai',
+  'app-script', 'app-calendar', 'app-customer', 'app-bi', 'app-aftersales', 'app-system',
+  'app-message', 'app-boot'
+];
+
+let names = orderFromIndex().filter((n) => n !== 'app-bundle');   // index.html 还是分行引用时以它为准
+if (!names.length) names = orderFromRaw();                        // 已切到 bundle：沿用上一次的顺序
+if (!names.length) names = DEFAULT_ORDER.slice();                 // 拼接稿被清掉（如清缓存）
+if (names.length !== DEFAULT_ORDER.length) {
+  const miss = DEFAULT_ORDER.filter((n) => !names.includes(n));
+  const extra = names.filter((n) => !DEFAULT_ORDER.includes(n));
+  if (miss.length || extra.length) {
+    console.error('⚠️ 脚本顺序与基准不一致，请确认后再上传。');
+    console.error('   缺少：' + (miss.join(', ') || '无') + '；多出：' + (extra.join(', ') || '无'));
+    console.error('   基准顺序：' + DEFAULT_ORDER.join(' → '));
+    process.exit(1);
+  }
+}
 names = names.filter((n) => !LAZY.includes(n));
 if (!names.length) { console.error('❌ 拿不到脚本顺序（index.html 里没有 js/min 引用，_bundle.raw.js 也不存在）'); process.exit(1); }
 
@@ -60,7 +81,7 @@ const body = names.map((n) =>
   '/* ================= ' + n + ' ================= */\n' + fs.readFileSync(path.join(root, 'js', n + '.js'), 'utf8')
 ).join('\n;\n');   // 用 ; 分隔，防上一个文件末尾漏分号与下一个粘连
 
-fs.mkdirSync(path.join(root, 'js', 'min'), { recursive: true });
+fs.mkdirSync(cacheDir, { recursive: true });
 fs.writeFileSync(rawPath, body, 'utf8');
-console.log('拼接 ' + names.length + ' 个脚本 → js/min/_bundle.raw.js（' + Buffer.byteLength(body) + ' 字节）');
+console.log('拼接 ' + names.length + ' 个脚本 → tools/.cache/bundle.raw.js（' + Buffer.byteLength(body) + ' 字节）');
 console.log('顺序：' + names.join(' → '));

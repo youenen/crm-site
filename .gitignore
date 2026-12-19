@@ -28,3 +28,6 @@ supabase/.temp/
 
 # 压缩产物（tools\build-min.ps1 生成，每次改源码重跑；不进版本控制，免得 diff 全是噪音）
 js/min/
+
+# 合并脚本的拼接稿（tools\\build-bundle.js 的中间产物，约 900KB，不进站点目录也不进版本控制）
+tools/.cache/
