@@ -48,8 +48,9 @@ function renderStaffTable(){
 async function loadStaff(){
   if(!isAdmin()){ document.getElementById('page-staff').innerHTML = '<div class="empty-state"><div class="empty-icon">👤</div><div class="empty-text">无权限访问</div></div>'; return; }
   try{
-    const result = await callStaffFn('list');
-    _staffRows = Array.isArray(result.data) ? result.data : [];
+    // 走 loadStaffCache：与启动时的员工缓存共用同一个 staff_manager 请求，
+    // 进员工页不再额外多发一次约 1 秒的云函数调用。
+    await loadStaffCache();
     renderStaffTable();
   }catch(e){ toast('加载员工失败：'+e.message, 'error'); }
 }

@@ -586,14 +586,14 @@ async function _todoSilentReload(force){
 let _todoChangedTimer = null;
 function _onTodoChangedSoon(){
   clearTimeout(_todoChangedTimer);
-  _todoChangedTimer = setTimeout(() => { refreshTodoBadge(); _todoSilentReload(true); }, 800);
+  _todoChangedTimer = setTimeout(() => { refreshTodoBadge(true); _todoSilentReload(true); }, 800);
 }
 
 /** 「🔄 刷新」按钮：立即重拉当前页列表 + 角标 */
 async function refreshTodoNow(btn){
   if(btn){ btn.disabled = true; btn.textContent = '刷新中…'; }
   try{
-    await Promise.all([refreshTodoBadge(), _todoSilentReload(true)]);
+    await Promise.all([refreshTodoBadge(true), _todoSilentReload(true)]);
     if(_pageActive('page-pool') && typeof loadPool === 'function') await loadPool();
     toast('已刷新', 'success');
   }catch(e){
@@ -632,8 +632,23 @@ function _stampTodoUpdatedAt(){
   up.textContent = '最近更新 ' + pad2(n.getHours()) + ':' + pad2(n.getMinutes());
 }
 
-async function refreshTodoBadge(){
+/** 侧栏/导航角标。带节流：登录后启动流程和 switchPage('cockpit') 会各调一次，
+ *  原来是两轮完全相同的 5 个查询（约 10 个请求全白跑）。
+ *  15 秒内重复调用直接跳过；需要立刻更新时传 force=true。 */
+let _badgeBusy = false, _badgeAt = 0;
+async function refreshTodoBadge(force){
   if(!me || !me.id) return;
+  const _now = Date.now();
+  if(_badgeBusy) return;                            // 上一轮还没跑完
+  if(!force && _now - _badgeAt < 15000) return;     // 15 秒内刚跑过
+  _badgeBusy = true;
+  try{
+    await _refreshTodoBadgeInner();
+    _badgeAt = Date.now();
+  }finally{ _badgeBusy = false; }
+}
+
+async function _refreshTodoBadgeInner(){
   const adminAll = typeof isAdmin === 'function' && isAdmin();
   const mine = typeof isSales === 'function' && isSales();
   const fin = typeof isFinance === 'function' && isFinance();

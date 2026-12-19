@@ -488,7 +488,7 @@ async function sopCloseOneByFollowup(cid, followDate){
     const { error: upErr } = await db.from('sop_tasks')
       .update({ status: '已完成', updated_at: new Date().toISOString() }).eq('id', hit.id);
     if(upErr){ console.warn('跟进联动：完成任务失败', upErr.message); return null; }
-    try{ if(typeof refreshTodoBadge === 'function') refreshTodoBadge(); }catch(e){}
+    try{ if(typeof refreshTodoBadge === 'function') refreshTodoBadge(true); }catch(e){}
     try{
       const pg = document.getElementById('page-remind');
       if(pg && pg.classList.contains('active') && typeof loadSopAssigned === 'function') loadSopAssigned();
@@ -1183,12 +1183,9 @@ async function renderWarnings(){
     // 口径与卡片上的「⏰ 超时」完全一致：task_date 当天 23:59 为截止（_sopDueTs）。
     // 所以 task_date 是昨天的任务，今天 23:59 才算满 1 天，别在这里另算一套时间。
     // 当天到期几点提醒：从 system_settings.sop_warn_hour 读（默认 18 点），改配置不用改代码
-    let _warnHour = 18;
-    try {
-      const { data: _wh } = await db.from('system_settings').select('value').eq('key', 'sop_warn_hour').maybeSingle();
-      const _v = Number(_wh && _wh.value);
-      if (Number.isFinite(_v) && _v >= 0 && _v <= 23) _warnHour = _v;
-    } catch (e) { console.warn('读取 sop_warn_hour 失败，按 18 点处理：', e && e.message); }
+    // 这里直接复用 _sopWarnHour()（带缓存）：同一个键原来在这个文件里被查了两次，
+    // 每次都是约 0.4 秒的数据库往返，白等两轮。
+    const _warnHour = await _sopLoadWarnHour();
     _sopWarnHourCache = _warnHour;   // 急度角标跟监控用同一个提醒点，别两套时间
 
     const _d1 = new Date(Date.now() - 1 * 86400000);

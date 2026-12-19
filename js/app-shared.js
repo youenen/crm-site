@@ -789,23 +789,30 @@ function ensureQrcodeLib() {
 /**
  * 加载员工缓存（优先云函数，失败兜底直查表）
  */
+/** 正在进行的员工列表请求：启动时 app-boot 和 initRoleUI 会几乎同时调这里，
+ *  没有这层去重就会把同一个 staff_manager 云函数（约 1 秒）跑两遍。 */
+let _staffLoading = null;
 async function loadStaffCache() {
-  try {
-    if (typeof isFinance === 'function' && isFinance()) {
-      const { data } = await db.from('staff_roles').select('*').order('id');
-      _staffRows = data || [];
-      return;
-    }
-    const result = await callStaffFn('list');
-    _staffRows = Array.isArray(result.data) ? result.data : [];
-  } catch (e) {
+  if (_staffLoading) return _staffLoading;      // 并发调用共用同一个请求
+  _staffLoading = (async () => {
     try {
-      const { data } = await db.from('staff_roles').select('*').order('id');
-      _staffRows = data || [];
-    } catch (e2) {
-      _staffRows = [];
+      if (typeof isFinance === 'function' && isFinance()) {
+        const { data } = await db.from('staff_roles').select('*').order('id');
+        _staffRows = data || [];
+        return;
+      }
+      const result = await callStaffFn('list');
+      _staffRows = Array.isArray(result.data) ? result.data : [];
+    } catch (e) {
+      try {
+        const { data } = await db.from('staff_roles').select('*').order('id');
+        _staffRows = data || [];
+      } catch (e2) {
+        _staffRows = [];
+      }
     }
-  }
+  })().finally(() => { _staffLoading = null; });
+  return _staffLoading;
 }
 
 /**
