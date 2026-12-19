@@ -775,10 +775,15 @@ a:hover{opacity:.86;}
 .cust-avatar-sm.male::after,.cust-avatar-sm.female::after{display:none;}
 .order-cust-cell{display:flex;align-items:center;gap:8px;}
 
-/* 驾驶舱生日看板：原来固定粉红底，现在按性别分色 */
-.bd-ava.male{background:linear-gradient(135deg,#60a5fa,#1d4ed8);}
-.bd-ava.female{background:linear-gradient(135deg,#fb7185,#dc2626);}
-.bd-ava.unknown{background:linear-gradient(135deg,#cbd5e1,#94a3b8);}
+/* 驾驶舱生日看板：底色统一暖红（整块是喜庆调），性别改用右上角小角标区分，
+   和客户列表头像 .cust-avatar 同一套做法；未填性别就不出角标，顺带成了个「该补档案」的提示 */
+.bd-ava.male::after,.bd-ava.female::after{
+  position:absolute;right:-3px;top:-3px;width:15px;height:15px;border-radius:50%;
+  background:#fff;line-height:15px;text-align:center;font-size:10px;font-weight:700;
+  box-shadow:0 1px 3px rgba(15,23,42,.2);
+}
+.bd-ava.male::after{content:'♂';color:#1a73e8;}
+.bd-ava.female::after{content:'♀';color:#db2777;}
 
 /* ══════════════════════════════════════════════════════════════════
    [分桶看板] 由 JS 注入 → 搬到此处（原 分桶看板（驾驶舱 / 异常监控））
@@ -881,7 +886,7 @@ a:hover{opacity:.86;}
   .bd-tip{font-size:11px;color:#9f1239;background:#fff;border:1px solid #fecaca;border-radius:999px;padding:2px 10px;}
   .bd-today{display:grid;grid-template-columns:repeat(auto-fill,minmax(320px,1fr));gap:10px;}
   .bd-card{display:flex;align-items:center;gap:10px;background:#fff;border:1px solid #fecaca;border-radius:12px;padding:10px 12px;cursor:pointer;min-width:0;}
-  .bd-ava{flex:0 0 38px;width:38px;height:38px;border-radius:50%;background:linear-gradient(135deg,#fb7185,#dc2626);color:#fff;display:flex;align-items:center;justify-content:center;font-size:13px;font-weight:700;}
+  .bd-ava{position:relative;flex:0 0 38px;width:38px;height:38px;border-radius:50%;background:linear-gradient(135deg,#fb7185,#dc2626);color:#fff;display:flex;align-items:center;justify-content:center;font-size:13px;font-weight:700;}
   .bd-main{flex:1 1 auto;min-width:0;}
   .bd-name{font-size:15px;font-weight:800;color:#b91c1c;line-height:1.25;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;}
   .bd-name-row{display:flex;align-items:center;gap:5px;min-width:0;}
