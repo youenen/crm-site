@@ -14,6 +14,8 @@ let _rcCustName = '';           // 档案里的姓名，保存时用来核对有
 let _rcPhoneTimer = null;       // 手机号查询防抖
 let _rcPhoneSeq = 0;            // 查询序号，防止慢请求把新号码的结果覆盖掉
 let _rcLockedWindow = false;    // 当前账号是否被锁在「近 2 个月」（店长/销售为 true，超管/财务 false）
+let _rcPage = 1;                // 回收单列表当前页（客户端分页，数据全量已在 _recycleRows）
+let _rcPageSize = (window.CONFIG?.RULES?.PAGE_SIZE) || 10;   // 每页条数，可选 10/20/50/100
 
 /* ================== 工具 ================== */
 function genRecycleNo() {
@@ -189,6 +191,7 @@ async function loadRecycleOrders() {
 
   _recycleRows = data || [];
   _rcPurityByRecycle = {};
+  _rcPage = 1;                 // 换了日期/关键词重新查，回到第一页
   renderRecycleList();
   loadRecycleStat(from, to);
   loadRecyclePurity(from, to);
@@ -201,6 +204,15 @@ function renderRecycleList() {
   const visible = _rcPurityFilter
     ? _recycleRows.filter(r => ((_rcPurityByRecycle[r.id] || {})[_rcPurityFilter] || 0) > 0)
     : _recycleRows;
+
+  // 客户端分页：数据一次拉进内存（上限 300 条），这里只切出当前页要渲染的那段。
+  // 换每页条数 / 切成色后总数变小，页码要夹回合法范围，否则会停在空页。
+  const pages = Math.max(1, Math.ceil(visible.length / _rcPageSize));
+  if (!(_rcPage >= 1)) _rcPage = 1;
+  if (_rcPage > pages) _rcPage = pages;
+  const _rcStart = (_rcPage - 1) * _rcPageSize;
+  const pageRows = visible.slice(_rcStart, _rcStart + _rcPageSize);
+
   if (cnt) {
     const lockTip = _rcLockedWindow ? `　🔒 仅近 2 个月` : '';
     cnt.textContent = `共 ${visible.length} 条${_rcPurityFilter ? `（成色：${_rcPurityFilter}，全部 ${_recycleRows.length} 条）` : ''}${_recycleRows.length >= 300 ? '（已达 300 条上限，请缩小日期范围）' : ''}${lockTip}`;
@@ -210,6 +222,7 @@ function renderRecycleList() {
   if (!_recycleRows.length) {
     tbody.innerHTML = '<tr><td colspan="10" style="text-align:center;padding:36px;color:var(--text-5);">暂无回收记录，点右上角「+ 新建回收单」</td></tr>';
     renderRecycleByStaff();
+    _rcRenderPager(0);
     const pBox = document.getElementById('recyclePuritySummary');
     if (pBox) pBox.innerHTML = '';
     return;
@@ -218,10 +231,11 @@ function renderRecycleList() {
   if (!visible.length) {
     tbody.innerHTML = `<tr><td colspan="10" style="text-align:center;padding:36px;color:var(--text-5);">没有「${esc(_rcPurityFilter || '')}」的独立回收单（这个成色可能只出现在随单回收里）<br><button class="link-btn blue" style="margin-top:8px;" onclick="clearRecyclePurityFilter()">清除成色筛选</button></td></tr>`;
     renderRecycleByStaff();
+    _rcRenderPager(0);
     return;
   }
 
-  tbody.innerHTML = visible.map(r => {
+  tbody.innerHTML = pageRows.map(r => {
     const tags = _rcPurityByRecycle[r.id] || {};
     const tagHtml = Object.keys(tags)
       .sort((a, b) => (_PURITY_ORDER.indexOf(a) - _PURITY_ORDER.indexOf(b)))
@@ -254,11 +268,36 @@ function renderRecycleList() {
   }).join('');
 
   renderRecycleByStaff();
+  _rcRenderPager(visible.length);
+}
+
+/**
+ * 回收单列表分页条：第一次渲染时动态插到表格后面（不占 index.html 的位置）。
+ * 沿用 app-shared.js 的公共 renderPager，10/20/50/100 四档和其他列表一致。
+ * @param {number} total 当前筛选下的总条数；0 表示没有数据，直接隐藏分页条
+ */
+function _rcRenderPager(total) {
+  const tbl = document.getElementById('recycleTbody')?.closest('table');
+  if (!tbl) return;
+  let pager = document.getElementById('recyclePager');
+  if (!pager) {
+    pager = document.createElement('div');
+    pager.id = 'recyclePager';
+    pager.style.cssText = 'display:flex;justify-content:space-between;align-items:center;padding:12px 4px;font-size:13px;color:#5f6368;flex-wrap:wrap;gap:10px;';
+    tbl.parentNode.appendChild(pager);
+  }
+  if (!total) { pager.style.display = 'none'; pager.innerHTML = ''; return; }
+  pager.style.display = 'flex';
+  renderPager(pager, {
+    total: total, page: _rcPage, size: _rcPageSize,
+    setVar: '_rcPage', sizeVar: '_rcPageSize', onPage: 'renderRecycleList()'
+  });
 }
 
 /** 点成色标签/汇总行：选中或取消筛选 */
 function filterRecycleByPurity(k) {
   _rcPurityFilter = (_rcPurityFilter === k) ? null : k;
+  _rcPage = 1;
   renderRecycleList();
   renderRecycleByPurity();
   const t = document.querySelector('.data-table');
@@ -267,6 +306,7 @@ function filterRecycleByPurity(k) {
 
 function clearRecyclePurityFilter() {
   _rcPurityFilter = null;
+  _rcPage = 1;
   renderRecycleList();
   renderRecycleByPurity();
 }
