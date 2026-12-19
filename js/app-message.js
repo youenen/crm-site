@@ -605,14 +605,20 @@ async function refreshTodoNow(btn){
 
 /** 数行数：先走 head+count（不传数据体，最省流量），拿不到 Content-Range 就退回拉 id 数行。
  *  2026-12-19 修复：上一版只用 head+count，线上经 /api/proxy 拿不到那个响应头时 count 全是 null，
- *  结果导航栏一个角标都不显示。现在两条路都试，哪条通就用哪条。 */
+ *  结果导航栏一个角标都不显示。现在两条路都试，哪条通就用哪条。
+ *  2026-12-19 再改：head 通不通只探测一次并记住。之前每个角标都先发一次注定失败的 head，
+ *  5 个角标白烧 5 个往返（单次约 0.6 秒），这才是登录后卡一下的主要来源之一。 */
+let _countHeadOK = null;   // null=还没验证；true=head 能用；false=只能回退
 async function _countRows(table, build){
   try{
-    const r = await build(db.from(table).select('id', { count: 'exact', head: true }));
-    if(r && !r.error && typeof r.count === 'number') return r.count;
+    if(_countHeadOK !== false){
+      const r = await build(db.from(table).select('id', { count: 'exact', head: true }));
+      if(r && !r.error && typeof r.count === 'number'){ _countHeadOK = true; return r.count; }
+      _countHeadOK = false;
+      if(r && r.error) console.warn('[角标] ' + table + ' head 计数不可用，改用数行：', r.error.message);
+    }
     const r2 = await build(db.from(table).select('id').limit(5000));
     if(r2 && !r2.error) return (r2.data || []).length;
-    if(r && r.error) console.warn('[角标] ' + table + ' 计数失败：', r.error.message);
     if(r2 && r2.error) console.warn('[角标] ' + table + ' 计数回退失败：', r2.error.message);
     return null;
   }catch(e){ console.warn('[角标] ' + table + ' 计数异常', e && e.message); return null; }
