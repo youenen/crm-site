@@ -1,3 +1,20 @@
+// 简易限流：按 IP 每分钟最多 300 次代理请求。
+// 存在 Worker 内存里，每个 isolate 各算各的，重启即清零——目的只是挡住脚本刷接口，不追求精确。
+const RATE_LIMIT = 300;
+const RATE_WINDOW_MS = 60 * 1000;
+const _rateMap = new Map();
+function _rateLimited(ip) {
+  const now = Date.now();
+  const rec = _rateMap.get(ip);
+  if (!rec || now - rec.at > RATE_WINDOW_MS) {
+    if (_rateMap.size > 5000) _rateMap.clear();   // 别让 Map 无限长
+    _rateMap.set(ip, { at: now, n: 1 });
+    return false;
+  }
+  rec.n += 1;
+  return rec.n > RATE_LIMIT;
+}
+
 export default {
   async fetch(request, env, ctx) {
     const url = new URL(request.url);
@@ -7,6 +24,23 @@ export default {
       const supabaseUrl = 'https://ktdhpejnuueosmyiynzg.supabase.co';
       // 替换掉 /api/proxy 前缀
       const targetPath = url.pathname.replace('/api/proxy', '');
+
+      // 路径白名单：只放行 Supabase 的这几类接口。
+      // 少了这段，这个代理就是个开放的任意路径转发器。
+      const ALLOW_SEG = ['rest', 'auth', 'storage', 'functions', 'realtime'];
+      const seg = targetPath.split('/').filter(Boolean)[0] || '';
+      if (!ALLOW_SEG.includes(seg)) {
+        return new Response('Not Found', { status: 404, headers: { 'Content-Type': 'text/plain; charset=utf-8' } });
+      }
+
+      const ip = request.headers.get('CF-Connecting-IP') || 'unknown';
+      if (_rateLimited(ip)) {
+        return new Response('Too Many Requests', {
+          status: 429,
+          headers: { 'Retry-After': '60', 'Content-Type': 'text/plain; charset=utf-8' },
+        });
+      }
+
       const targetUrl = supabaseUrl + targetPath + url.search;
 
       // 复制请求头，处理跨域
@@ -31,6 +65,14 @@ export default {
       // 少了这段，控制台会一直刷「WebSocket connection to .../realtime/v1/websocket failed」，
       // 实时推送永远不生效，只能靠 60 秒轮询兜着。
       const isWs = (request.headers.get('Upgrade') || '').toLowerCase() === 'websocket';
+
+      if (isWs) {
+        // Connection 是逐跳头，透传会和 Workers 自己的连接管理打架；
+        // Sec-WebSocket-Extensions 会诱导上游回 permessage-deflate，而 Workers 不解压，
+        // 握手就会失败。Upgrade / Sec-WebSocket-Key / Sec-WebSocket-Version 必须保留。
+        newHeaders.delete('Connection');
+        newHeaders.delete('Sec-WebSocket-Extensions');
+      }
 
       const response = await fetch(targetUrl, {
         method: request.method,
