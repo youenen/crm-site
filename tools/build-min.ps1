@@ -55,5 +55,20 @@ foreach ($f in $files) {
 }
 ""
 "合计 {0:N0} → {1:N0} 字节，省 {2:P0}" -f $before, $after, (1 - $after / $before)
+
+# ---- 合并首屏脚本 ----
+# 每个 js 请求线上要 400-760ms（往返延迟），14 个请求就是 6 秒多；
+# 合并成 1 个文件，请求数 14 → 1，不靠缓存也快。
+# 只按顺序拼接、不用 --bundle --format=iife（那会把顶层函数关进闭包，inline onclick 全部失灵）。
+Write-Host ''
+Write-Host '--- 合并首屏脚本 ---' -ForegroundColor Cyan
+& node (Join-Path $Root 'tools\build-bundle.js')
+if ($LASTEXITCODE -ne 0) { throw 'build-bundle.js 失败' }
+$rawBundle = Join-Path $outDir '_bundle.raw.js'
+$minBundle = Join-Path $outDir 'app-bundle.min.js'
+& npx --yes esbuild $rawBundle --minify --target=es2020 --charset=utf8 --outfile=$minBundle --log-level=error
+if ($LASTEXITCODE -ne 0) { throw 'esbuild 合并失败' }
+"首屏合并 {0:N0} → {1:N0} 字节（{2} 个请求变 1 个）" -f (Get-Item -LiteralPath $rawBundle).Length, (Get-Item -LiteralPath $minBundle).Length, $files.Count
+
 "产物目录：$outDir"
 "下一步：.\tools\sync-deploy.ps1"

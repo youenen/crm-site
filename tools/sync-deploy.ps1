@@ -44,7 +44,7 @@ foreach ($dir in @('js', 'images')) {
 # 否则 index.html 引用了它们、Pages 却是 404，整站白屏。
 $sdJs = Join-Path $Src 'js'
 if (Test-Path -LiteralPath $sdJs) {
-  Get-ChildItem -LiteralPath $sdJs -File -Recurse -Filter *.js | Where-Object { $_.Name -notmatch '\.bak' } | ForEach-Object {
+  Get-ChildItem -LiteralPath $sdJs -File -Recurse -Filter *.js | Where-Object { $_.Name -notmatch '\.bak' -and $_.Name -notmatch '^_' } | ForEach-Object {
     $rel = $_.FullName.Substring($Src.Length).TrimStart('\')
     $d = Join-Path $Dst $rel
     $dup = $false
@@ -66,6 +66,19 @@ if ((Test-Path -LiteralPath $minDir) -and -not $Check) {
     Write-Host "❌ 这些源文件比压缩产物新，先跑 .\tools\build-min.ps1 再同步：" -ForegroundColor Red
     $stale | ForEach-Object { Write-Host "   js\$_" -ForegroundColor Red }
     exit 1
+  }
+
+  # 合并产物 app-bundle.min.js 的过期检查：逐文件检查覆盖不到它（没有对应的 app-bundle.js 源）
+  $bundle = Join-Path $minDir 'app-bundle.min.js'
+  if (Test-Path -LiteralPath $bundle) {
+    $bTime = (Get-Item -LiteralPath $bundle).LastWriteTime
+    $newer = Get-ChildItem -LiteralPath (Join-Path $Src 'js') -Filter 'app-*.js' -File |
+      Where-Object { $_.Name -notmatch '\.bak' -and $_.LastWriteTime -gt $bTime.AddSeconds(2) }
+    if ($newer.Count) {
+      Write-Host "❌ 首屏合并产物 app-bundle.min.js 比这些源文件旧，先跑 .\tools\build-min.ps1：" -ForegroundColor Red
+      $newer | ForEach-Object { Write-Host ("   js\" + $_.Name) -ForegroundColor Red }
+      exit 1
+    }
   }
 }
 
