@@ -26,12 +26,30 @@ export default {
         });
       }
 
+      // Supabase Realtime 走的是 WebSocket，经这个代理转发时不能当普通 HTTP 处理：
+      // 必须把上游的 webSocket 接受下来，返回 101 + webSocket，浏览器才算握手成功。
+      // 少了这段，控制台会一直刷「WebSocket connection to .../realtime/v1/websocket failed」，
+      // 实时推送永远不生效，只能靠 60 秒轮询兜着。
+      const isWs = (request.headers.get('Upgrade') || '').toLowerCase() === 'websocket';
+
       const response = await fetch(targetUrl, {
         method: request.method,
         headers: newHeaders,
-        body: request.body,
-        redirect: 'manual',
+        body: isWs ? null : request.body,
+        redirect: isWs ? 'follow' : 'manual',
       });
+
+      if (isWs) {
+        const ws = response.webSocket;
+        if (!ws) {
+          return new Response('WebSocket 升级失败（上游没有返回 101）', {
+            status: 502,
+            headers: { 'Access-Control-Allow-Origin': '*', 'Content-Type': 'text/plain; charset=utf-8' },
+          });
+        }
+        ws.accept();
+        return new Response(null, { status: 101, webSocket: ws });
+      }
 
       // 注意：原来写的是 new Response(response.body, response)，把 Response 当 init 传。
       // ResponseInit 只认 status / statusText / headers 三项，其它会被忽略，
