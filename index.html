@@ -10,8 +10,8 @@
 <meta http-equiv="Pragma" content="no-cache">
 <meta http-equiv="Expires" content="0">
 <title>珠宝CRM决策大脑</title>
-<script src="./js/supabase.min.js?v=202612191422" defer></script>
-<link rel="stylesheet" href="./style.css?v=202612191422">
+<script src="./js/supabase.min.js?v=202612191426" defer></script>
+<link rel="stylesheet" href="./style.css?v=202612191426">
 <link rel="manifest" href="./manifest.json">
 <meta name="theme-color" content="#1a73e8">
 <meta name="apple-mobile-web-app-capable" content="yes">
@@ -551,30 +551,30 @@
 <div class="drawer-body" id="searchModalBody"></div>
 </div>
 
-<script src="js/min/config.min.js?v=202612191422" defer></script>
+<script src="js/min/config.min.js?v=202612191426" defer></script>
 <!-- 首屏 14 个脚本已合并成一个文件（tools\build-min.ps1 生成）；
      拆开调试请注释这行、解开下面注释块里的未压缩引用。 -->
-<script src="./js/min/app-bundle.min.js?v=202612191422" defer></script>
+<script src="./js/min/app-bundle.min.js?v=202612191426" defer></script>
 
 <!-- 上面 15 行是压缩版（js/min/*.min.js，由 tools\build-min.ps1 生成）。
      改了 js/ 下的源码必须重跑 build-min 再上传，否则线上跑的还是旧压缩文件；
      tools\sync-deploy.ps1 会检查并拦住这种情况。
      想临时用未压缩版调试：把上面 15 行注释掉、解开下面这 15 行（不要直接上传，先换回来）。
-  <script src="js/config.js?v=202612191422" defer></script>
-  <script src="js/app-core.js?v=202612191422" defer></script>
-  <script src="js/app-shared.js?v=202612191422" defer></script>
-  <script src="js/app-order-list.js?v=202612191422" defer></script>
-  <script src="js/app-order-form.js?v=202612191422" defer></script>
-  <script src="js/app-order-detail.js?v=202612191422" defer></script>
-  <script src="js/app-order-ai.js?v=202612191422" defer></script>
-  <script src="js/app-script.js?v=202612191422" defer></script>
-  <script src="js/app-calendar.js?v=202612191422" defer></script>
-  <script src="js/app-customer.js?v=202612191422" defer></script>
-  <script src="js/app-bi.js?v=202612191422" defer></script>
-  <script src="js/app-aftersales.js?v=202612191422" defer></script>
-  <script src="js/app-system.js?v=202612191422" defer></script>
-  <script src="js/app-message.js?v=202612191422" defer></script>
-  <script src="js/app-boot.js?v=202612191422" defer></script>
+  <script src="js/config.js?v=202612191426" defer></script>
+  <script src="js/app-core.js?v=202612191426" defer></script>
+  <script src="js/app-shared.js?v=202612191426" defer></script>
+  <script src="js/app-order-list.js?v=202612191426" defer></script>
+  <script src="js/app-order-form.js?v=202612191426" defer></script>
+  <script src="js/app-order-detail.js?v=202612191426" defer></script>
+  <script src="js/app-order-ai.js?v=202612191426" defer></script>
+  <script src="js/app-script.js?v=202612191426" defer></script>
+  <script src="js/app-calendar.js?v=202612191426" defer></script>
+  <script src="js/app-customer.js?v=202612191426" defer></script>
+  <script src="js/app-bi.js?v=202612191426" defer></script>
+  <script src="js/app-aftersales.js?v=202612191426" defer></script>
+  <script src="js/app-system.js?v=202612191426" defer></script>
+  <script src="js/app-message.js?v=202612191426" defer></script>
+  <script src="js/app-boot.js?v=202612191426" defer></script>
 -->
 
 <!-- 按需加载：js/min/app-bi-reports.min.js（BI 报表）、js/min/app-recycle.min.js（旧料回收）不在首屏，
@@ -589,7 +589,7 @@
     window.addEventListener('load', () => {
       // 带版本号注册：不带的话浏览器可能沿用旧 SW 长达 24 小时，改了 sw.js 也不生效。
       // 这个 ?v= 每次 build-min 会被自动改成当前时间。
-      navigator.serviceWorker.register('./sw.js?v=202612191422').catch(err => console.log('SW注册失败', err));
+      navigator.serviceWorker.register('./sw.js?v=202612191426').catch(err => console.log('SW注册失败', err));
     });
   }
 </script>

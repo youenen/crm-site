@@ -29,8 +29,10 @@ async function openOrderDetail(orderId) {
     if (sp) Object.assign(order, sp);
   }
   // 审批人姓名：新字段没有建外键，单独查一次员工表
+  // 注意 special_approved_by 存的是 auth 用户 id（= staff_roles.user_id），
+  // 不是 staff_roles.id 主键——原来按 id 查，永远查不到，界面就一直显示「未记录」。
   if (order && order.special_approved_by && !order._approverName) {
-    const { data: ap } = await db.from(S.staff).select('full_name').eq('id', order.special_approved_by).maybeSingle();
+    const { data: ap } = await db.from(S.staff).select('full_name').eq(S.sUserId, order.special_approved_by).maybeSingle();
     order._approverName = (ap && ap.full_name) || '';
   }
   
