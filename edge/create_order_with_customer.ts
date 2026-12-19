@@ -295,6 +295,11 @@ serve(async (req) => {
       remark: order_data.remark ? String(order_data.remark).slice(0, 2000) : null,
       staff_user_id: staffUserId,
       commissions: cleanCommissions,
+      // 特价审批标记：表单里勾了「特价」会带 true 上来，这里不接住的话，
+      // 下面 RPC 收到的是 undefined → 库函数里 COALESCE 成 false，
+      // 店长审核就看不到特价提示，前端只能回读一次再 update 兜底（还会弹那句提示）。
+      // 编辑订单走 update_order_with_items，那个函数不处理这一列，不会被这行改坏。
+      is_special_audit: order_data.is_special_audit === true || order_data.is_special_audit === 'true',
     };
 
     let rpcData;
