@@ -555,9 +555,9 @@ let _todoReloading = false;
 function _bdShouldRefresh(force){
   const box = document.getElementById('birthdayBoardBox');
   if(box && box.matches && box.matches(':hover')) return false;
-  if(force){ window._bdBoardAt = 0; return true; }
-  if(Date.now() - (window._bdReloadAt || 0) < 180000) return false;
-  window._bdBoardAt = 0;
+  if(force){ BD.boardAt = 0; return true; }
+  if(Date.now() - (BD.reloadAt || 0) < 180000) return false;
+  BD.boardAt = 0;
   return true;
 }
 
@@ -572,7 +572,7 @@ async function _todoSilentReload(force){
       if(typeof renderSOPTasks === 'function') await renderSOPTasks();
       // 生日看板的「已指派 / 已完成」也跟着刷，否则销售做完了店长看到的还是旧状态
       if(typeof renderBirthdayBoard === 'function' && _bdShouldRefresh(force)){
-        try{ await renderBirthdayBoard(); window._bdReloadAt = Date.now(); }catch(e){}
+        try{ await renderBirthdayBoard(); BD.reloadAt = Date.now(); }catch(e){}
       }
     }
   }catch(e){ console.warn('[待办] 静默刷新失败', e && e.message); }

@@ -2,6 +2,24 @@
 // app-bi.js - 智能驾驶舱、BI 分析、排行、提成报表
 // ==========================================
 
+// ===== 生日板状态（原 window._bd* 共 11 个全局变量，统一收进 BD） =====
+// 以前这些状态全挂在 window 上，谁都能改写、出问题也查不出是谁动的。
+// 现在只有一个入口，字段名与原来的用途一一对应。
+const BD = {
+  assigned: null,   // { 客户id: 销售uid } 改派结果
+  tasks: null,      // { 客户id: { uid, ... } } 由此派生出的生日任务
+  rec: {},          // { 客户id: 客户档案 } 渲染缓存
+  diff: {},         // { 客户id: 距生日天数 }
+  board: null,      // 最近一次取到的寿星名单
+  boardAt: 0,       // 名单取得时间（5 分钟内复用）
+  boardKey: '',     // 名单数据范围（全店 / 仅本人）
+  total: 0,         // 有生日档案的客户总数
+  err: '',          // 最近一次读取失败原因
+  reloadAt: 0,      // 上次自动重载时间（3 分钟节流）
+  cands: [],        // 当前可选改派对象 uid
+};
+
+
 // ===== 全局兜底初始化 =====
 // _biTrendMode 已在 app-core.js 用 let 声明，这里不能再挂 window 备份（裸名读的是 let，改 window 不生效）
 if (typeof _commStoreAmount === 'undefined') window._commStoreAmount = 0;
@@ -1412,7 +1430,7 @@ async function renderWarnings(){
 }
 
 /** 分页拉全量（Supabase 单次默认最多返 1000 行，不翻页会漏人、
- *  而且 window._bdTotal 会被截成 1000，看着像「总共就 1000 个」）
+ *  而且 BD.total 会被截成 1000，看着像「总共就 1000 个」）
  *  2026-12-19：销售顾问只看「归属自己」或「最近接待是自己」的寿星；
  *  店长 / 超管看全店，不加这层过滤。 */
 async function _bdFetchAll(cols){
@@ -1447,18 +1465,18 @@ async function _bdFetchAll(cols){
  *  2026-12-18 加固：原来一次 select 了 wechat_remark / wechat_channel 两个新列，
  *  只要这一列还没建（迁移没跑）或者权限被挡，整条查询就报错 → 返回空数组 →
  *  寿星卡整块消失，而且一点提示都没有。现在先查全字段，失败自动退回基础字段，
- *  并把错误原因留在 window._bdBoardErr 里，界面上会明确写出来。 */
+ *  并把错误原因留在 BD.err 里，界面上会明确写出来。 */
 async function loadBirthdayBoard(){
   const now = Date.now();
   // 缓存按「谁在看」分开存：同一个浏览器换账号登录，不能把上一位的寿星名单端出来
   const scopeKey = (typeof isAdmin === 'function' && isAdmin())
     ? 'admin'
     : ('u:' + ((typeof me !== 'undefined' && me && me.id) || 'anon'));
-  if (window._bdBoard && window._bdBoardKey === scopeKey && now - (window._bdBoardAt || 0) < 5 * 60000) return window._bdBoard;
+  if (BD.board && BD.boardKey === scopeKey && now - (BD.boardAt || 0) < 5 * 60000) return BD.board;
   const FULL = 'id,name,phone,wechat_id,wechat_remark,wechat_channel,gender,birthday,owner_id,last_visit,rfm';
   const BASE = 'id,name,phone,gender,birthday,owner_id,last_visit,rfm';
-  window._bdBoardErr = '';
-  window._bdTotal = 0;
+  BD.err = '';
+  BD.total = 0;
   try {
     let res = await _bdFetchAll(FULL);
     if (res.error) {
@@ -1467,23 +1485,23 @@ async function loadBirthdayBoard(){
       res = await _bdFetchAll(BASE);
     }
     if (res.error) {
-      window._bdBoardErr = res.error.message || '未知错误';
-      console.warn('寿星名单读取失败：', window._bdBoardErr);
+      BD.err = res.error.message || '未知错误';
+      console.warn('寿星名单读取失败：', BD.err);
       return [];
     }
     const data = res.data || [];
-    window._bdTotal = data.length;
+    BD.total = data.length;
     const board = data
       .map(c => ({ c, diff: daysToNextOccurrence(c.birthday) }))
       .filter(x => x.diff != null && x.diff >= 0 && x.diff <= 3)
       .sort((a, b) => a.diff - b.diff);
-    window._bdBoard = board;
-    window._bdBoardAt = now;
-    window._bdBoardKey = scopeKey;
+    BD.board = board;
+    BD.boardAt = now;
+    BD.boardKey = scopeKey;
     return board;
   } catch (e) {
-    window._bdBoardErr = (e && e.message) || String(e);
-    console.warn('寿星名单读取异常：', window._bdBoardErr);
+    BD.err = (e && e.message) || String(e);
+    console.warn('寿星名单读取异常：', BD.err);
     return [];
   }
 }
@@ -1501,7 +1519,7 @@ function bdStaffName(uid){
  *  只有刚手派过的那一个人变成「已指派」，其余（引擎已经派过人的）还显示「指派」。
  *  现在统一用「生日%」，和下面去重判断同一个口径。 */
 async function loadBdAssigned(){
-  window._bdAssigned = window._bdAssigned || {};
+  BD.assigned = BD.assigned || {};
   try{
     // 2026-12-19 修正（老板提问：销售做完以后店长端变回「待指派」还是「已完成」）：
     // 原来只查 status='待完成'，销售一完成（或在画像里存了跟进记录被自动销卡），
@@ -1536,8 +1554,8 @@ async function loadBdAssigned(){
 
     const map = {}; 
     Object.keys(pend).forEach(k => { map[k] = pend[k].uid || '待认领'; });
-    window._bdAssigned = map;
-    window._bdAssignedTask = pend;
+    BD.assigned = map;
+    BD.tasks = pend;
   }catch(e){
     console.warn('生日指派状态读取失败（不影响其它功能）：', e && e.message);
   }
@@ -1547,8 +1565,8 @@ async function loadBdAssigned(){
  *  2026-12-19：已指派的卡改成可点（改派），不然引擎按归属派完人之后，
  *  店长想换人完全没入口，只能干看着「已指派」。 */
 function bdAssignBtn(cid, big){
-  const rec = (window._bdAssignedTask || {})[String(cid)];
-  const asg = (window._bdAssigned || {})[String(cid)];
+  const rec = (BD.tasks || {})[String(cid)];
+  const asg = (BD.assigned || {})[String(cid)];
 
   // 已完成：销售已经发过祝福（或跟进记录把这条 SOP 销掉了）。绿色实心，不可点，避免店长再派一次。
   if (rec && rec.status === '已完成') {
@@ -1571,10 +1589,10 @@ function bdAssignBtn(cid, big){
 /** 改派：把已经派出去的那条生日待办换个人（不新建任务，避免一人两条） */
 async function reassignBirthdayTask(cid){
   if(typeof isAdmin === 'function' && !isAdmin()){ toast('只有店长/超管可以改派', 'warn'); return; }
-  const t = (window._bdAssignedTask || {})[String(cid)];
-  const rec = (window._bdRecMap || {})[String(cid)] || {};
+  const t = (BD.tasks || {})[String(cid)];
+  const rec = (BD.rec || {})[String(cid)] || {};
   const nm = _bdCleanName(rec[S.cName] || rec.name);
-  const curUid = t ? String(t.uid || '') : String((window._bdAssigned || {})[String(cid)] || '');
+  const curUid = t ? String(t.uid || '') : String((BD.assigned || {})[String(cid)] || '');
   if(!t || !t.id){
     // 本地没有任务 id（比如页面开着放了很久）→ 重新读一遍再让用户点
     await loadBdAssigned();
@@ -1583,7 +1601,7 @@ async function reassignBirthdayTask(cid){
     return;
   }
   const info = await _bdAssignCandidates(rec);
-  window._bdAssignCands = info.cands.map(x => x.uid);
+  BD.cands = info.cands.map(x => x.uid);
   const opts = info.cands.map(x =>
     `<option value="${esc(x.uid)}" ${x.uid === curUid ? 'selected' : ''}>${esc(x.nm)}（${esc(x.tag)}）</option>`
   ).join('');
@@ -1606,13 +1624,13 @@ async function reassignBirthdayTask(cid){
 }
 
 async function doReassignBirthdayTask(cid){
-  const t = (window._bdAssignedTask || {})[String(cid)];
+  const t = (BD.tasks || {})[String(cid)];
   const sel = document.getElementById('bdReassignTo');
   const uid = sel ? sel.value : '';
   if(!uid){ toast('请先选择改派给谁', 'error'); return; }
   if(!t || !t.id){ toast('任务信息过期了，请关掉面板刷新后再试', 'error'); return; }
   if(uid === String(t.uid || '')){ closeModal(); toast('还是原来的负责人，没有改动'); return; }
-  const cands = window._bdAssignCands || [];
+  const cands = BD.cands || [];
   if(cands.length && !cands.includes(uid)){ toast('只能派给归属顾问或最近接待（公海除外）', 'error'); return; }
   const staffRow = (_staffRows || []).find(r => String(r[S.sUserId]) === String(uid)) || {};
   try{
@@ -1632,14 +1650,14 @@ async function doReassignBirthdayTask(cid){
       return;
     }
     // 改派也要通知：新负责人知道自己接了这条，原负责人不再白等
-    const rec = (window._bdRecMap || {})[String(cid)] || {};
+    const rec = (BD.rec || {})[String(cid)] || {};
     const nm = _bdCleanName(rec[S.cName] || rec.name) || '客户';
     const prevName = bdStaffName(t.uid) || '原负责人';
     const notified = await notifySopAssignee(staffRow,
       `【生日任务改派】客户：${nm} · 任务：${t.name || '生日祝福'}。这条任务从 ${prevName} 改派给你，麻烦今天联系并送上祝福，话术在「我的待办」里可直接复制。`);
-    window._bdAssigned = window._bdAssigned || {};
-    window._bdAssigned[String(cid)] = uid;
-    if(window._bdAssignedTask && window._bdAssignedTask[String(cid)]) window._bdAssignedTask[String(cid)].uid = uid;
+    BD.assigned = BD.assigned || {};
+    BD.assigned[String(cid)] = uid;
+    if(BD.tasks && BD.tasks[String(cid)]) BD.tasks[String(cid)].uid = uid;
     closeModal();
     toast('已改派给 ' + (staffRow[S.sName] || '销售') + (notified ? '，并已发站内消息通知他' : ''), 'success');
     await loadBdAssigned();
@@ -1697,15 +1715,15 @@ async function _bdAssignCandidates(cust){
  */
 async function assignBirthdayTask(cid){
   if(typeof isAdmin === 'function' && !isAdmin()){ toast('只有店长/超管可以指派', 'warn'); return; }
-  const rec = (window._bdRecMap || {})[String(cid)] || {};
-  const d = (window._bdDiffMap || {})[String(cid)];
+  const rec = (BD.rec || {})[String(cid)] || {};
+  const d = (BD.diff || {})[String(cid)];
   const nm = _bdCleanName(rec[S.cName] || rec.name);
   const txt = (typeof buildBlessingScript === 'function')
     ? buildBlessingScript(rec, { days: d == null ? 0 : d, rfm: rec.rfm })
     : '生日快乐！';
 
   const info = await _bdAssignCandidates(rec);
-  window._bdAssignCands = info.cands.map(x => x.uid);
+  BD.cands = info.cands.map(x => x.uid);
   const ownerId = info.ownerId;
   const opts = info.cands.map(x =>
     `<option value="${esc(x.uid)}" ${x.uid === ownerId ? 'selected' : ''}>${esc(x.nm)}（${esc(x.tag)}）</option>`
@@ -1762,13 +1780,13 @@ async function doAssignBirthdayTask(cid){
   const sel = document.getElementById('bdAssignTo');
   const uid = sel ? sel.value : '';
   if(!uid){ toast('请先选择指派给谁', 'error'); return; }
-  const cands = window._bdAssignCands || [];
+  const cands = BD.cands || [];
   if(cands.length && !cands.includes(uid)){
     toast('只能派给归属顾问或最近接待（公海除外）', 'error'); return;
   }
   const titleEl = document.getElementById('bdAssignTitle');
   const scriptEl = document.getElementById('bdAssignScript');
-  const rec = (window._bdRecMap || {})[String(cid)] || {};
+  const rec = (BD.rec || {})[String(cid)] || {};
   const nm = _bdCleanName(rec[S.cName] || rec.name);
   const taskName = (titleEl && titleEl.value.trim()) || ('生日祝福：' + nm);
   const script = scriptEl ? scriptEl.value.trim() : '';
@@ -1805,8 +1823,8 @@ async function doAssignBirthdayTask(cid){
     const notified = await notifySopAssignee(staffRow,
       `【生日任务指派】客户：${nm} · 任务：${taskName}。今天是 TA 的生日，麻烦你联系并送上祝福。话术已备好，在「我的待办」里点「📋 复制并完成」，复制后可直接打开微信 / 企业微信发送。`);
     // 先就地记一笔：万一后面 loadBdAssigned 读不到（权限/网络），这张卡也别退回「指派」
-    window._bdAssigned = window._bdAssigned || {};
-    window._bdAssigned[String(cid)] = uid;
+    BD.assigned = BD.assigned || {};
+    BD.assigned[String(cid)] = uid;
     closeModal();
     toast('已指派给 ' + (staffRow[S.sName] || '销售')
       + (notified ? '，对方「我的待办」+ 站内消息都会提醒他' : '，对方「我的待办」里会出现（他没留邮箱，站内消息没发出去）'),
@@ -1858,15 +1876,15 @@ async function renderBirthdayBoard(){
     const board = await loadBirthdayBoard();
 
     // 读不出来就明说，不要让卡片无声消失
-    if(window._bdBoardErr){
-      box.innerHTML = `<div onclick="window._bdBoardAt=0;renderBirthdayBoard()" style="cursor:pointer;border:1px solid #fde68a;background:#fffbeb;border-radius:12px;padding:10px 14px;margin-bottom:14px;font-size:12px;color:#92400e;">
-        🎂 寿星名单读取失败：${esc(window._bdBoardErr)}　<b>点这里重试</b>
+    if(BD.err){
+      box.innerHTML = `<div onclick="BD.boardAt=0;renderBirthdayBoard()" style="cursor:pointer;border:1px solid #fde68a;background:#fffbeb;border-radius:12px;padding:10px 14px;margin-bottom:14px;font-size:12px;color:#92400e;">
+        🎂 寿星名单读取失败：${esc(BD.err)}　<b>点这里重试</b>
       </div>`;
       return;
     }
 
-    window._bdRecMap = {}; window._bdDiffMap = {};
-    board.forEach(x => { window._bdRecMap[String(x.c.id)] = x.c; window._bdDiffMap[String(x.c.id)] = x.diff; });
+    BD.rec = {}; BD.diff = {};
+    board.forEach(x => { BD.rec[String(x.c.id)] = x.c; BD.diff[String(x.c.id)] = x.diff; });
     // 店长/超管要看到「这条生日祝福派给谁了」，销售不需要这条查询
     if(typeof isAdmin === 'function' && isAdmin()) await loadBdAssigned();
 
@@ -1874,11 +1892,11 @@ async function renderBirthdayBoard(){
     const soon  = board.filter(x => x.diff > 0);
     if(!today.length && !soon.length){
       // 不再整块隐藏：留一行说明，省得以为是坏了（有生日档案的客户数一并显示）
-      const total = Number(window._bdTotal) || 0;
+      const total = Number(BD.total) || 0;
       box.innerHTML = `<div style="font-size:11px;color:var(--text-4);padding:4px 2px 10px;display:flex;gap:8px;align-items:center;">
         <span style="font-size:14px;">🎂</span>
         <span>今天和未来 3 天没有客户过生日（共 ${total} 位客户填了生日档案）</span>
-        <span onclick="window._bdBoardAt=0;renderBirthdayBoard()" style="cursor:pointer;color:var(--brand);font-weight:600;">刷新</span>
+        <span onclick="BD.boardAt=0;renderBirthdayBoard()" style="cursor:pointer;color:var(--brand);font-weight:600;">刷新</span>
       </div>`;
       return;
     }
@@ -1977,10 +1995,10 @@ async function renderBirthdayBoard(){
 /** 控制台排查用：bdDebug() 会打印寿星卡的原料和判定过程
  *  卡片不显示时，先在浏览器控制台跑这一句，就知道是「没数据」还是「查询失败」。 */
 window.bdDebug = async function(){
-  window._bdBoardAt = 0;
+  BD.boardAt = 0;
   const board = await loadBirthdayBoard();
-  console.log('[寿星卡] 错误:', window._bdBoardErr || '无');
-  console.log('[寿星卡] 有生日档案的客户数:', window._bdTotal || 0);
+  console.log('[寿星卡] 错误:', BD.err || '无');
+  console.log('[寿星卡] 有生日档案的客户数:', BD.total || 0);
   console.log('[寿星卡] 今天/3 天内命中:', board.length, board.map(x => ({ id: x.c.id, name: x.c.name, birthday: x.c.birthday, 还有几天: x.diff })));
   return board;
 };
@@ -1990,8 +2008,8 @@ window.bdDebug = async function(){
  *  看着就像「点了没反应」。现在改成同步复制（同一个手势里完成）+ 明确提示，
  *  复制失败就弹窗把话术摊开，手动也能复制。 */
 function copyBirthdayWish(cid){
-  const rec = (window._bdRecMap || {})[String(cid)] || {};
-  const d = (window._bdDiffMap || {})[String(cid)];
+  const rec = (BD.rec || {})[String(cid)] || {};
+  const d = (BD.diff || {})[String(cid)];
   const txt = (typeof buildBlessingScript === 'function')
     ? buildBlessingScript(rec, { days: d == null ? 0 : d, rfm: rec.rfm || rec['RFM'] })
     : (typeof BIRTHDAY_DAY_SCRIPT !== 'undefined' ? BIRTHDAY_DAY_SCRIPT : '生日快乐！');

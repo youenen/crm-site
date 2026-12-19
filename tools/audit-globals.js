@@ -102,6 +102,38 @@ for (const m of html.matchAll(/\sid\s*=\s*"([^"]+)"/g)) ids[m[1]] = (ids[m[1]] |
 say('index.html 里重复的 id（getElementById 只会拿到第一个）',
   Object.entries(ids).filter(([, v]) => v > 1).map(([n, v]) => n + ' x' + v));
 
+// ===== 死代码扫描：只定义、没有调用点的顶层函数（只出清单，不自动删） =====
+// A 档「零引用」：全项目（含 index.html 的内联脚本与 onclick）除定义处外一次都没出现，基本可以删。
+// B 档「有引用无调用」：名字出现过但从不带括号调用，可能是回调（addEventListener 第二个参数）、
+//       也可能是 typeof xxx === 'function' 这种存在性判断，删之前必须人工确认。
+const fnMap = new Map();
+order.forEach(f => {
+  src[f].split('\n').forEach((l, i) => {
+    const m = /^(?:async\s+)?function\s+([A-Za-z_$][\w$]*)\s*\(/.exec(l);
+    if (!m) return;
+    const at = f + ':' + (i + 1);
+    fnMap.set(m[1], (fnMap.get(m[1]) || []).concat(at));
+  });
+});
+const corpus = order.map(f => src[f]).join('\n') + '\n' + html;
+const reEsc = s => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+const deadA = [];
+const deadB = [];
+fnMap.forEach((at, name) => {
+  const e = reEsc(name);
+  const seen = (corpus.match(new RegExp('(?<![\\w$.])' + e + '(?![\\w$])', 'g')) || []).length;
+  const withParen = (corpus.match(new RegExp('(?<![\\w$.])' + e + '\\s*\\(', 'g')) || []).length;
+  const defs = (corpus.match(new RegExp('function\\s+' + e + '\\s*\\(', 'g')) || []).length;
+  const where = at.join(' , ');
+  if (seen <= 1) deadA.push(where + '  ' + name);
+  else if (withParen - defs <= 0) deadB.push(where + '  ' + name + '（出现 ' + seen + ' 次，无调用点）');
+});
+
+console.log('\n■ 死代码 A 档：全项目零引用，可删（' + deadA.length + ' 个）');
+deadA.forEach(l => console.log('  ' + l));
+console.log('\n■ 死代码 B 档：有引用但无调用点，需人工确认（' + deadB.length + ' 个）');
+deadB.forEach(l => console.log('  ' + l));
+
 if (!bad) console.log('\n✅ 未发现全局命名冲突 / 缺失函数 / 重复 id');
 else console.log('\n⚠️  共 ' + bad + ' 处可疑，逐条确认后再上传');
 console.log('（检查范围：' + order.join(' → ') + '）');
