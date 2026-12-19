@@ -376,7 +376,7 @@ async function loadOrders() {
     // 现在先出列表，兜底跑完只在「确实补到标」且没被新翻页顶掉时局部重画一次。
     const _seqAt = _seq;
     _backfillSpecialFlags(_orderRows).then(n => {
-      if (n > 0 && _seq === _seqAt) {
+      if (n > 0 && _seqAt === _orderLoadSeq) {   // 期间又翻了页/换了筛选就不重画，免得把新列表盖回旧数据
         try { renderOrders(); } catch (e) { console.warn('[特价兜底] 重画失败', e && e.message); }
       }
     });
