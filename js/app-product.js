@@ -587,6 +587,10 @@ function openProductEditModal(id) {
   const nameCatsHtml = nameGroups.map(g => `<div class="pg-name-cat" data-cat="${esc(g.label)}" onclick="showProductNameCat(this, '${jsAttr(g.label)}')">${esc(g.label)}</div>`).join('');
   openModal(_pgEditId ? '编辑商品图' : '新增商品图', `<div>
     <div class="fg"><label>商品模号（牌仔/模号）*</label><input id="pgMoldNo" value="${esc(p.mold_no || '')}" placeholder="如：ZM12345（数字开头会自动补 ZM）" onblur="normalizeProductMoldInput(this)"></div>
+    <div class="fg-row">
+      <div class="fg"><label>类别（用于分类展示）</label><select id="pgCategory"><option value="">（未分类）</option>${catOptions.map(c => `<option value="${esc(c)}"${c === curCat ? ' selected' : ''}>${esc(c)}</option>`).join('')}</select></div>
+      <div class="fg"><label>材质</label><select id="pgMaterial"><option value="">（不填）</option>${matOptions.map(m => `<option value="${esc(m)}"${m === curMat ? ' selected' : ''}>${esc(m)}</option>`).join('')}</select></div>
+    </div>
     <div class="fg">
       <label>标准名称（二级展示 · 复用订单商品名称；不选时用第一个别名或模号显示）</label>
       <div style="display:flex;">
@@ -601,10 +605,6 @@ function openProductEditModal(id) {
       </div>
     </div>
     <div class="fg"><label>别名（可选，多个用逗号 / 顿号分隔；按标准名或别名辅助匹配）</label><input id="pgAliases" value="${esc(aliases)}" placeholder="如：足金手链，手链"></div>
-    <div class="fg-row">
-      <div class="fg"><label>类别（用于分类展示）</label><select id="pgCategory"><option value="">（未分类）</option>${catOptions.map(c => `<option value="${esc(c)}"${c === curCat ? ' selected' : ''}>${esc(c)}</option>`).join('')}</select></div>
-      <div class="fg"><label>材质</label><select id="pgMaterial"><option value="">（不填）</option>${matOptions.map(m => `<option value="${esc(m)}"${m === curMat ? ' selected' : ''}>${esc(m)}</option>`).join('')}</select></div>
-    </div>
     <div class="fg">
       <label>商品图片（选一张手机照片，自动压缩成两档 WebP）</label>
       <div style="background:#fff7e6;border:1px solid #ffe0a3;color:#ad6800;border-radius:8px;padding:7px 10px;font-size:12px;line-height:1.6;margin-bottom:8px;">📷 拍摄提示：尽量把产品拍大、拍清楚，让首饰占满画面（不要拍太远）；成品缩略图只有 200px，拍得太小会看不清。</div>
