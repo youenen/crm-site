@@ -1414,7 +1414,7 @@ async function openProfile(id, fromCloud, preset){
   _profileSops.forEach(t => { if(t && t.id) window._sopTaskMap[String(t.id)] = t; });
   c._tags = tagRes.error ? [] : ((tagRes.data)||[]).filter(x => x.tags).map(x => ({ id: x.tag_id, name: x.tags.name, category: x.tags.category }));
   
-  if(_profileOrders.length){ const oIds = _profileOrders.map(o => o.id); const { data: oiData } = await db.from('order_items').select('order_id,product_name,quantity,subtotal').in('order_id', oIds); _profileOrderItems = oiData || []; }
+  if(_profileOrders.length){ const oIds = _profileOrders.map(o => o.id); const { data: oiData } = await db.from('order_items').select('order_id,product_name,product_moldno,quantity,subtotal').in('order_id', oIds); _profileOrderItems = oiData || []; }
   else { _profileOrderItems = []; }
   
   renderProfile(); openDrawer('profileMask','profileDrawer');
