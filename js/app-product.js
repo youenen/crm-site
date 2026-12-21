@@ -9,7 +9,7 @@
 // ==========================================
 
 let _pgCatalogRows = [];
-let _pgCatalogIndex = { mold: new Map() };
+let _pgCatalogIndex = { mold: new Map(), uniqueNames: new Map(), nameList: [] };
 let _pgCatalogLoaded = false;
 let _pgCatalogAt = 0;
 let _pgCatalogError = null;
@@ -59,28 +59,59 @@ function normalizeProductMoldInput(el) {
   if (fixed) el.value = fixed;
 }
 
+function _pgAliasList(raw) {
+  if (Array.isArray(raw)) return raw;
+  if (typeof raw === 'string') return raw.split(/[,，、;；\n]+/);
+  return [];
+}
+
 function _pgBuildCatalogIndex() {
-  const mold = new Map();
+  const mold = new Map();          // 模号 → 商品（主关联键，一个模号一个产品）
+  const nameOwners = new Map();    // 归一化标准名/别名 → Set(product.id)
+  const nameFirst = new Map();     // 归一化标准名/别名 → 商品
+  const nameList = [];
   (_pgCatalogRows || []).forEach(p => {
     if (!p || p.is_active === false) return;
-    // 一个模号 = 一个产品：只按模号建索引，名称/别名不参与匹配
     const m = _pgNormMold(p.mold_no);
     if (m && !mold.has(m)) mold.set(m, p);
+    const names = [p.name].concat(_pgAliasList(p.aliases));
+    const seen = new Set();
+    names.forEach(raw => {
+      const n = _pgNorm(raw);
+      if (!n || seen.has(n)) return;
+      seen.add(n);
+      if (!nameOwners.has(n)) { nameOwners.set(n, new Set()); nameFirst.set(n, p); }
+      nameOwners.get(n).add(Number(p.id));
+      nameList.push({ n, p });
+    });
   });
-  _pgCatalogIndex = { mold };
+  // 只有“全店唯一”的标准名/别名才参与兜底匹配；同名但模号不同的商品不猜
+  const uniqueNames = new Map();
+  nameOwners.forEach((ids, n) => { if (ids.size === 1) uniqueNames.set(n, nameFirst.get(n)); });
+  nameList.sort((a, b) => b.n.length - a.n.length);
+  _pgCatalogIndex = { mold, uniqueNames, nameList };
 }
 
 /**
- * 订单明细 → 商品图库记录：
- *   只按商品模号（order_items.product_moldno）精确匹配。
- *   一个模号一个产品：模号不同就是不同商品，不会按名称去串款；
- *   没填模号的订单无法判定具体商品，返回 null（显示占位图）。
- *   注意：-F 后缀是模号的一部分（如 ZM221393-F），原样保留、不剥离。
+ * 订单明细 → 商品图库记录（一个模号一个产品）：
+ *   1) 有模号：先按模号精确匹配（主方式）；-F 后缀属于模号本身，原样保留
+ *   2) 模号没命中（没填模号 / 图库还没录这个模号）：再按标准名或别名辅助匹配，
+ *      且只在该名称全店唯一对应一个商品时才命中；同名多款不猜、不串款
  */
-function _pgMatchProduct(moldNo) {
+function _pgMatchProduct(name, moldNo) {
   const mk = _pgNormMold(moldNo);
-  if (!mk) return null;
-  return _pgCatalogIndex.mold.get(mk) || null;
+  if (mk && _pgCatalogIndex.mold.has(mk)) return _pgCatalogIndex.mold.get(mk);
+  const key = _pgNorm(name);
+  if (!key) return null;
+  if (_pgCatalogIndex.uniqueNames.has(key)) return _pgCatalogIndex.uniqueNames.get(key);
+  // 包含匹配（如订单写“周大福古法手镯女款”，图库标准名“古法手镯”）：命中的商品必须唯一
+  const hitIds = new Set();
+  for (let i = 0; i < _pgCatalogIndex.nameList.length; i++) {
+    const it = _pgCatalogIndex.nameList[i];
+    if (it.n.length >= 2 && key.includes(it.n)) hitIds.add(Number(it.p.id));
+    if (hitIds.size > 1) return null; // 撞到多个商品，宁可显示占位图也不串款
+  }
+  return hitIds.size === 1 ? _pgCatalogIndex.nameList.find(it => Number(it.p.id) === Array.from(hitIds)[0]).p : null;
 }
 
 /* ================== 2. 图库缓存读取 ================== */
@@ -253,7 +284,7 @@ function renderProductGallery() {
   const kw = _pgNorm(_pgKeyword);
   const rows = (_pgCatalogRows || []).filter(p => {
     if (!kw) return true;
-    const hay = _pgNorm([p.mold_no || '', p.name, p.category || '', p.material || ''].join(' '));
+    const hay = _pgNorm([p.mold_no || '', p.name, _pgAliasList(p.aliases).join(' '), p.category || '', p.material || ''].join(' '));
     return hay.includes(kw);
   }).slice().sort((a, b) => {
     const aa = a.is_active === false ? 1 : 0;
@@ -273,6 +304,7 @@ function renderProductGallery() {
   const admin = isAdmin();
   grid.innerHTML = rows.map(p => {
     const id = Number(p.id);
+    const aliases = _pgAliasList(p.aliases).filter(Boolean).join('、');
     const chips = [];
     if (p.mold_no) chips.push(`<span class="product-gchip">模号 ${esc(p.mold_no)}</span>`);
     else chips.push('<span class="product-gchip off">缺模号</span>');
@@ -285,6 +317,7 @@ function renderProductGallery() {
     return `<div class="product-gcard">
       <div class="product-gthumb" onclick="previewProductImage(${id})" title="点击看大图">${thumb}</div>
       <div class="product-gname" title="${esc(p.name)}">${esc(p.name)}</div>
+      <div class="product-gsub" title="${esc(aliases)}">${aliases ? '别名：' + esc(aliases) : '未设别名'}</div>
       <div class="product-gchips">${chips.join('')}</div>
       ${admin ? `<div class="product-gacts">
         <button class="link-btn blue" onclick="event.stopPropagation();openProductEditModal(${id})">编辑</button>
@@ -309,6 +342,7 @@ function clearProductGallerySearch() {
 function previewProductImage(id) {
   const p = (_pgCatalogRows || []).find(r => Number(r.id) === Number(id));
   if (!p) { toast('商品不存在，请刷新图库', 'warning'); return; }
+  const aliases = _pgAliasList(p.aliases).filter(Boolean).join('、');
   const chips = [];
   if (p.mold_no) chips.push(`<span class="product-gchip">模号 ${esc(p.mold_no)}</span>`);
   if (p.category) chips.push(`<span class="product-gchip">${esc(p.category)}</span>`);
@@ -321,6 +355,7 @@ function previewProductImage(id) {
     ${img}
     <div style="font-size:12px;color:var(--text-5);line-height:1.7;">
       ${p.mold_no ? `商品模号：${esc(p.mold_no)}（一个模号对应一个产品）<br>` : ''}
+      ${aliases ? `标准名/别名：${esc(p.name)}${aliases ? ' / ' + esc(aliases) : ''}<br>` : ''}
       ${p.thumb_url ? '已上传缩略图 + 预览图两档（浏览器端压缩）' : '尚未上传图片'}
     </div>
     <div class="product-gchips">${chips.join('')}</div>
@@ -365,10 +400,12 @@ function openProductEditModal(id) {
   _pgEditOld = _pgEditId ? ((_pgCatalogRows || []).find(r => Number(r.id) === _pgEditId) || null) : null;
   if (_pgEditId && !_pgEditOld) { toast('商品不存在，请刷新图库', 'warning'); _pgEditId = null; return; }
   const p = _pgEditOld || {};
+  const aliases = _pgAliasList(p.aliases).filter(Boolean).join('，');
   const hasOldImg = !!(p.thumb_url || p.preview_url);
   openModal(_pgEditId ? '编辑商品图' : '新增商品图', `<div>
     <div class="fg"><label>商品模号（牌仔/模号）*</label><input id="pgMoldNo" value="${esc(p.mold_no || '')}" placeholder="如：ZM12345（数字开头会自动补 ZM）" onblur="normalizeProductMoldInput(this)"></div>
-    <div class="fg"><label>标准名称（可选，不填用模号显示）</label><input id="pgName" value="${esc(p.name || '')}" placeholder="如：足金手镯（串）"></div>
+    <div class="fg"><label>标准名称（可选，不填时用第一个别名或模号显示）</label><input id="pgName" value="${esc(p.name || '')}" placeholder="如：足金手链(串)"></div>
+    <div class="fg"><label>别名（可选，多个用逗号 / 顿号分隔；按标准名或别名辅助匹配）</label><input id="pgAliases" value="${esc(aliases)}" placeholder="如：足金手链，手链"></div>
     <div class="fg-row">
       <div class="fg"><label>类别</label><input id="pgCategory" value="${esc(p.category || '')}" placeholder="如：黄金 / 钻石 / 翡翠"></div>
       <div class="fg"><label>材质</label><input id="pgMaterial" value="${esc(p.material || '')}" placeholder="如：足金 / 18K金"></div>
@@ -466,7 +503,13 @@ async function saveProductGallery() {
   const dup = (_pgCatalogRows || []).find(r => Number(r.id) !== _pgEditId && _pgNormMold(r.mold_no) === moldNo);
   if (dup) { toast(`模号 ${moldNo} 已在图库中（${dup.name}），请直接编辑原商品，或换一个模号`, 'error'); return; }
   const nameInput = (document.getElementById('pgName')?.value || '').trim();
-  const name = nameInput || moldNo;
+  const aliasesRaw = (document.getElementById('pgAliases')?.value || '').trim();
+  const aliases = [];
+  aliasesRaw.split(/[,，、;；\n]+/).forEach(a => {
+    const v = a.trim();
+    if (v && aliases.indexOf(v) < 0 && _pgNorm(v) !== _pgNorm(nameInput)) aliases.push(v);
+  });
+  const name = nameInput || aliases[0] || moldNo;
   const category = (document.getElementById('pgCategory')?.value || '').trim() || null;
   const material = (document.getElementById('pgMaterial')?.value || '').trim() || null;
   const isActive = !!document.getElementById('pgActive')?.checked;
@@ -478,6 +521,7 @@ async function saveProductGallery() {
     const payload = {
       mold_no: moldNo,
       name,
+      aliases,
       category,
       material,
       is_active: isActive,
@@ -568,8 +612,8 @@ function buildPurchasedProductsHtml(orders, items) {
     const rawMold = String(oi.product_moldno || '').trim();
     const moldKey = _pgNormMold(rawMold);
     if (!rawName && !moldKey) return;
-    // 一个模号一个产品：只按订单明细的模号精确匹配
-    const prod = _pgMatchProduct(rawMold);
+    // 一个模号一个产品：先按模号精确匹配；没命中时按标准名/别名辅助（同名多款不猜）
+    const prod = _pgMatchProduct(rawName, rawMold);
     const key = prod ? ('p:' + prod.id) : (moldKey ? ('m:' + moldKey) : ('n:' + _pgNorm(rawName)));
     let g = agg.get(key);
     if (!g) {
@@ -622,7 +666,7 @@ function buildPurchasedProductsHtml(orders, items) {
   const missingHint = _pgCatalogError
     ? '<span style="color:var(--warn);margin-left:6px;">商品图库未初始化，暂显示占位图</span>'
     : '';
-  return `<div class="bought-summary">共 ${list.length} 款 · 按模号匹配（一个模号一个产品），最近购买优先${missingHint}</div>
+  return `<div class="bought-summary">共 ${list.length} 款 · 模号优先，标准名/别名辅助，最近购买优先${missingHint}</div>
     <div class="bought-grid">${cards}</div>${more}`;
 }
 
@@ -644,7 +688,7 @@ function openProfileBoughtDetail(i) {
     ? `<img src="${esc(p.preview_url)}" alt="${esc(g.name)}" style="width:100%;max-height:340px;object-fit:contain;background:#fff;border-radius:10px;border:1px solid var(--line-3);">`
     : `<div style="width:100%;height:200px;border-radius:10px;border:1px dashed var(--line);background:var(--bg-2);display:flex;flex-direction:column;align-items:center;justify-content:center;gap:6px;color:var(--text-4);font-size:13px;">
         <div style="font-size:34px;">💎</div>
-        <div>${p.id ? '这款商品还没有上传图片' : (g.mold_no ? '商品图库里还没有模号 ' + esc(g.mold_no) + ' 的图片' : '该订单未填商品模号，无法匹配商品图')}</div>
+        <div>${p.id ? '这款商品还没有上传图片' : (g.mold_no ? '商品图库里还没有模号 ' + esc(g.mold_no) + ' 的图片，也没匹配到同名商品' : '商品图库里没有匹配到这款商品（可让店长按标准名/别名+模号录入）')}</div>
       </div>`;
   const chips = [];
   if (p.mold_no || g.mold_no) chips.push(`<span class="product-gchip">模号 ${esc(p.mold_no || g.mold_no)}</span>`);
