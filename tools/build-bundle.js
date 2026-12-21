@@ -16,7 +16,7 @@ const root = path.resolve(__dirname, '..');
 const cacheDir = path.join(root, 'tools', '.cache');
 const rawPath = path.join(cacheDir, 'bundle.raw.js');
 // 这两个是懒加载模块，不进 bundle（否则首次就把它们下载了，懒加载白做）
-const LAZY = ['app-bi-reports', 'app-recycle'];
+const LAZY = ['app-bi-reports', 'app-recycle', 'app-order-detail', 'app-aftersales'];
 
 function orderFromIndex() {
   const html = fs.readFileSync(path.join(root, 'index.html'), 'utf8')
@@ -33,14 +33,15 @@ function orderFromRaw() {
 // 兜底顺序 = 合并前 index.html 的真实加载顺序，不能靠注释块推断（注释块的先后不代表执行顺序，
 // app-shared 里用到 app-core 定义的 db/S，顺序一swap 就会因 TDZ 直接白屏）。
 const DEFAULT_ORDER = [
-  'app-core', 'app-shared', 'app-order-list', 'app-order-form', 'app-order-detail', 'app-order-ai',
-  'app-script', 'app-calendar', 'app-customer', 'app-bi', 'app-aftersales', 'app-system',
+  'app-core', 'app-shared', 'app-order-list', 'app-order-form', 'app-order-ai',
+  'app-script', 'app-calendar', 'app-customer', 'app-bi', 'app-system',
   'app-message', 'app-boot'
 ];
 
 let names = orderFromIndex().filter((n) => n !== 'app-bundle');   // index.html 还是分行引用时以它为准
 if (!names.length) names = orderFromRaw();                        // 已切到 bundle：沿用上一次的顺序
 if (!names.length) names = DEFAULT_ORDER.slice();                 // 拼接稿被清掉（如清缓存）
+names = names.filter((n) => !LAZY.includes(n));
 if (names.length !== DEFAULT_ORDER.length) {
   const miss = DEFAULT_ORDER.filter((n) => !names.includes(n));
   const extra = names.filter((n) => !DEFAULT_ORDER.includes(n));
