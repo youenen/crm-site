@@ -293,7 +293,22 @@ function renderProductGallery() {
     return String(a.name || '').localeCompare(String(b.name || ''), 'zh-CN');
   });
   const count = document.getElementById('productCount');
-  if (count) count.textContent = kw ? `匹配 ${rows.length} / 共 ${(_pgCatalogRows || []).length} 款` : `共 ${rows.length} 款`;
+  // 按类别分组展示：类别去首尾空格，空类别归到「未分类」并排在最后
+  const groups = new Map();
+  rows.forEach(p => {
+    const c = String(p.category || '').trim() || '未分类';
+    if (!groups.has(c)) groups.set(c, []);
+    groups.get(c).push(p);
+  });
+  const groupList = Array.from(groups.entries()).sort((a, b) => {
+    if (a[0] === '未分类') return 1;
+    if (b[0] === '未分类') return -1;
+    if (b[1].length !== a[1].length) return b[1].length - a[1].length;
+    return a[0].localeCompare(b[0], 'zh-CN');
+  });
+  if (count) count.textContent = kw
+    ? `匹配 ${rows.length} / 共 ${(_pgCatalogRows || []).length} 款 · ${groupList.length} 个分类`
+    : `共 ${rows.length} 款 · ${groupList.length} 个分类`;
   if (!rows.length) {
     grid.innerHTML = `<div class="empty-state" style="grid-column:1/-1;">
       <div class="empty-icon">💎</div>
@@ -302,13 +317,12 @@ function renderProductGallery() {
     return;
   }
   const admin = isAdmin();
-  grid.innerHTML = rows.map(p => {
+  const cardHtml = p => {
     const id = Number(p.id);
     const aliases = _pgAliasList(p.aliases).filter(Boolean).join('、');
     const chips = [];
     if (p.mold_no) chips.push(`<span class="product-gchip">模号 ${esc(p.mold_no)}</span>`);
     else chips.push('<span class="product-gchip off">缺模号</span>');
-    if (p.category) chips.push(`<span class="product-gchip">${esc(p.category)}</span>`);
     if (p.material) chips.push(`<span class="product-gchip">${esc(p.material)}</span>`);
     if (p.is_active === false) chips.push('<span class="product-gchip off">已停用</span>');
     const thumb = p.thumb_url
@@ -324,7 +338,15 @@ function renderProductGallery() {
         <button class="link-btn danger" onclick="event.stopPropagation();deleteProductGallery(${id})">删除</button>
       </div>` : ''}
     </div>`;
-  }).join('');
+  };
+  grid.innerHTML = groupList.map(([cat, list]) => `<section class="product-cat-section" data-category="${esc(cat)}">
+    <div class="product-cat-head">
+      <span class="product-cat-title">${cat === '未分类' ? '📁 未分类' : '🏷️ ' + esc(cat)}</span>
+      <span class="product-cat-count">${list.length} 款</span>
+      <span class="product-cat-line"></span>
+    </div>
+    <div class="product-gallery-grid">${list.map(cardHtml).join('')}</div>
+  </section>`).join('');
 }
 
 function filterProductGallery(v) {
@@ -402,12 +424,13 @@ function openProductEditModal(id) {
   const p = _pgEditOld || {};
   const aliases = _pgAliasList(p.aliases).filter(Boolean).join('，');
   const hasOldImg = !!(p.thumb_url || p.preview_url);
+  const catOptions = Array.from(new Set((_pgCatalogRows || []).map(r => String(r.category || '').trim()).filter(Boolean))).sort((a, b) => a.localeCompare(b, 'zh-CN'));
   openModal(_pgEditId ? '编辑商品图' : '新增商品图', `<div>
     <div class="fg"><label>商品模号（牌仔/模号）*</label><input id="pgMoldNo" value="${esc(p.mold_no || '')}" placeholder="如：ZM12345（数字开头会自动补 ZM）" onblur="normalizeProductMoldInput(this)"></div>
     <div class="fg"><label>标准名称（可选，不填时用第一个别名或模号显示）</label><input id="pgName" value="${esc(p.name || '')}" placeholder="如：足金手链(串)"></div>
     <div class="fg"><label>别名（可选，多个用逗号 / 顿号分隔；按标准名或别名辅助匹配）</label><input id="pgAliases" value="${esc(aliases)}" placeholder="如：足金手链，手链"></div>
     <div class="fg-row">
-      <div class="fg"><label>类别</label><input id="pgCategory" value="${esc(p.category || '')}" placeholder="如：黄金 / 钻石 / 翡翠"></div>
+      <div class="fg"><label>类别（用于图库分类展示，可下拉选已有类别或直接输入新类别）</label><input id="pgCategory" list="pgCategoryList" value="${esc(p.category || '')}" placeholder="如：黄金 / 钻石 / 翡翠"><datalist id="pgCategoryList">${catOptions.map(c => `<option value="${esc(c)}"></option>`).join('')}</datalist></div>
       <div class="fg"><label>材质</label><input id="pgMaterial" value="${esc(p.material || '')}" placeholder="如：足金 / 18K金"></div>
     </div>
     <div class="fg">

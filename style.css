@@ -1063,6 +1063,11 @@ a:hover{opacity:.86;}
    图库页：商品卡片网格；画像内：8 个缩略图 + 展开全部。
    图片由 js/app-product.js 在上传前压缩成两档 WebP，这里只负责展示。
    ══════════════════════════════════════════════════════════════════ */
+.product-gallery-groups{display:flex;flex-direction:column;gap:18px;}
+.product-cat-head{display:flex;align-items:center;gap:8px;margin-bottom:9px;}
+.product-cat-title{font-size:14px;font-weight:700;color:var(--text);white-space:nowrap;}
+.product-cat-count{font-size:11px;font-weight:600;color:var(--brand);background:var(--brand-bg);padding:1px 8px;border-radius:9px;white-space:nowrap;}
+.product-cat-line{flex:1;height:1px;background:var(--line-3);}
 .product-gallery-grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(190px,1fr));gap:12px;}
 .product-gcard{background:var(--white);border:1px solid var(--line-3);border-radius:12px;padding:10px;box-shadow:0 1px 3px rgba(0,0,0,.04);display:flex;flex-direction:column;gap:7px;min-width:0;}
 .product-gthumb{width:100%;aspect-ratio:1/1;border-radius:8px;overflow:hidden;background:var(--bg-2);display:flex;align-items:center;justify-content:center;cursor:pointer;border:1px solid var(--line-3);}
