@@ -278,7 +278,7 @@ button:active{transform:scale(.97)}
 .fg input:focus,.fg select:focus,.fg textarea:focus{border-color:var(--brand);box-shadow:0 0 0 2px rgba(26,115,232,.1)}
 .fg input:disabled{background:var(--bg-2);color:var(--text-3);cursor:not-allowed}
 .fg textarea{resize:vertical;min-height:70px}
-.fg-row{display:grid;grid-template-columns:1fr 1fr;gap:12px}
+.fg-row{display:grid;grid-template-columns:1fr 1fr;gap:12px;align-items:end}
 
 .record-form{background:var(--white);padding:20px;border-radius:12px;box-shadow:0 1px 3px rgba(0,0,0,.04)}
 .form-title{font-size:15px;font-weight:600;color:var(--text);margin-bottom:16px}

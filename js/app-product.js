@@ -415,7 +415,7 @@ function _pgRenderPickedPreview() {
 
 /* ================== 录入弹窗的下拉选项 ================== */
 const _PG_CATEGORY_BASE = ['手镯', '手链', '项链', '挂坠', '套链', '戒指', '耳饰', '手串', '脚链'];
-const _PG_MATERIAL_BASE = ['足金', '22K', '18K', '铂金', '钯金'];
+const _PG_MATERIAL_BASE = ['足金', '22K', '18K', '铂金', '钯金', '钻石', '翡翠', '珍珠'];
 
 /** 固选项 + 图库已有值（兼容旧数据）+ 当前值 + 「其他」，去重保序 */
 function _pgSelectOptions(base, existing, current) {
@@ -487,13 +487,14 @@ function openProductEditModal(id) {
     <div class="fg"><label>标准名称（下拉来自开单商品字典；不选时用第一个别名或模号显示）</label><select id="pgName">${nameOptionsHtml}</select></div>
     <div class="fg"><label>别名（可选，多个用逗号 / 顿号分隔；按标准名或别名辅助匹配）</label><input id="pgAliases" value="${esc(aliases)}" placeholder="如：足金手链，手链"></div>
     <div class="fg-row">
-      <div class="fg"><label>类别（图库按此分类展示）</label><select id="pgCategory"><option value="">（未分类）</option>${catOptions.map(c => `<option value="${esc(c)}"${c === curCat ? ' selected' : ''}>${esc(c)}</option>`).join('')}</select></div>
+      <div class="fg"><label>类别（用于分类展示）</label><select id="pgCategory"><option value="">（未分类）</option>${catOptions.map(c => `<option value="${esc(c)}"${c === curCat ? ' selected' : ''}>${esc(c)}</option>`).join('')}</select></div>
       <div class="fg"><label>材质</label><select id="pgMaterial"><option value="">（不填）</option>${matOptions.map(m => `<option value="${esc(m)}"${m === curMat ? ' selected' : ''}>${esc(m)}</option>`).join('')}</select></div>
     </div>
     <div class="fg">
       <label>商品图片（选一张手机照片，自动压缩成两档 WebP）</label>
+      <div style="background:#fff7e6;border:1px solid #ffe0a3;color:#ad6800;border-radius:8px;padding:7px 10px;font-size:12px;line-height:1.6;margin-bottom:8px;">📷 拍摄提示：尽量把产品拍大、拍清楚，让首饰占满画面（不要拍太远）；成品缩略图只有 200px，拍得太小会看不清。</div>
       <input id="pgFile" type="file" accept="image/*" onchange="onProductImagePicked(this)">
-      <div id="pgImgInfo" style="font-size:12px;color:var(--text-5);margin-top:6px;line-height:1.6;">${hasOldImg ? '已有图片；不重新选择则保留原图' : '只上传压缩后的缩略图（长边 200px）和预览图（长边 480px），不保存手机原图'}</div>
+      <div id="pgImgInfo" style="font-size:12px;color:var(--text-5);margin-top:6px;line-height:1.6;">${hasOldImg ? '已有图片；不重新选择则保留原图' : '只上传压缩后的缩略图（长边 200px）和预览图（长边 480px），不保存手机原图；原图请尽量把产品拍大'}</div>
       <div id="pgImgPreview"></div>
       ${hasOldImg ? '<button type="button" class="link-btn danger" style="margin-top:8px;font-size:12px;" onclick="clearProductEditImage()">🗑 清除已有图片</button>' : ''}
     </div>
