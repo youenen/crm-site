@@ -413,6 +413,54 @@ function _pgRenderPickedPreview() {
   box.innerHTML = '<div style="font-size:12px;color:var(--text-5);margin-top:6px;">尚未选择图片</div>';
 }
 
+/* ================== 录入弹窗的下拉选项 ================== */
+const _PG_CATEGORY_BASE = ['手镯', '手链', '项链', '挂坠', '套链', '戒指', '耳饰', '手串', '脚链'];
+const _PG_MATERIAL_BASE = ['足金', '22K', '18K', '铂金', '钯金'];
+
+/** 固选项 + 图库已有值（兼容旧数据）+ 当前值 + 「其他」，去重保序 */
+function _pgSelectOptions(base, existing, current) {
+  const out = base.slice();
+  (existing || []).forEach(v => {
+    const t = String(v || '').trim();
+    if (t && out.indexOf(t) < 0) out.push(t);
+  });
+  const cur = String(current || '').trim();
+  if (cur && out.indexOf(cur) < 0) out.push(cur);
+  if (out.indexOf('其他') < 0) out.push('其他');
+  return out;
+}
+
+/** 标准名称下拉：按订单开单的商品字典 PRODUCT_DICT 分组（足金 / 22K / 18K / 铂金 / 珠宝 / 其他） */
+function _pgNameGroups(current) {
+  const groups = [];
+  const seen = new Set();
+  try {
+    if (typeof PRODUCT_DICT !== 'undefined' && PRODUCT_DICT) {
+      Object.keys(PRODUCT_DICT).forEach(label => {
+        const opts = (PRODUCT_DICT[label] || []).filter(n => {
+          const key = _pgNorm(n);
+          if (!key || seen.has(key)) return false;
+          seen.add(key);
+          return true;
+        });
+        if (opts.length) groups.push({ label, opts });
+      });
+    }
+  } catch (e) { warn('[商品图库] 读取商品字典失败', e && e.message); }
+  const extras = [];
+  (_pgCatalogRows || []).forEach(r => {
+    const n = String(r.name || '').trim();
+    if (!n || seen.has(_pgNorm(n))) return;
+    if (_pgNormMold(n) === _pgNormMold(r.mold_no || '')) return; // 当时没填标准名、用模号占位的，不进下拉
+    seen.add(_pgNorm(n));
+    extras.push(n);
+  });
+  const cur = String(current || '').trim();
+  if (cur && !seen.has(_pgNorm(cur))) { seen.add(_pgNorm(cur)); extras.push(cur); }
+  if (extras.length) groups.push({ label: '图库已有 / 自定义', opts: extras });
+  return groups;
+}
+
 function openProductEditModal(id) {
   if (!isAdmin()) { toast('只有店长 / 超级管理员可以维护商品图库', 'warning'); return; }
   _pgClearEditImage();
@@ -424,14 +472,23 @@ function openProductEditModal(id) {
   const p = _pgEditOld || {};
   const aliases = _pgAliasList(p.aliases).filter(Boolean).join('，');
   const hasOldImg = !!(p.thumb_url || p.preview_url);
-  const catOptions = Array.from(new Set((_pgCatalogRows || []).map(r => String(r.category || '').trim()).filter(Boolean))).sort((a, b) => a.localeCompare(b, 'zh-CN'));
+  const existingCats = (_pgCatalogRows || []).map(r => r.category);
+  const existingMats = (_pgCatalogRows || []).map(r => r.material);
+  const catOptions = _pgSelectOptions(_PG_CATEGORY_BASE, existingCats, p.category);
+  const matOptions = _pgSelectOptions(_PG_MATERIAL_BASE, existingMats, p.material);
+  const curCat = String(p.category || '').trim();
+  const curMat = String(p.material || '').trim();
+  const curName = (p.name && _pgNormMold(p.name) !== _pgNormMold(p.mold_no || '')) ? String(p.name).trim() : '';
+  const nameOptionsHtml = '<option value="">（不选，按别名或模号显示）</option>' + _pgNameGroups(curName).map(g =>
+    `<optgroup label="${esc(g.label)}">${g.opts.map(n => `<option value="${esc(n)}"${n === curName ? ' selected' : ''}>${esc(n)}</option>`).join('')}</optgroup>`
+  ).join('');
   openModal(_pgEditId ? '编辑商品图' : '新增商品图', `<div>
     <div class="fg"><label>商品模号（牌仔/模号）*</label><input id="pgMoldNo" value="${esc(p.mold_no || '')}" placeholder="如：ZM12345（数字开头会自动补 ZM）" onblur="normalizeProductMoldInput(this)"></div>
-    <div class="fg"><label>标准名称（可选，不填时用第一个别名或模号显示）</label><input id="pgName" value="${esc(p.name || '')}" placeholder="如：足金手链(串)"></div>
+    <div class="fg"><label>标准名称（下拉来自开单商品字典；不选时用第一个别名或模号显示）</label><select id="pgName">${nameOptionsHtml}</select></div>
     <div class="fg"><label>别名（可选，多个用逗号 / 顿号分隔；按标准名或别名辅助匹配）</label><input id="pgAliases" value="${esc(aliases)}" placeholder="如：足金手链，手链"></div>
     <div class="fg-row">
-      <div class="fg"><label>类别（用于图库分类展示，可下拉选已有类别或直接输入新类别）</label><input id="pgCategory" list="pgCategoryList" value="${esc(p.category || '')}" placeholder="如：黄金 / 钻石 / 翡翠"><datalist id="pgCategoryList">${catOptions.map(c => `<option value="${esc(c)}"></option>`).join('')}</datalist></div>
-      <div class="fg"><label>材质</label><input id="pgMaterial" value="${esc(p.material || '')}" placeholder="如：足金 / 18K金"></div>
+      <div class="fg"><label>类别（图库按此分类展示）</label><select id="pgCategory"><option value="">（未分类）</option>${catOptions.map(c => `<option value="${esc(c)}"${c === curCat ? ' selected' : ''}>${esc(c)}</option>`).join('')}</select></div>
+      <div class="fg"><label>材质</label><select id="pgMaterial"><option value="">（不填）</option>${matOptions.map(m => `<option value="${esc(m)}"${m === curMat ? ' selected' : ''}>${esc(m)}</option>`).join('')}</select></div>
     </div>
     <div class="fg">
       <label>商品图片（选一张手机照片，自动压缩成两档 WebP）</label>
