@@ -20,7 +20,7 @@ function waitEl(selector, maxMs = 1200) {
       const el = document.querySelector(selector);
       if (el) return resolve(el);
       if (Date.now() - start > maxMs) {
-        console.warn(`waitEl 超时：${selector}`);
+        warn(`waitEl 超时：${selector}`);
         return resolve(null);
       }
       requestAnimationFrame(tick);
@@ -1513,7 +1513,7 @@ async function fillStaffFilterOptions(selId, placeholder) {
 
   if (!(typeof _staffRows !== 'undefined' && _staffRows && _staffRows.length)) {
     try { if (typeof loadStaffCache === 'function') await loadStaffCache(); }
-    catch (e) { console.warn('[筛选] 员工缓存加载失败，顾问下拉可能不全', e); }
+    catch (e) { warn('[筛选] 员工缓存加载失败，顾问下拉可能不全', e); }
   }
   if (sel.options.length > 1) return;   // 只建一次，避免每次刷新把选中项冲掉
 
@@ -1697,7 +1697,7 @@ function switchPage(key, el){
   if(key === 'bi'){
     loadBI();
     // 「📥 导出客户报表」按钮平时在 updateRoleUI 里渲染，懒加载后那时函数还没到 → 进 BI 页补一次
-    if(typeof renderExportBIBtn === 'function'){ try{ renderExportBIBtn(); }catch(e){ console.warn('[BI] 导出按钮渲染失败', e && e.message); } }
+    if(typeof renderExportBIBtn === 'function'){ try{ renderExportBIBtn(); }catch(e){ warn('[BI] 导出按钮渲染失败', e && e.message); } }
   }
   if(key === 'customers') loadCustomers();
   if(key === 'orders'){ loadStaffCache(); loadOrders(); getReferredByOptions(); }

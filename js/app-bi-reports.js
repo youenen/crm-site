@@ -66,8 +66,8 @@ function drillDevPool(src){
 
 function drawBICharts(rows, deals, newOld, staffCompare, biz){
   if (!window.Chart) {
-    if (typeof ensureChartLib !== 'function') { console.warn('图表库未加载：app-shared.js 与 app-bi.js 版本不一致，请强制刷新（Ctrl+F5）'); return; }
-    ensureChartLib().then(() => drawBICharts(rows, deals, newOld, staffCompare, biz)).catch(e => console.warn('图表库加载失败', e));
+    if (typeof ensureChartLib !== 'function') { warn('图表库未加载：app-shared.js 与 app-bi.js 版本不一致，请强制刷新（Ctrl+F5）'); return; }
+    ensureChartLib().then(() => drawBICharts(rows, deals, newOld, staffCompare, biz)).catch(e => warn('图表库加载失败', e));
     return;
   }
   if (typeof _charts !== 'undefined' && _charts) {
@@ -221,13 +221,13 @@ async function ensureBiDailyTrend(){
   const to = localDateStr(now);
   try {
     const { data, error } = await db.rpc('bi_order_daily', { p_from: from, p_to: to, p_staff: staffSel || null });
-    if (error) { console.warn('bi_order_daily 不可用，趋势图继续前端聚合：', error.message); return null; }
+    if (error) { warn('bi_order_daily 不可用，趋势图继续前端聚合：', error.message); return null; }
     const map = {};
     const ds = (data && data.d) || [], ss = (data && data.s) || [], cs = (data && data.c) || [];
     for (let i = 0; i < ds.length; i++) map[ds[i]] = { s: Number(ss[i]) || 0, c: Number(cs[i]) || 0 };
     _biDailyTrend = { key, map };
     return map;
-  } catch (e) { console.warn('bi_order_daily 异常，趋势图继续前端聚合：', e && e.message); return null; }
+  } catch (e) { warn('bi_order_daily 异常，趋势图继续前端聚合：', e && e.message); return null; }
 }
 function renderBiTrendTabs(){
   const box = document.getElementById('biTrendTabs'); if(!box) return;
@@ -237,8 +237,8 @@ function setBiTrendMode(k){ _biTrendMode = k; renderBiTrendTabs(); drawBiTrend()
 let _biTrendRetry = 0;
 function drawBiTrend(){
   if (!window.Chart) {
-    if (typeof ensureChartLib !== 'function') { console.warn('图表库未加载：app-shared.js 与 app-bi.js 版本不一致，请强制刷新（Ctrl+F5）'); return; }
-    ensureChartLib().then(() => drawBiTrend()).catch(e => console.warn('图表库加载失败', e));
+    if (typeof ensureChartLib !== 'function') { warn('图表库未加载：app-shared.js 与 app-bi.js 版本不一致，请强制刷新（Ctrl+F5）'); return; }
+    ensureChartLib().then(() => drawBiTrend()).catch(e => warn('图表库加载失败', e));
     return;
   }
   if(_charts && _charts.trend){ try { _charts.trend.destroy(); } catch(e){} _charts.trend = null; }
@@ -464,7 +464,7 @@ async function _loadRecycleComm(month) {
     });
     return map;
   } catch (e) {
-    console.warn('[BI] 旧料回收提成读取失败（可能当前账号没有该表读取权限）', e.message);
+    warn('[BI] 旧料回收提成读取失败（可能当前账号没有该表读取权限）', e.message);
     return null;
   }
 }
@@ -614,7 +614,7 @@ window.showRecycleDrilldown = async function (staffUid, month) {
 async function loadCommissionReport() {
   const box = document.getElementById('commReportBody');
   if (!box) return;
-  try { renderExportCommBtn(); } catch(e){ console.warn('[BI] 导出提成按钮渲染失败', e); }
+  try { renderExportCommBtn(); } catch(e){ warn('[BI] 导出提成按钮渲染失败', e); }
 
   const monthSel = document.getElementById('commMonthSel');
   if (monthSel && monthSel.options.length <= 0) {
@@ -787,8 +787,8 @@ function renderCommChart(agg){
   const el = document.getElementById('cCommRank');
   if(!el) return;
   if(!window.Chart){
-    if (typeof ensureChartLib !== 'function') { console.warn('图表库未加载：app-shared.js 与 app-bi.js 版本不一致，请强制刷新（Ctrl+F5）'); return; }
-    ensureChartLib().then(() => renderCommChart(agg)).catch(e => console.warn('图表库加载失败', e));
+    if (typeof ensureChartLib !== 'function') { warn('图表库未加载：app-shared.js 与 app-bi.js 版本不一致，请强制刷新（Ctrl+F5）'); return; }
+    ensureChartLib().then(() => renderCommChart(agg)).catch(e => warn('图表库加载失败', e));
     return;
   }
   if(typeof Chart === 'undefined') return;
@@ -999,7 +999,7 @@ async function loadTeamFollowFeed(staffArg, rangeArg){
     const cmap = {};
     for (let i = 0; i < ids.length; i += 200) {
       const { data: cs, error: ce } = await db.from(S.cust).select('id,name,phone,owner_id').in('id', ids.slice(i, i + 200));
-      if (ce) { console.warn('跟进动态客户名补全失败', ce.message); break; }
+      if (ce) { warn('跟进动态客户名补全失败', ce.message); break; }
       (cs || []).forEach(c => { cmap[c.id] = c; });
     }
 

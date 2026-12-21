@@ -51,15 +51,15 @@ async function openAddOrder(preselectCustId = null, orderId = null, isPreFilled 
         _maxRoundAmount = Number.isFinite(v) && v >= 0 ? v : 50; // 0 = 不限制
       }
     });
-  } catch (e) { console.warn('拉取积分配置失败', e); }
+  } catch (e) { warn('拉取积分配置失败', e); }
 
   // 店长/管理岗亲自成单时是否也拿这单的个人提成（配置在「提成点数配置」里）
   // 读不到（含列还没建）就按「不计个人业绩」处理，与业务默认口径一致
   try {
     const { data: cs, error: csErr } = await db.from('commission_settings').select('manager_take_personal').eq('id', 1).maybeSingle();
     window._managerTakesPerf = (!csErr && !!(cs && cs.manager_take_personal));
-    if (csErr) console.warn('读取店长个人业绩开关失败，按「不计个人业绩」处理', csErr.message);
-  } catch (e) { console.warn('读取店长个人业绩开关异常', e); window._managerTakesPerf = false; }
+    if (csErr) warn('读取店长个人业绩开关失败，按「不计个人业绩」处理', csErr.message);
+  } catch (e) { warn('读取店长个人业绩开关异常', e); window._managerTakesPerf = false; }
 
   let editData = null;
   if (orderId) {
@@ -836,13 +836,13 @@ async function saveOrder(targetStatus = 'pending_review', btnEl = null) {
         const { data: chk } = await db.from('orders').select('is_special_audit').eq('id', ret.order.id).maybeSingle();
         if (chk && chk.is_special_audit !== true) {
           const { error: upErr } = await db.from('orders').update({ is_special_audit: true }).eq('id', ret.order.id);
-          if (upErr) console.warn('[特价标记] 回写失败：', upErr.message);
+          if (upErr) warn('[特价标记] 回写失败：', upErr.message);
           else {
-            console.info('[特价标记] RPC 没写 is_special_audit，已回写补齐 order_id=', ret.order.id);
+            log('[特价标记] RPC 没写 is_special_audit，已回写补齐 order_id=', ret.order.id);
             toast('已自动补记「特价审批」标记（建议顺便执行 db\\fix_create_order_special_audit_20261215.sql 彻底修复）', 'warning');
           }
         }
-      } catch (e) { console.warn('[特价标记] 回读失败', e && e.message); }
+      } catch (e) { warn('[特价标记] 回读失败', e && e.message); }
     }
 
     invalidateOrderCache();
@@ -893,7 +893,7 @@ function resetOrderForm() {
   _currentEditingOrderNo = null;
   _commissionList = [];
 
-  try { calcOrderTotal(); } catch (e) { console.warn('重置表单异常：', e); }
+  try { calcOrderTotal(); } catch (e) { warn('重置表单异常：', e); }
 }
 
 async function openTransferOrderStaff(orderId) {

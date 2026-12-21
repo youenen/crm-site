@@ -69,11 +69,11 @@ async function countCustRows(ctx, ids){
 
   const h = await mk(true);
   if (!h.error && h.count != null) return h.count;
-  if (h.error) console.warn('[客户计数] HEAD 计数失败，改走 GET 计数：', h.error.message);
+  if (h.error) warn('[客户计数] HEAD 计数失败，改走 GET 计数：', h.error.message);
 
   const g = await mk(false).limit(1);
   if (!g.error && g.count != null) return g.count;
-  if (g.error) console.warn('[客户计数] GET 计数失败，改走逐页数行数：', g.error.message);
+  if (g.error) warn('[客户计数] GET 计数失败，改走逐页数行数：', g.error.message);
 
   try {
     const PAGE = 1000;
@@ -85,10 +85,10 @@ async function countCustRows(ctx, ids){
       n += got;
       if (got < PAGE) break;
     }
-    console.warn('[客户计数] 前两种计数不可用，已改用逐页数行数，结果 =', n);
+    warn('[客户计数] 前两种计数不可用，已改用逐页数行数，结果 =', n);
     return n;
   } catch (e) {
-    console.warn('[客户计数] 逐页计数也失败，本轮总数标记为未知：', e.message);
+    warn('[客户计数] 逐页计数也失败，本轮总数标记为未知：', e.message);
     return null;
   }
 }
@@ -466,7 +466,7 @@ async function findDuplicateCustomer(phone, excludeId) {
     if (hit && excludeId != null && String(hit.id) === String(excludeId)) return null;
     return hit || null;
   } catch (e) {
-    console.warn('云端查重失败，回退本地缓存', e);
+    warn('云端查重失败，回退本地缓存', e);
   }
 
   const local = (window._customers || []).find(c =>
@@ -1098,7 +1098,7 @@ async function saveTempVisitRecord(custId){
       const { error } = await db.from(S.visit).insert([payload]);
       if(error){ toast('保存失败：'+error.message, 'error'); return; }
       const { error: upErr } = await db.from(S.cust).update({ last_visit_staff_id: visitorId, [S.cLast]: visitDate }).eq('id', Number(custId));
-      if (upErr) console.warn('最近接待更新失败，接待记录已保存：', upErr.message);
+      if (upErr) warn('最近接待更新失败，接待记录已保存：', upErr.message);
     } else {
       toast('保存失败：' + rpcErr.message, 'error'); return;
     }
@@ -1241,7 +1241,7 @@ async function openAddOrderForTempCust(custId, preset){
       const { data: cp } = await db.from('customers').select('current_points').eq('id', Number(custId)).maybeSingle();
       const el = document.getElementById('oAvailablePoints');
       if (el) el.textContent = String(Number(cp?.current_points || 0));
-    } catch (e) { console.warn('[临时开单] 读取客户积分失败', e.message); }
+    } catch (e) { warn('[临时开单] 读取客户积分失败', e.message); }
   });
 }
 
@@ -1320,16 +1320,16 @@ async function saveTempOrder(custId){
       try {
         const { data: chk } = await db.from('orders').select('is_special_audit').eq('id', ret.order.id).maybeSingle();
         if (chk && chk.is_special_audit !== true) {
-          console.warn('[临时开单] is_special_audit 未写入，尝试回写补齐');
+          warn('[临时开单] is_special_audit 未写入，尝试回写补齐');
           const { error: upErr } = await db.from('orders').update({ is_special_audit: true }).eq('id', ret.order.id);
           if (upErr) {
-            console.warn('[临时开单] 回写失败', upErr.message);
+            warn('[临时开单] 回写失败', upErr.message);
             toast('订单已创建，但「特价审批」标记没写进库（需执行 db\\fix_create_order_special_audit_20261215.sql），请提醒店长手工核价', 'warning');
           } else {
-            console.info('[临时开单] 已回写 is_special_audit=true, order_id=', ret.order.id);
+            log('[临时开单] 已回写 is_special_audit=true, order_id=', ret.order.id);
           }
         }
-      } catch (e) { console.warn('[临时开单] 特价标记回读失败', e.message); }
+      } catch (e) { warn('[临时开单] 特价标记回读失败', e.message); }
     }
 
     closeSearchModal(); toast('临时接待订单已创建，业绩归本人！', 'success'); invalidateOrderCache();
@@ -1359,7 +1359,7 @@ async function openProfile(id, fromCloud, preset){
         const _idx = _list.findIndex(x => String(x.id) === sid);
         if (_idx >= 0) _list[_idx] = c;
       }
-    } catch (e) { console.warn('画像补全客户资料失败', e); }
+    } catch (e) { warn('画像补全客户资料失败', e); }
   }
   _profileCust = c; const custIdNum = Number(sid); const custIdForQuery = isNaN(custIdNum) ? sid : custIdNum;
   
@@ -1728,7 +1728,7 @@ async function profileSopDone(id){
 function _refreshProfileAfterSop(){
   try{
     if(_profileCust && typeof openProfile === 'function') openProfile(_profileCust.id, _profileFromCloud);
-  }catch(e){ console.warn('画像刷新失败', e && e.message); }
+  }catch(e){ warn('画像刷新失败', e && e.message); }
 }
 
 /* ================== 连续接待 → 转归属（店长确认） ==================
@@ -1764,7 +1764,7 @@ async function loadTransferRequests(){
       ${rows}
       <div style="font-size:11px;color:var(--text-5);margin-top:6px;">规则：某销售连续 N 次接待非归属客户（近 W 天内）且名下有已完成订单，店长同意后才转移归属；已有订单的业绩/提成不受影响。</div>
     </div>`;
-  } catch (e) { console.warn('加载转归属申请失败', e); }
+  } catch (e) { warn('加载转归属申请失败', e); }
 }
 
 async function handleTransferRequest(id, approve){
@@ -1819,7 +1819,7 @@ async function saveVisitRecord(cid) {
         const { error } = await db.from(S.visit).insert([payload]);
         if (error) throw error;
         const { error: _upErr } = await db.from(S.cust).update({ last_visit_staff_id: visitorId, last_visit: vDate }).eq('id', Number(cid));
-        if (_upErr) console.warn('最近接待更新失败，跟进记录已保存：', _upErr.message);
+        if (_upErr) warn('最近接待更新失败，跟进记录已保存：', _upErr.message);
       } else {
         throw rpcErr;
       }

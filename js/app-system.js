@@ -308,7 +308,7 @@ async function deleteMyAvatar(){
   if(!me || !me.avatar){ toast('当前没有头像', 'warning'); return; }
   const ok = await appConfirm('确定删除头像？', { title:'删除头像', okText:'删除' });
   if(!ok) return;
-  try{ const url = new URL(me.avatar); const parts = url.pathname.split('/avatars/'); if(parts.length > 1) await db.storage.from(S.bucket).remove(['avatars/'+parts[1]]); }catch(e){ console.warn('[头像] 删除旧头像文件失败', e); }
+  try{ const url = new URL(me.avatar); const parts = url.pathname.split('/avatars/'); if(parts.length > 1) await db.storage.from(S.bucket).remove(['avatars/'+parts[1]]); }catch(e){ warn('[头像] 删除旧头像文件失败', e); }
   const { error } = await db.from(S.staff).update({ [S.sAvatar]: null }).eq(S.sUserId, me.id);
   if(error){ toast('删除失败：'+error.message, 'error'); return; }
   me.avatar = ''; document.getElementById('drawerAvatarBtn').style.backgroundImage = ''; document.getElementById('drawerAvatarText').textContent = '上传头像'; document.getElementById('avatarDeleteBtn').style.display = 'none';
@@ -1424,7 +1424,7 @@ async function openDataCheckup(){
     // 原来会直接显示成「—」，看着像订单库是空的。这里兜底数一次 id 行数（订单量小，代价极低）。
     let orderTotal = (orderHead && orderHead.count != null) ? orderHead.count : null;
     if (orderTotal == null) {
-      console.warn('订单总数 head count 未取到', orderHead && orderHead.error && orderHead.error.message);
+      warn('订单总数 head count 未取到', orderHead && orderHead.error && orderHead.error.message);
       const idRes = await db.from('orders').select('id').limit(5000);
       if (!idRes.error && Array.isArray(idRes.data)) orderTotal = idRes.data.length;
     }
@@ -1495,7 +1495,7 @@ async function openDataCheckup(){
         if (Math.abs(nowSum - a.sum) > 0.009) spendMismatch.push({ name: c.name, now: nowSum, should: a.sum });
         if (nowCnt !== a.n) countMismatch.push({ name: c.name, now: nowCnt, should: a.n });
       });
-    } catch (e) { reconcileErr = e.message || String(e); console.warn('客户消费对账失败', reconcileErr); }
+    } catch (e) { reconcileErr = e.message || String(e); warn('客户消费对账失败', reconcileErr); }
 
     _checkupState = { dupSopExtraIds, oldWarnIds: (oldWarns || []).map(w => w.id), dupPhones };
 
@@ -1575,7 +1575,7 @@ async function clearAllData(){
   if(prompt('⚠️ 将删除所有业务数据，不可恢复！\n输入 YES 继续：') !== 'YES'){ toast('已取消'); return; }
   if(prompt('最后确认：再输入一次 YES 执行清空：') !== 'YES'){ toast('已取消'); return; }
   for(const t of BACKUP_CLEAR_ORDER){
-    try{ const { error } = await _clearTable(t); if(error) console.warn('清空 '+t+' 失败', error.message); }catch(e){ console.warn(t, e); }
+    try{ const { error } = await _clearTable(t); if(error) warn('清空 '+t+' 失败', error.message); }catch(e){ warn(t, e); }
   }
   invalidateAllCaches(); toast('已清空全部业务数据'); closeModal(); loadCustomers();
 }
@@ -1674,7 +1674,7 @@ async function submitPointAdjust(){
     historyId = hist && hist[0] ? hist[0].id : null;
     const { error: custErr } = await db.from(S.cust).update({ current_points: newBal }).eq('id', Number(cid));
     if(custErr){
-      if(historyId){ try{ await db.from('points_history').delete().eq('id', historyId); }catch(rb){ console.warn('[积分] 回滚积分流水失败，可能产生重复记录', rb); } }
+      if(historyId){ try{ await db.from('points_history').delete().eq('id', historyId); }catch(rb){ warn('[积分] 回滚积分流水失败，可能产生重复记录', rb); } }
       toast('积分余额更新失败，已回滚', 'error'); return;
     }
   }finally{ lockExit('pointsAdjust'); }

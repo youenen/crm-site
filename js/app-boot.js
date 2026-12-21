@@ -7,7 +7,7 @@ const CRM_REMEMBER_PREF_KEY = 'crm_remember_pref';
 
 window.rememberPrefChanged = function(checked){
   try{ localStorage.setItem(CRM_REMEMBER_PREF_KEY, checked ? '1' : '0'); }
-  catch(e){ console.warn('[登录页] 记住账号偏好写入失败', e); }
+  catch(e){ warn('[登录页] 记住账号偏好写入失败', e); }
 };
 
 /* ================== 登录页小工具 ================== */
@@ -73,12 +73,12 @@ function _readRecentAccounts(){
       && (!x.at || (now - new Date(x.at).getTime()) < CRM_RECENT_TTL_MS));
     arr.sort((a, b) => new Date(b.at || 0) - new Date(a.at || 0));
     return arr.slice(0, CRM_RECENT_MAX);
-  }catch(e){ console.warn('[登录页] 最近账号读取失败', e); return []; }
+  }catch(e){ warn('[登录页] 最近账号读取失败', e); return []; }
 }
 
 function _writeRecentAccounts(arr){
   try{ localStorage.setItem(CRM_RECENT_ACCOUNTS_KEY, JSON.stringify((arr || []).slice(0, CRM_RECENT_MAX))); }
-  catch(e){ console.warn('[登录页] 最近账号写入失败', e); }
+  catch(e){ warn('[登录页] 最近账号写入失败', e); }
 }
 
 // 邮箱脱敏成 w***@xxx.com：共用机器上不把同事的邮箱全亮出来
@@ -96,7 +96,7 @@ function _pushRecentAccount(email, name){
   arr.unshift({ email: email, name: name || '', at: new Date().toISOString() });
   _writeRecentAccounts(arr);
   try{ localStorage.setItem(REMEMBER_ACCOUNT_KEY, email); }
-  catch(e){ console.warn('[登录页] 记住账号写入失败', e); }
+  catch(e){ warn('[登录页] 记住账号写入失败', e); }
 }
 
 function _dropRecentAccount(email){
@@ -104,7 +104,7 @@ function _dropRecentAccount(email){
   _writeRecentAccounts(_readRecentAccounts().filter(x => String(x.email).toLowerCase() !== low));
   try{
     if(String(localStorage.getItem(REMEMBER_ACCOUNT_KEY) || '').toLowerCase() === low) localStorage.removeItem(REMEMBER_ACCOUNT_KEY);
-  }catch(e){ console.warn('[登录页] 清除记住账号失败', e); }
+  }catch(e){ warn('[登录页] 清除记住账号失败', e); }
 }
 
 // 登录成功后才拿得到真实姓名，回填 chips 上的名字
@@ -171,7 +171,7 @@ window.clearLocalRecords = async function(){
   try{
     localStorage.removeItem(CRM_RECENT_ACCOUNTS_KEY);
     localStorage.removeItem(REMEMBER_ACCOUNT_KEY);
-  }catch(e){ console.warn('[登录页] 清除本机记录失败', e); }
+  }catch(e){ warn('[登录页] 清除本机记录失败', e); }
   const acc = document.getElementById('loginEmail'); if(acc) acc.value = '';
   const box = document.getElementById('rememberMe');
   if(box){ box.checked = false; rememberPrefChanged(false); }   // 连偏好一起关掉，否则刷新又勾回去
@@ -189,7 +189,7 @@ let _lockWatcherInstalled = false;
 // 注意这是「界面锁」——挡住顺手看屏幕的人；真要防技术攻击，得靠 Supabase 会话与 RLS。
 const CRM_LOCK_KEY = 'crm_locked_at';
 function _persistLock(){
-  try{ localStorage.setItem(CRM_LOCK_KEY, String(Date.now())); }catch(e){ console.warn('[锁屏] 写入锁屏标记失败，刷新后可能需要重新锁屏', e); }
+  try{ localStorage.setItem(CRM_LOCK_KEY, String(Date.now())); }catch(e){ warn('[锁屏] 写入锁屏标记失败，刷新后可能需要重新锁屏', e); }
 }
 function _clearPersistLock(){
   try{ localStorage.removeItem(CRM_LOCK_KEY); }catch(e){ /* 忽略 */ }
@@ -268,7 +268,7 @@ async function _doUnlock(){
   try{
     const { data } = await db.auth.getUser();
     if(data && data.user && data.user.email) email = data.user.email;
-  }catch(e){ console.warn('[锁屏] 读取当前登录邮箱失败，改用员工档案邮箱', e); }
+  }catch(e){ warn('[锁屏] 读取当前登录邮箱失败，改用员工档案邮箱', e); }
 
   let error = null;
   try{
@@ -372,7 +372,7 @@ async function doLogin() {
       const box = document.getElementById('rememberMe');
       if (box && box.checked) _pushRecentAccount(email, '');
       else _dropRecentAccount(email);
-    } catch (e) { console.warn('[登录页] 记住账号写入失败', e); }
+    } catch (e) { warn('[登录页] 记住账号写入失败', e); }
 
     toast('登录成功，正在进入系统...', 'success');
     
@@ -417,7 +417,7 @@ function restoreRememberedAccount(){
     setTimeout(() => {
       try { (saved ? document.getElementById('loginPwd') : document.getElementById('loginEmail'))?.focus(); } catch(e){ /* 忽略 */ }
     }, 80);
-  }catch(e){ console.warn('[登录页] 读取记住的账号失败', e); }
+  }catch(e){ warn('[登录页] 读取记住的账号失败', e); }
 }
 
 window.forgotPassword = function() {
@@ -497,7 +497,7 @@ async function bootApp(){
     }
     if (error || !staff) {
       _booting = false;
-      try{ await db.auth.signOut(); }catch(e){ console.warn('[退出登录] signOut 未成功，本地会话可能仍存在', e); }
+      try{ await db.auth.signOut(); }catch(e){ warn('[退出登录] signOut 未成功，本地会话可能仍存在', e); }
       switchDisplayMode('login');
       const loginErrEl = document.getElementById('loginErr');
       if (loginErrEl) loginErrEl.textContent = error ? '员工档案校验异常：'+error.message : '未找到员工档案，请联系管理员';
@@ -507,7 +507,7 @@ async function bootApp(){
     // 账号被停用：直接踢回登录页并退出会话，不要放进系统里
     if (staff.is_active === false) {
       _booting = false;
-      try { await db.auth.signOut(); } catch(e) { console.warn('[停用拦截] signOut 失败', e); }
+      try { await db.auth.signOut(); } catch(e) { warn('[停用拦截] signOut 失败', e); }
       switchDisplayMode('login');
       const loginErrEl2 = document.getElementById('loginErr');
       if (loginErrEl2) loginErrEl2.textContent = '账号已停用，请联系管理员';

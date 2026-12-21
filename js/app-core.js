@@ -2,6 +2,15 @@
 // app-core.js - 核心基建：全局变量、工具函数、所有基础 Helper
 // ==========================================
 
+// 生产日志开关（第 5 批性能优化）：默认 false，console 不再被 warn/info 刷屏；
+// 排查线上问题时临时改 true 并重新 build-min，即可恢复所有 log/warn 输出。
+// console.error 不经过这里，始终保留上报。
+const LOG_DEBUG = false;
+const _rawLog = console.log.bind(console);
+const _rawWarn = console.warn.bind(console);
+const log = (...a) => { if (LOG_DEBUG) _rawLog(...a); };
+const warn = (...a) => { if (LOG_DEBUG) _rawWarn(...a); };
+
 // 生产环境日志开关：开发期（localhost/file:）放行所有 console.*；
 // 生产环境静默掉 console.warn/info/log/debug，但保留 console.error（用于追踪真实异常）。
 // 上线前若要完全静默，把下面 FORCE_PROD_LOG 改成 true 即可。
@@ -41,7 +50,7 @@ const _sbLocalAgainstProd = _sbIsLocal && _sbOrigin === _PROD_ORIGIN;
 
 // 本地连生产库时挂个角标，别让人以为是本地数据在改
 if (_sbLocalAgainstProd) {
-  console.warn('[CRM] 当前是本地页面，但所有读写都落在生产库 ' + _PROD_ORIGIN + ' 上，改动的都是真实数据');
+  warn('[CRM] 当前是本地页面，但所有读写都落在生产库 ' + _PROD_ORIGIN + ' 上，改动的都是真实数据');
   const paintBadge = () => {
     if (document.getElementById('localProdBadge') || !document.body) return;
     const b = document.createElement('div');
@@ -388,7 +397,7 @@ async function logAudit(action, targetId, targetName, detail = {}) {
       detail: detail
     });
   } catch (e) {
-    console.warn('审计日志写入失败', e);
+    warn('审计日志写入失败', e);
   }
 }
 
@@ -453,7 +462,7 @@ async function getBiLookbackDays() {
     const { data } = await db.from('system_settings').select('value').eq('key', 'bi_lookback_days').maybeSingle();
     const n = data ? Number(data.value) : NaN;
     if (Number.isFinite(n) && n >= BI_LOOKBACK_MIN && n <= BI_LOOKBACK_MAX) v = Math.round(n);
-  } catch (e) { console.warn('[BI] 读取取数窗口配置失败，按默认 ' + BI_LOOKBACK_DEFAULT + ' 天', e); }
+  } catch (e) { warn('[BI] 读取取数窗口配置失败，按默认 ' + BI_LOOKBACK_DEFAULT + ' 天', e); }
   _biLookbackCfg = v;
   return v;
 }
@@ -491,7 +500,7 @@ async function fetchValidOrders(staffId, minDays) {
 
   const { data, error } = await q;
   if (error) {
-    console.warn('订单加载失败', error.message);
+    warn('订单加载失败', error.message);
     return [];
   }
   
@@ -556,7 +565,7 @@ async function purgeOldWarnings(days) {
   try {
     const before = new Date(Date.now() - days * 86400000).toISOString();
     await db.from('sop_warnings').delete().eq('status', '已处理').lt('handled_at', before);
-  } catch (e) { console.warn('[SOP] 清理历史告警失败', e); }
+  } catch (e) { warn('[SOP] 清理历史告警失败', e); }
 }
 
 async function updateWithAudit(table, patch, auditInfo, queryModifier) {
@@ -580,7 +589,7 @@ async function autoCloseWarnings(customerId) {
       handled_at: new Date().toISOString()
     }).eq('customer_id', customerId).neq('status', '已处理');
   } catch (e) {
-    console.warn('自动关闭告警失败', e.message);
+    warn('自动关闭告警失败', e.message);
   }
 }
 
@@ -594,7 +603,7 @@ async function auditTrail(toEmail, subject, content) {
       is_read: false
     });
   } catch (e) {
-    console.warn('审计消息发送失败', e.message);
+    warn('审计消息发送失败', e.message);
   }
 }
 
@@ -850,7 +859,7 @@ function _jumperPrefOn() {
 
 function setScrollJumperPref(on) {
   try { localStorage.setItem('ui_scroll_jumper', on ? 'on' : 'off'); }
-  catch (e) { console.warn('[界面] 悬浮按钮开关没存住', e); }
+  catch (e) { warn('[界面] 悬浮按钮开关没存住', e); }
   if (on) initScrollJumpers();
   else _removeScrollJumpers();
   if (typeof toast === 'function') {

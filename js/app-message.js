@@ -21,13 +21,13 @@ function notifyNow(title, body, onClick){
     try{
       const n = new Notification(title, { body, tag: title+'|'+body });
       n.onclick = () => { window.focus(); n.close(); onClick && onClick(); };
-    }catch(e){ console.warn('通知扫描异常：', e); }
+    }catch(e){ warn('通知扫描异常：', e); }
   }
 }
 async function requestNotifyPermission(){
   if(!('Notification' in window)) return;
   if(Notification.permission === 'default'){
-    try{ await Notification.requestPermission(); }catch(e){ console.warn('通知扫描异常：', e); }
+    try{ await Notification.requestPermission(); }catch(e){ warn('通知扫描异常：', e); }
   }
 }
 
@@ -46,7 +46,7 @@ async function scanDueNotifications(isFirstPass){
       if(isFirstPass){ backlog.msgs.push(m); return; }
       notifyNow('新站内消息', (m.from_name?m.from_name+'：':'')+String(m.content||'').slice(0,60), () => toggleMsg());
     });
-  }catch(e){ console.warn('通知扫描异常：', e); }
+  }catch(e){ warn('通知扫描异常：', e); }
   try{
     let rq = db.from('reminders').select('id,title,due_date,is_done')
       .eq('is_done', false).lte('due_date', today).order('due_date', { ascending: true });
@@ -61,7 +61,7 @@ async function scanDueNotifications(isFirstPass){
       const overdue = r.due_date < today ? '已逾期' : '今天到期';
       notifyNow('待办提醒', `【${overdue}】${r.title}`, () => switchPage('remind'));
     });
-  }catch(e){ console.warn('通知扫描异常：', e); }
+  }catch(e){ warn('通知扫描异常：', e); }
   try{
     const { data: sops } = await db.from('sop_tasks').select('id,task_name,customer_id,customer_name,task_date,assignee_user_id,assignee_email')
       .eq('status','待完成').lte('task_date', today);
@@ -87,7 +87,7 @@ async function scanDueNotifications(isFirstPass){
       const overdue = t.task_date < today ? '已逾期' : '今日待办';
       notifyNow('SOP 跟进提醒', `【${overdue}】${t.customer_name||''} ${t.task_name||''}`, () => switchPage('cockpit'));
     });
-  }catch(e){ console.warn('通知扫描异常：', e); }
+  }catch(e){ warn('通知扫描异常：', e); }
   if(isFirstPass) showBacklogSummary(backlog, today);
 }
 
@@ -140,11 +140,11 @@ async function startNotifyEngine(){
       .on('postgres_changes', { event:'UPDATE', schema:'public', table:'reminders' }, () => _onTodoChangedSoon())
       .on('postgres_changes', { event:'DELETE', schema:'public', table:'sop_tasks' }, () => _onTodoChangedSoon())
       .subscribe();
-  }catch(e){ console.warn('实时订阅启动失败，使用轮询兜底', e); }
+  }catch(e){ warn('实时订阅启动失败，使用轮询兜底', e); }
 }
 function stopNotifyEngine(){
   if(_notifyTimer){ clearInterval(_notifyTimer); _notifyTimer = null; }
-  try{ if(_notifyChannel){ _notifyChannel.unsubscribe(); _notifyChannel = null; } }catch(e){ console.warn('通知扫描异常：', e); }
+  try{ if(_notifyChannel){ _notifyChannel.unsubscribe(); _notifyChannel = null; } }catch(e){ warn('通知扫描异常：', e); }
   if(_visChangeListener){ document.removeEventListener('visibilitychange', _visChangeListener); _visChangeListener = null; }
   _notifiedKeys.clear();
   hideBacklogPanel();
@@ -156,7 +156,7 @@ document.addEventListener('visibilitychange', _visChangeListener);
 async function loadMessages(){
   if(!me || !me.email) return;
   const { data, error } = await db.from(S.msg).select('*').eq('to_email', me.email).order('created_at', { ascending: false }).limit(50);
-  if(error) console.warn('加载消息失败', error.message);
+  if(error) warn('加载消息失败', error.message);
   const list = document.getElementById('msgList');
   const badge = document.getElementById('msgBadge');
   const unreadPill = document.getElementById('msgUnreadCount');
@@ -194,7 +194,7 @@ async function refreshMessages(btn){
   const el = btn || document.getElementById('msgRefreshBtn');
   if (el) { el.disabled = true; el.textContent = '刷新中…'; }
   try { await loadMessages(); toast('消息已刷新', 'success'); }
-  catch (e) { console.warn('刷新消息失败', e); toast('刷新失败，请稍后再试', 'error'); }
+  catch (e) { warn('刷新消息失败', e); toast('刷新失败，请稍后再试', 'error'); }
   finally { if (el) { el.disabled = false; el.textContent = '🔄 刷新'; } }
 }
 /**
@@ -210,7 +210,7 @@ function linkifyMsgContent(text){
 function searchCustomerByPhone(phone){
   const d = document.getElementById('msgDropdown');
   if (d) d.style.display = 'none';
-  try { if (typeof clearDrillFilter === 'function') clearDrillFilter(); } catch (e) { console.warn('清除下钻筛选失败', e.message); }
+  try { if (typeof clearDrillFilter === 'function') clearDrillFilter(); } catch (e) { warn('清除下钻筛选失败', e.message); }
   if (typeof switchPage === 'function') switchPage('customers');
   const kw = document.getElementById('custSearch');
   if (kw) {
@@ -229,7 +229,7 @@ async function markAllRead(){
 }
 async function markOneMessageRead(id){
   const { error } = await db.from(S.msg).update({ is_read: true }).eq('id', id);
-  if(error){ console.warn('标记已读失败', error.message); return; }
+  if(error){ warn('标记已读失败', error.message); return; }
   loadMessages();
 }
 async function deleteOneMessage(id){
@@ -283,7 +283,7 @@ function _dmCandidates(){
 async function openSendDirectMsg(){
   if(!me){ toast('请先登录','error'); return; }
   if(!_staffRows || !_staffRows.length){
-    try { await loadStaffCache(); } catch(e){ console.warn('加载员工失败', e && e.message); }
+    try { await loadStaffCache(); } catch(e){ warn('加载员工失败', e && e.message); }
   }
   const cands = _dmCandidates();
   if(!cands.length){ toast('没有可发送的同事（超管与财务不在名单内）','warning'); return; }
@@ -325,7 +325,7 @@ async function openBugReport(){
   const role = me && me.role ? me.role : '';
   if(!['店长','销售顾问','超级管理员'].includes(role)){ toast('当前角色没有反馈入口','error'); return; }
   if(!_staffRows || !_staffRows.length){
-    try { await loadStaffCache(); } catch(e){ console.warn('加载员工失败', e && e.message); }
+    try { await loadStaffCache(); } catch(e){ warn('加载员工失败', e && e.message); }
   }
   const d = document.getElementById('msgDropdown');
   if(d) d.style.display = 'none';
@@ -399,8 +399,8 @@ async function autoCleanMyMessages(){
   const beforeDate = new Date(now - days*86400000).toISOString();
   try {
     const { error } = await db.from('messages').delete().eq('to_email', me.email).lt('created_at', beforeDate);
-    if (error) console.warn('自动清理旧消息失败', error.message);
-  } catch (e) { console.warn('自动清理旧消息异常', e); }
+    if (error) warn('自动清理旧消息失败', error.message);
+  } catch (e) { warn('自动清理旧消息异常', e); }
 }
 
 /* ============ 4. 提醒 ============ */
@@ -489,7 +489,7 @@ async function loadSopAssigned(){
     .limit(500);
   const { data, error } = await q;
   if(error){
-    console.warn('[sopAssigned] 读取失败', error.message);
+    warn('[sopAssigned] 读取失败', error.message);
     panel.style.display = 'none';
     return;
   }
@@ -572,7 +572,7 @@ async function _todoSilentReload(force){
         try{ await renderBirthdayBoard(); BD.reloadAt = Date.now(); }catch(e){}
       }
     }
-  }catch(e){ console.warn('[待办] 静默刷新失败', e && e.message); }
+  }catch(e){ warn('[待办] 静默刷新失败', e && e.message); }
   finally{
     _todoReloading = false;
     if(sc) sc.scrollTop = top;
@@ -612,13 +612,13 @@ async function _countRows(table, build){
       const r = await build(db.from(table).select('id', { count: 'exact', head: true }));
       if(r && !r.error && typeof r.count === 'number'){ _countHeadOK = true; return r.count; }
       _countHeadOK = false;
-      if(r && r.error) console.warn('[角标] ' + table + ' head 计数不可用，改用数行：', r.error.message);
+      if(r && r.error) warn('[角标] ' + table + ' head 计数不可用，改用数行：', r.error.message);
     }
     const r2 = await build(db.from(table).select('id').limit(5000));
     if(r2 && !r2.error) return (r2.data || []).length;
-    if(r2 && r2.error) console.warn('[角标] ' + table + ' 计数回退失败：', r2.error.message);
+    if(r2 && r2.error) warn('[角标] ' + table + ' 计数回退失败：', r2.error.message);
     return null;
-  }catch(e){ console.warn('[角标] ' + table + ' 计数异常', e && e.message); return null; }
+  }catch(e){ warn('[角标] ' + table + ' 计数异常', e && e.message); return null; }
 }
 
 /** 待办页头「最近更新 HH:MM」 */
@@ -681,7 +681,7 @@ async function _refreshTodoBadgeInner(){
     if(nPool !== null) setPoolBadge(nPool);
     if(nAudit !== null) setOrderBadge(nAudit);
     _stampTodoUpdatedAt();
-  }catch(e){ console.warn('[角标] 异常', e && e.message); }
+  }catch(e){ warn('[角标] 异常', e && e.message); }
 }
 
 function sopAToggle(){

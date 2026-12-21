@@ -140,7 +140,7 @@ async function loadRecycleOrders() {
   const tbody = document.getElementById('recycleTbody');
   if (!tbody) return;
   tbody.innerHTML = '<tr><td colspan="10" style="text-align:center;padding:24px;color:var(--text-5);">加载中...</td></tr>';
-  if (!_staffRows || !_staffRows.length) { try { await loadStaffCache(); } catch (e) { console.warn('[旧料回收] 员工缓存加载失败，顾问姓名会显示成 ID', e); } }
+  if (!_staffRows || !_staffRows.length) { try { await loadStaffCache(); } catch (e) { warn('[旧料回收] 员工缓存加载失败，顾问姓名会显示成 ID', e); } }
   _fillRecycleStaffOptions();
   const staffFilter = _rcStaffFilter();
 
@@ -376,7 +376,7 @@ async function loadRecyclePurity(from, to) {
     const { data, error } = await db.from('gold_recycle_items')
       .select('recycle_id, purity, weight, amount')
       .in('recycle_id', ids);
-    if (error) console.warn('[旧料回收] 成色明细加载失败', error.message);
+    if (error) warn('[旧料回收] 成色明细加载失败', error.message);
     (data || []).forEach(it => {
       const k = _normalizePurity(it.purity);
       if (!k) return;
@@ -404,7 +404,7 @@ async function loadRecyclePurity(from, to) {
       if (sf) q = q.eq('staff_user_id', sf);
     }
     const { data, error } = await q.order('order_date', { ascending: false }).limit(1000);
-    if (error) console.warn('[旧料回收] 随单回收加载失败', error.message);
+    if (error) warn('[旧料回收] 随单回收加载失败', error.message);
     (data || []).forEach(o => {
       const arr = Array.isArray(o.trade_in_details) ? o.trade_in_details : [];
       arr.forEach(t => {
@@ -421,7 +421,7 @@ async function loadRecyclePurity(from, to) {
       });
     });
   } catch (e) {
-    console.warn('[旧料回收] 随单回收统计异常', e && e.message);
+    warn('[旧料回收] 随单回收统计异常', e && e.message);
   }
 
   _recyclePurity = { self: selfMap, order: orderMap };
@@ -658,7 +658,7 @@ async function loadRecycleStat(from, to) {
 /* ================== 新建回收单 ================== */
 window.openAddRecycle = async function () {
   await _loadRecycleRate(true);   // 每次打开都取最新系数，改完设置不用刷页面
-  if (!_staffRows || !_staffRows.length) { try { await loadStaffCache(); } catch (e) { console.warn('[旧料回收] 员工缓存加载失败，顾问姓名会显示成 ID', e); } }
+  if (!_staffRows || !_staffRows.length) { try { await loadStaffCache(); } catch (e) { warn('[旧料回收] 员工缓存加载失败，顾问姓名会显示成 ID', e); } }
   // 提成直接挂经办人，销售不允许给别人记：只有店长/超管能选人
   const canPickStaff = (typeof isAdmin === 'function') && isAdmin();
   const staffOpts = canPickStaff
@@ -1078,7 +1078,7 @@ window.onRcPhoneInput = function (v) {
       const res = await callEdgeFn('search_customer_by_phone', { phone });
       r = res && res.data ? res.data : null;
     } catch (e) {
-      console.warn('[回收单] 客户查询失败，按散客处理', e);
+      warn('[回收单] 客户查询失败，按散客处理', e);
     }
     if (seq !== _rcPhoneSeq) return;   // 期间又改了号码，丢弃这次结果
     const h = document.getElementById('rcCustHint');

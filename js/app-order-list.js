@@ -328,8 +328,8 @@ async function loadOrders() {
       try {
         const cRes = await applyFilters(db.from('orders').select('id', { count: 'exact', head: true }));
         if (cRes.count != null) totalCount = cRes.count;
-        else if (cRes.error) console.warn('订单总数兜底查询失败', cRes.error.message);
-      } catch (e) { console.warn('订单总数兜底查询异常', e); }
+        else if (cRes.error) warn('订单总数兜底查询失败', cRes.error.message);
+      } catch (e) { warn('订单总数兜底查询异常', e); }
       // 连 Content-Range 都拿不到时，退一步只取 id 数行数（5000 单以内准确）
       if (totalCount === rows.length) {
         try {
@@ -337,7 +337,7 @@ async function loadOrders() {
           if (!idRes.error && Array.isArray(idRes.data) && idRes.data.length < 5000) {
             totalCount = idRes.data.length;
           }
-        } catch (e) { console.warn('订单总数按行数兜底异常', e); }
+        } catch (e) { warn('订单总数按行数兜底异常', e); }
       }
     }
 
@@ -377,7 +377,7 @@ async function loadOrders() {
     const _seqAt = _seq;
     _backfillSpecialFlags(_orderRows).then(n => {
       if (n > 0 && _seqAt === _orderLoadSeq) {   // 期间又翻了页/换了筛选就不重画，免得把新列表盖回旧数据
-        try { renderOrders(); } catch (e) { console.warn('[特价兜底] 重画失败', e && e.message); }
+        try { renderOrders(); } catch (e) { warn('[特价兜底] 重画失败', e && e.message); }
       }
     });
     
@@ -409,7 +409,7 @@ async function _loadSpecialThresholds(){
       if (r.key === 'audit_discount_weight' && Number.isFinite(v) && v > 0) weight = v;
     });
   } catch (e) {
-    console.warn('[特价兜底] 审批线读取失败，改用默认 6 折 / 50 元/克', e && e.message);
+    warn('[特价兜底] 审批线读取失败，改用默认 6 折 / 50 元/克', e && e.message);
   }
   _specialTh = { piece, weight };
   return _specialTh;
@@ -434,7 +434,7 @@ async function _backfillSpecialFlags(rows){
     const ids = cand.map(r => r.id);
     const { data: items, error } = await db.from('order_items')
       .select('order_id, pricing_mode, discount_rate, gram_discount').in('order_id', ids);
-    if (error) { console.warn('[特价兜底] 明细读取失败', error.message); return 0; }
+    if (error) { warn('[特价兜底] 明细读取失败', error.message); return 0; }
 
     const hit = new Set();
     (items || []).forEach(it => {
@@ -456,10 +456,10 @@ async function _backfillSpecialFlags(rows){
       .update({ is_special_audit: true })
       .in('id', fixIds)
       .in('status', ['待审核', 'pending_review', '已完成']);
-    if (upErr) console.warn('[特价兜底] 回写库失败（权限或 RLS），本页显示不受影响：', upErr.message);
+    if (upErr) warn('[特价兜底] 回写库失败（权限或 RLS），本页显示不受影响：', upErr.message);
     return fixIds.length;
   } catch (e) {
-    console.warn('[特价兜底] 异常', e && e.message);
+    warn('[特价兜底] 异常', e && e.message);
     return 0;
   }
 }
@@ -652,7 +652,7 @@ async function _approveOrdersByIds(rows) {
     if (upErr) throw upErr;
     bulkRows = upd || [];
   } catch (e) {
-    console.warn('批量 UPDATE 失败，降级为逐单审核', e && e.message);
+    warn('批量 UPDATE 失败，降级为逐单审核', e && e.message);
     bulkRows = null;
   }
 
@@ -665,7 +665,7 @@ async function _approveOrdersByIds(rows) {
     bulkRows.forEach(r => {
       Promise.resolve()
         .then(() => logAudit('ORDER_STATUS', r.id, r.order_no || '', { from: '待审核', to: '已完成', batch: true }))
-        .catch(e => console.warn('批量审核写审计日志失败', r.order_no, e));
+        .catch(e => warn('批量审核写审计日志失败', r.order_no, e));
     });
   } else {
     // 逐单兜底：一单失败不影响其他单
@@ -686,7 +686,7 @@ async function _approveOrdersByIds(rows) {
         if (r.customer_id) custIds.add(r.customer_id);
         Promise.resolve()
           .then(() => logAudit('ORDER_STATUS', r.id, r.order_no || '', { from: '待审核', to: '已完成', batch: true }))
-          .catch(e => console.warn('批量审核写审计日志失败', r.order_no, e));
+          .catch(e => warn('批量审核写审计日志失败', r.order_no, e));
       } catch (e) {
         fails.push(`${r.order_no}：${(e && e.message) || e}`);
       }
@@ -698,7 +698,7 @@ async function _approveOrdersByIds(rows) {
   invalidateOrderCache();
   // 与单条审核口径一致：这些客户若有超时未跟进提醒，一并关掉
   for (const cid of custIds) {
-    try { await autoCloseWarnings(cid); } catch (e) { console.warn('批量审核后关闭提醒失败', cid, e); }
+    try { await autoCloseWarnings(cid); } catch (e) { warn('批量审核后关闭提醒失败', cid, e); }
   }
   await loadOrders();
 
@@ -1071,7 +1071,7 @@ async function _commitOrderStatus(orderId, cur, newStatus, extraPatch = {}) {
   if (error && extraPatch.special_approve_remark) {
     const errText = [error.message, error.details, error.hint].filter(Boolean).join(' ');
     if (/special_approve|schema cache|does not exist|column/i.test(errText)) {
-      console.warn('特价审批字段不可用，已回退写入 remark；请执行 db/orders_special_audit_20261209.sql');
+      warn('特价审批字段不可用，已回退写入 remark；请执行 db/orders_special_audit_20261209.sql');
       const legacy = ` |【店长特价审批意见：${extraPatch.special_approve_remark}】`;
       patch = { status: newStatus, remark: cur.remark ? cur.remark + legacy : legacy };
       res = await doUpdate(patch);

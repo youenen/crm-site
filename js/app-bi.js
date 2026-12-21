@@ -73,12 +73,12 @@ async function loadCockpit() {
     rankStart: localDateStr(monthStart),
     rankEnd: localDateStr(now)
   }).catch(e => {
-    console.warn('cockpit_bundle 失败', e);
+    warn('cockpit_bundle 失败', e);
     return null;
   });
 
-  const pSop = (!isFinance()) ? renderSOPTasks().catch(e => console.warn('SOP 失败', e)) : null;
-  const pWarn = (!isFinance()) ? renderWarnings().catch(e => console.warn('预警 失败', e)) : null;
+  const pSop = (!isFinance()) ? renderSOPTasks().catch(e => warn('SOP 失败', e)) : null;
+  const pWarn = (!isFinance()) ? renderWarnings().catch(e => warn('预警 失败', e)) : null;
 
   const bundle = await bundleP;
   const bres = (bundle && bundle.success && bundle.result) ? bundle.result : null;
@@ -97,7 +97,7 @@ async function loadCockpit() {
       todayStart,
       todayEnd
     }).catch(e => {
-      console.warn('cockpit_summary 失败', e);
+      warn('cockpit_summary 失败', e);
       return null;
     });
     r = (resBody && resBody.success && resBody.result) ? resBody.result : null;
@@ -171,11 +171,11 @@ async function loadCockpit() {
 
   // 排行：优先用聚合结果，没有就自己发请求
   if (bres) renderRankList(bres.rank || []);
-  else renderRankBoard().catch(e => console.warn('排行 失败', e));
+  else renderRankBoard().catch(e => warn('排行 失败', e));
 
   // 迷你趋势
   if (bres) paintMiniTrend(bres.mini14 || []);
-  else drawMiniTrend(0, monthStart, now).catch(e => console.warn('趋势 失败', e));
+  else drawMiniTrend(0, monthStart, now).catch(e => warn('趋势 失败', e));
 
   // 售后工单卡片
   if (bres) {
@@ -492,7 +492,7 @@ async function sopCloseOneByFollowup(cid, followDate){
     const { data, error } = await _sopActiveOnly(db.from('sop_tasks')
       .select('id,task_name,task_date,created_at,status,assignee_user_id,assignee_email')
       .eq('customer_id', Number(cid)).eq('status', '待完成'));
-    if(error){ console.warn('跟进联动：读任务失败', error.message); return null; }
+    if(error){ warn('跟进联动：读任务失败', error.message); return null; }
     const fromDay = new Date(Date.parse(day + 'T00:00:00') - 30 * 86400000).toISOString().slice(0, 10);
     const mine = String((typeof me !== 'undefined' && me && me.id) || '');
     const cand = (data || []).filter(t => {
@@ -505,14 +505,14 @@ async function sopCloseOneByFollowup(cid, followDate){
     const hit = cand[0];
     const { error: upErr } = await db.from('sop_tasks')
       .update({ status: '已完成', updated_at: new Date().toISOString() }).eq('id', hit.id);
-    if(upErr){ console.warn('跟进联动：完成任务失败', upErr.message); return null; }
+    if(upErr){ warn('跟进联动：完成任务失败', upErr.message); return null; }
     try{ if(typeof refreshTodoBadge === 'function') refreshTodoBadge(true); }catch(e){}
     try{
       const pg = document.getElementById('page-remind');
       if(pg && pg.classList.contains('active') && typeof loadSopAssigned === 'function') loadSopAssigned();
     }catch(e){}
     return hit;
-  }catch(e){ console.warn('跟进联动完成 SOP 失败（不影响跟进保存）', e && e.message); return null; }
+  }catch(e){ warn('跟进联动完成 SOP 失败（不影响跟进保存）', e && e.message); return null; }
 }
 
 /** 给待办行挂上「最近跟进日期」：客户 7 天内有人记过跟进，卡片就挂绿标，做了的事不能被当成没做 */
@@ -525,7 +525,7 @@ async function _sopAttachFollowDates(rows){
       .select('customer_id,visit_date,created_at')
       .in('customer_id', ids.map(v => Number(v)).filter(v => Number.isFinite(v)))
       .gte('visit_date', since);
-    if(error){ console.warn('跟进标记读取失败', error.message); return; }
+    if(error){ warn('跟进标记读取失败', error.message); return; }
     const map = {};
     (data || []).forEach(f => {
       const d = String(f.visit_date || f.created_at || '').slice(0, 10);
@@ -534,7 +534,7 @@ async function _sopAttachFollowDates(rows){
       if(!map[k] || d > map[k]) map[k] = d;
     });
     rows.forEach(r => { const d = map[String(r.customer_id || '')]; if(d) r._fuDate = d; });
-  }catch(e){ console.warn('跟进标记附加失败', e && e.message); }
+  }catch(e){ warn('跟进标记附加失败', e && e.message); }
 }
 
 /** 从别处跳进来定位某条时用：先把该列表所有分组摊开，再去找卡片 */
@@ -587,7 +587,7 @@ async function _sopLoadWarnHour(){
     const { data } = await db.from('system_settings').select('value').eq('key','sop_warn_hour').maybeSingle();
     const v = Number(data && data.value);
     _sopWarnHourCache = (Number.isFinite(v) && v >= 0 && v <= 23) ? v : 18;
-  }catch(e){ console.warn('读取 sop_warn_hour 失败，按 18 点算', e && e.message); _sopWarnHourCache = 18; }
+  }catch(e){ warn('读取 sop_warn_hour 失败，按 18 点算', e && e.message); _sopWarnHourCache = 18; }
   return _sopWarnHourCache;
 }
 
@@ -1007,7 +1007,7 @@ async function renderSOPTasks() {
       try {
         const { data: fuAll } = await db.from(S.visit).select('customer_id, created_by').in('customer_id', cids).order('created_at', { ascending: false });
         (fuAll || []).forEach(f => { const k = String(f.customer_id); if (!lastVisitorMap[k]) lastVisitorMap[k] = f.created_by; });
-      } catch (e) { console.warn('获取跟进记录失败', e); }
+      } catch (e) { warn('获取跟进记录失败', e); }
     }
 
     const sopNotice = isSales()
@@ -1447,7 +1447,7 @@ async function _bdFetchAll(cols){
     const res = await q.order('id', { ascending: true }).range(from, from + pageSize - 1);
     if(res.error){
       if(scopeMode === 'both' && /last_visit_staff_id/i.test(res.error.message || '')){
-        console.warn('寿星名单：last_visit_staff_id 不可用，改用「归属自己」过滤');
+        warn('寿星名单：last_visit_staff_id 不可用，改用「归属自己」过滤');
         scopeMode = 'owner';
         from -= pageSize;   // 退一页重来（for 的更新表达式会再加回去）
         continue;
@@ -1481,12 +1481,12 @@ async function loadBirthdayBoard(){
     let res = await _bdFetchAll(FULL);
     if (res.error) {
       // 常见原因：wechat_remark / wechat_channel 还没建（迁移未执行）、或字段权限被挡
-      console.warn('寿星名单全字段查询失败，退回基础字段：', res.error.message);
+      warn('寿星名单全字段查询失败，退回基础字段：', res.error.message);
       res = await _bdFetchAll(BASE);
     }
     if (res.error) {
       BD.err = res.error.message || '未知错误';
-      console.warn('寿星名单读取失败：', BD.err);
+      warn('寿星名单读取失败：', BD.err);
       return [];
     }
     const data = res.data || [];
@@ -1501,7 +1501,7 @@ async function loadBirthdayBoard(){
     return board;
   } catch (e) {
     BD.err = (e && e.message) || String(e);
-    console.warn('寿星名单读取异常：', BD.err);
+    warn('寿星名单读取异常：', BD.err);
     return [];
   }
 }
@@ -1557,7 +1557,7 @@ async function loadBdAssigned(){
     BD.assigned = map;
     BD.tasks = pend;
   }catch(e){
-    console.warn('生日指派状态读取失败（不影响其它功能）：', e && e.message);
+    warn('生日指派状态读取失败（不影响其它功能）：', e && e.message);
   }
 }
 
@@ -1683,7 +1683,7 @@ async function _bdAssignCandidates(cust){
     const { data } = await db.from(S.cust).select('owner_id, last_visit_staff_id').eq('id', cust.id).maybeSingle();
     if(data){ ownerId = String(data.owner_id || ''); recentId = String(data.last_visit_staff_id || ''); }
   }catch(e){
-    console.warn('读取归属/最近接待失败，退回客户档案里的归属：', e && e.message);
+    warn('读取归属/最近接待失败，退回客户档案里的归属：', e && e.message);
   }
   if(!ownerId) ownerId = String(cust[S.cOwner] || cust.owner_id || '');
   const isPool = !ownerId;
@@ -1768,10 +1768,10 @@ async function notifySopAssignee(staffRow, content){
       content,
       is_read: false
     });
-    if(error){ console.warn('站内消息发送失败：', error.message); return false; }
+    if(error){ warn('站内消息发送失败：', error.message); return false; }
     return true;
   }catch(e){
-    console.warn('站内消息发送失败：', e && e.message);
+    warn('站内消息发送失败：', e && e.message);
     return false;
   }
 }
@@ -1983,7 +1983,7 @@ async function renderBirthdayBoard(){
           </div>` : ''}
       </div>`;
   } catch (e) {
-    console.warn('今日寿星板块渲染失败：', e && e.message);
+    warn('今日寿星板块渲染失败：', e && e.message);
     box.innerHTML = `<div style="border:1px solid #fde68a;background:#fffbeb;border-radius:12px;padding:10px 14px;margin-bottom:14px;font-size:12px;color:#92400e;">
       🎂 寿星卡渲染出错：${esc((e && e.message) || String(e))}
     </div>`;
@@ -1995,9 +1995,9 @@ async function renderBirthdayBoard(){
 window.bdDebug = async function(){
   BD.boardAt = 0;
   const board = await loadBirthdayBoard();
-  console.log('[寿星卡] 错误:', BD.err || '无');
-  console.log('[寿星卡] 有生日档案的客户数:', BD.total || 0);
-  console.log('[寿星卡] 今天/3 天内命中:', board.length, board.map(x => ({ id: x.c.id, name: x.c.name, birthday: x.c.birthday, 还有几天: x.diff })));
+  log('[寿星卡] 错误:', BD.err || '无');
+  log('[寿星卡] 有生日档案的客户数:', BD.total || 0);
+  log('[寿星卡] 今天/3 天内命中:', board.length, board.map(x => ({ id: x.c.id, name: x.c.name, birthday: x.c.birthday, 还有几天: x.diff })));
   return board;
 };
 
@@ -2588,9 +2588,9 @@ async function renderRankBoard(){
     try{
       const res = await _callAppApi({ module:"bi", action:"rank_board", periodKey:_rankPeriod, start: paramStart, end: paramEnd });
       if(res && res.success){ list = res.list || []; ok = true; }
-      else console.warn('rank_board 未返回成功：', res && res.msg);
+      else warn('rank_board 未返回成功：', res && res.msg);
     }catch(err){
-      console.warn('rank_board 调用异常：', err && err.message);
+      warn('rank_board 调用异常：', err && err.message);
     }
 
     // 接口没回数据时用本地订单按 staff_user_id 聚合兜底，口径与订单列表保持一致
@@ -2604,7 +2604,7 @@ async function renderRankBoard(){
 
 // 本地订单兜底排行：只统计「已完成」且未删除的订单，按导购聚合
 async function buildRankFromOrders(start, end){
-  if(!_staffRows || !_staffRows.length){ try{ await loadStaffCache(); }catch(e){ console.warn('[BI] 员工缓存加载失败，顾问姓名会显示成 ID', e); } }
+  if(!_staffRows || !_staffRows.length){ try{ await loadStaffCache(); }catch(e){ warn('[BI] 员工缓存加载失败，顾问姓名会显示成 ID', e); } }
   const nameMap = {};
   (_staffRows || []).forEach(s=>{
     const uid = s[S.sUserId] || s.user_id || s.id;
@@ -2678,7 +2678,7 @@ function applyTrendScope(){
 function paintMiniTrend(list){
   // 图表库按需加载：还没就绪就先拉库，加载完再画一次
   if (!window.Chart) {
-    ensureChartLib().then(() => paintMiniTrend(list)).catch(e => console.warn('图表库加载失败', e));
+    ensureChartLib().then(() => paintMiniTrend(list)).catch(e => warn('图表库加载失败', e));
     return;
   }
   applyTrendScope();
@@ -2732,7 +2732,7 @@ function paintMiniTrend(list){
         }
       });
     } catch (e) {
-      console.warn('迷你趋势绘制失败', e?.message);
+      warn('迷你趋势绘制失败', e?.message);
     }
   });
 }
@@ -2743,7 +2743,7 @@ async function drawMiniTrend(retry = 0, filterStart=null, filterEnd=null) {
 
   // 图表库按需加载：等库就绪再画，避免 rAF 重试 8 次就先放弃了
   if (!window.Chart) {
-    try { await ensureChartLib(); } catch (e) { console.warn('图表库加载失败', e); return; }
+    try { await ensureChartLib(); } catch (e) { warn('图表库加载失败', e); return; }
   }
 
   if (typeof Chart === 'undefined') {
@@ -2762,7 +2762,7 @@ async function drawMiniTrend(retry = 0, filterStart=null, filterEnd=null) {
     if (!resp || !resp.success || !resp.data?.mini14) { setTrendEmpty('所选时段暂无成交数据'); return; }
     paintMiniTrend(resp.data.mini14);
   } catch (e) {
-    console.warn('迷你趋势图请求失败', e?.message);
+    warn('迷你趋势图请求失败', e?.message);
   }
 }
 
@@ -2817,7 +2817,7 @@ async function loadBI(){
       if(isSales()) q = q.eq(S.cOwner, me.id);
       else if(staffSel) q = q.eq(S.cOwner, staffSel);
       const { data, error } = await q.order('id', { ascending: true }).range(all.length, all.length + PAGE - 1);
-      if (error) { console.warn('BI 客户分批拉取中断', error.message); break; }
+      if (error) { warn('BI 客户分批拉取中断', error.message); break; }
       const batch = data || [];
       all = all.concat(batch);
       if (batch.length < PAGE) break;
@@ -2845,20 +2845,20 @@ async function loadBI(){
         p_follow_days: FOLLOW_DAYS,
         p_lost_days: LOST_DAYS
       });
-      if (error) { console.warn('bi_customer_facts 不可用，回退整表拉取：', error.message); return null; }
+      if (error) { warn('bi_customer_facts 不可用，回退整表拉取：', error.message); return null; }
       if (data && Array.isArray(data.ids)) {
         window._biFactsCache = { key: _fkey, at: Date.now(), data };
         return data;
       }
       return null;
-    } catch (e) { console.warn('bi_customer_facts 异常，回退整表拉取：', e && e.message); return null; }
+    } catch (e) { warn('bi_customer_facts 异常，回退整表拉取：', e && e.message); return null; }
   })();
 
   const facts = await _factsP;
   let rows, _actCodes = null, _rpcFollowFlags = null, _rpcRef = null;
   // 旧版函数没有 nm / ts / ow 列（BCG 散点、顾问对比下钻要用），缺了就当作不可用，回退整表拉取
   const _factsOk = !!(facts && facts.ids.length && Array.isArray(facts.nm) && Array.isArray(facts.ts) && Array.isArray(facts.ow));
-  if (facts && facts.ids.length && !_factsOk) console.warn('bi_customer_facts 版本过旧（缺 nm/ts/ow 列），请重新执行 db/bi_customer_facts_20261215.sql');
+  if (facts && facts.ids.length && !_factsOk) warn('bi_customer_facts 版本过旧（缺 nm/ts/ow 列），请重新执行 db/bi_customer_facts_20261215.sql');
   if (_factsOk) {
     // 列式数组还原成轻量行对象（只保留图表/下钻真正用到的字段）
     rows = facts.ids.map((id, i) => ({
@@ -2981,11 +2981,11 @@ async function loadBI(){
     try{
       for(let p = 0; p < 20; p++){
         const { data: fu, error } = await db.from(S.visit).select('customer_id').order('customer_id', { ascending: true }).range(p*1000, p*1000+999);
-        if(error){ console.warn('跟进记录加载失败', error.message); break; }
+        if(error){ warn('跟进记录加载失败', error.message); break; }
         (fu||[]).forEach(f => { if(f.customer_id != null) followCustIds.add(String(f.customer_id)); });
         if((fu||[]).length < 1000) break;
       }
-    }catch(e){ console.warn('跟进记录加载失败', e.message); }
+    }catch(e){ warn('跟进记录加载失败', e.message); }
     _followCache = followCustIds;
   }
 
@@ -2994,7 +2994,7 @@ async function loadBI(){
   else{
     const periodOrderIds = periodOrders.map(o => o.id).filter(Boolean);
     if(periodOrderIds.length){
-      try{ const { data: oi } = await db.from('order_items').select('order_id,quantity').in('order_id', periodOrderIds); (oi||[]).forEach(x => { itemQty += Number(x.quantity)||0; }); }catch(e){ console.warn('订单明细加载失败', e.message); }
+      try{ const { data: oi } = await db.from('order_items').select('order_id,quantity').in('order_id', periodOrderIds); (oi||[]).forEach(x => { itemQty += Number(x.quantity)||0; }); }catch(e){ warn('订单明细加载失败', e.message); }
     }
   }
   const attachRate = count ? +(itemQty/count).toFixed(2) : 0;
@@ -3010,7 +3010,7 @@ async function loadBI(){
       ]);
       sopDone = doneRes.count || 0;
       sopTotal = allRes.count || 0;
-    }catch(e){ console.warn('SOP 任务加载失败', e.message); }
+    }catch(e){ warn('SOP 任务加载失败', e.message); }
     _sopCache = { done: sopDone, total: sopTotal };
   }
   const sopRate = sopTotal ? Math.round(sopDone/sopTotal*100) : 0;
@@ -3116,6 +3116,6 @@ async function loadBI(){
   renderBiTrendTabs();
   drawBiTrend();
 
-  try { if(typeof loadCommissionReport === 'function') loadCommissionReport(); } catch(e){ console.warn('提成报表加载失败', e.message); }
-  try { if(typeof loadTeamFollowFeed === 'function') loadTeamFollowFeed(); } catch(e){ console.warn('团队跟进动态加载失败', e && e.message); }
+  try { if(typeof loadCommissionReport === 'function') loadCommissionReport(); } catch(e){ warn('提成报表加载失败', e.message); }
+  try { if(typeof loadTeamFollowFeed === 'function') loadTeamFollowFeed(); } catch(e){ warn('团队跟进动态加载失败', e && e.message); }
 }

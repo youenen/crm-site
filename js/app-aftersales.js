@@ -66,7 +66,7 @@ let _asActiveTab = 'order';
 
 function renderAfterSalesPage() {
   const main = document.getElementById('afterSalesRoot') || document.getElementById('page-aftersales') || document.getElementById('mainContent');
-  if (!main) { console.warn('[售后] 未找到挂载点 afterSalesRoot'); return; }
+  if (!main) { warn('[售后] 未找到挂载点 afterSalesRoot'); return; }
   main.innerHTML = `
     <div class="as-tabs" style="display:flex;gap:8px;margin-bottom:16px;border-bottom:1px solid var(--line-3);flex-wrap:wrap;">
       <div class="as-tab" data-tab="order" onclick="switchAfterSalesTab('order')"

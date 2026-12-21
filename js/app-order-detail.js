@@ -120,9 +120,9 @@ async function openOrderDetail(orderId) {
     const { data: ci, error: ciErr } = await db.from('commission_items')
       .select('product_name,item_amount,commission_rate,commission_amount,category,staff_user_id')
       .eq('order_id', orderId);
-    if (ciErr) console.warn('本单提成读取失败（多半是 commission_items 没放开读取权限）', ciErr.message, ciErr.code);
+    if (ciErr) warn('本单提成读取失败（多半是 commission_items 没放开读取权限）', ciErr.message, ciErr.code);
     else _ciRows = ci || [];
-  } catch (e) { console.warn('本单提成读取异常', e && e.message); }
+  } catch (e) { warn('本单提成读取异常', e && e.message); }
 
   const _ciCatName = c => ({ weight: '计价', piece: '计件', gold: '金条', other: '其他' }[c] || '其他');
   const _ciStaffName = uid => {
@@ -376,7 +376,7 @@ function _tiPaintAmount(row, computed, ro) {
 // 金额框提交后自己触发合计重算，用的是建行时记下的表达式
 function _tiRecalc(row) {
   const expr = (row && row.dataset.recalc) || 'calcOrderTotal()';
-  try { new Function(expr)(); } catch (e) { console.warn('[旧料] 合计重算失败', e); }
+  try { new Function(expr)(); } catch (e) { warn('[旧料] 合计重算失败', e); }
 }
 
 function commitTradeInAmount(el) {
@@ -525,7 +525,7 @@ async function loadOrderCommissions(orderId) {
       _commissionList = data.filter(c => c.role !== 'main').map(c => ({ staff_user_id: c.staff_user_id, commission_rate: parseFloat(c.commission_rate) || 0 }));
       renderCommissionRows(); return;
     }
-  } catch (e) { console.warn('加载业绩分配失败', e); }
+  } catch (e) { warn('加载业绩分配失败', e); }
   initCommission();
 }
 
@@ -1034,7 +1034,7 @@ window.submitQuickNewCust = async function(mode) {
       }
     } catch (e) {
       // 查重失败不阻断建档，交给下面的唯一约束提示兜底
-      console.warn('[submitQuickNewCust] 手机号查重失败', e);
+      warn('[submitQuickNewCust] 手机号查重失败', e);
     }
   }
 
