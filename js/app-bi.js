@@ -1841,7 +1841,6 @@ async function doAssignBirthdayTask(cid){
 /** 生日板块样式（只注入一次）
  *  2026-12-18：原来全用内联 style，手机上按钮把名字挤成三行、3 天内小卡一人占一行，
  *  电脑上卡片宽度又参差不齐。改成 class + 一套媒体查询，电脑三列、手机单列紧凑。 */
-function _bdEnsureCss(){ /* 样式已外移到 style.css（第 1 批性能优化），保留空函数兼容旧调用 */ }
 
 /** 姓名清洗：既处理「曾丽车曾丽车」这种重复录入，也处理占位的「未填写」 */
 function _bdCleanName(n){
@@ -1859,7 +1858,6 @@ function _bdCleanName(n){
  * 现在独立成驾驶舱顶部一整块：今天的寿星大卡片，3 天内的排小胶囊，点一下复制祝福。
  */
 async function renderBirthdayBoard(){
-  _bdEnsureCss();
   // 容器可能因为 index.html 传的是旧包而不存在 → 自己补一个，别整块消失
   let box = document.getElementById('birthdayBoardBox');
   if(!box){

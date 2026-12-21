@@ -472,8 +472,6 @@ function renderReminderList(){
 let _sopAssignedRows = [];
 let _sopAExpanded = false;
 
-function _sopAEnsureCss(){ /* 样式已外移到 style.css（第 1 批性能优化），保留空函数兼容旧调用 */ }
-
 async function loadSopAssigned(){
   const panel = document.getElementById('sopAssignedPanel');
   const box = document.getElementById('sopAssignedList');
@@ -481,7 +479,6 @@ async function loadSopAssigned(){
   if(!me || !me.id){ panel.style.display = 'none'; return; }
   const adminAll = typeof isAdmin === 'function' && isAdmin();
   if(!adminAll && !isSales()){ panel.style.display = 'none'; return; }   // 财务没有 sop_tasks 权限，直接不显示
-  _sopAEnsureCss();
   await _sopLoadWarnHour();
   // 口径 = 驾驶舱 SOP 看板：RLS 已经限定了「客户归属我 / 最近接待是我 / 指派给我」，
   // 这里不再自己加 assignee 过滤，否则会漏掉引擎按客户归属派给销售的任务。
