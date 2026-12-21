@@ -378,7 +378,7 @@ function openSystemSettings(){
   <button class="btn-primary" style="background:var(--warn);flex-shrink:0;" onclick="openAuditSettings()">去设置</button></div>
 
   <div style="border:1px solid #0f766e;border-radius:10px;padding:16px;display:flex;justify-content:space-between;align-items:center;background:#f0fdfa;flex-wrap:wrap;gap:10px;">
-  <div style="flex:1;min-width:200px;"><div style="font-weight:600;margin-bottom:4px;color:#0f766e;">👤 客户补充资料规则</div><div style="font-size:12px;color:var(--text-6);">非归属销售成单后多少天内可以帮忙补充客户资料</div></div>
+  <div style="flex:1;min-width:200px;"><div style="font-weight:600;margin-bottom:4px;color:#0f766e;">👤 客户资料与归属规则</div><div style="font-size:12px;color:var(--text-6);">补充资料窗口天数、连续接待转归属（店长确认）</div></div>
   <button class="btn-primary" style="background:#0f766e;flex-shrink:0;" onclick="openSupplementSettings()">去设置</button></div>
 
   <div style="border:1px solid var(--purple);border-radius:10px;padding:16px;display:flex;justify-content:space-between;align-items:center;background:#f8f0ff;flex-wrap:wrap;gap:10px;">
@@ -979,31 +979,42 @@ async function openAuditSettings() {
 
 async function openSupplementSettings() {
   closeModal();
-  const { data } = await db.from('system_settings').select('key, value').eq('key', 'cust_supplement_days');
-  const rawCur = (data && data[0] && data[0].value !== null && data[0].value !== undefined && data[0].value !== '') ? data[0].value : 30;
+  const { data } = await db.from('system_settings').select('key, value')
+    .in('key', ['cust_supplement_days', 'auto_transfer_visit_times', 'auto_transfer_window_days']);
+  const cfg = {}; (data || []).forEach(r => cfg[r.key] = r.value);
+  const pick = (v, def) => (v !== undefined && v !== null && v !== '' && Number.isFinite(Number(v))) ? String(v) : String(def);
   openFormDrawer({
-    title: '👤 客户补充资料规则', submitText: '保存设置', accent: '#0f766e',
+    title: '👤 客户资料与归属规则', submitText: '保存设置', accent: '#0f766e',
     onConfirm: async () => {
-      const raw = document.getElementById('suppDays').value;
-      const n = Number(raw === '' ? NaN : raw);
-      if (!Number.isFinite(n) || n < 0 || n > 365 || Math.floor(n) !== n) { toast('请填写 0 ~ 365 的整数天数', 'error'); return; }
+      const rawDays = document.getElementById('suppDays').value;
+      const rawN = document.getElementById('atTimes').value;
+      const rawW = document.getElementById('atWindow').value;
+      const nDays = Number(rawDays === '' ? NaN : rawDays);
+      const nTimes = Number(rawN === '' ? NaN : rawN);
+      const nWindow = Number(rawW === '' ? NaN : rawW);
+      if (!Number.isFinite(nDays) || nDays < 0 || nDays > 365 || Math.floor(nDays) !== nDays) { toast('补充资料窗口需为 0 ~ 365 的整数天数', 'error'); return; }
+      if (!Number.isFinite(nTimes) || nTimes < 0 || nTimes > 50 || Math.floor(nTimes) !== nTimes) { toast('连续接待次数需为 0 ~ 50 的整数（0=关闭自动转归属）', 'error'); return; }
+      if (!Number.isFinite(nWindow) || nWindow < 1 || nWindow > 3650 || Math.floor(nWindow) !== nWindow) { toast('统计时间窗需为 1 ~ 3650 的整数天数', 'error'); return; }
       const { error } = await db.from('system_settings').upsert([
-        { key: 'cust_supplement_days', value: String(n), description: '非归属销售成单后多少天内可补充客户资料（0=关闭）' }
+        { key: 'cust_supplement_days', value: String(nDays), description: '非归属销售成单后多少天内可补充客户资料（0=关闭）' },
+        { key: 'auto_transfer_visit_times', value: String(nTimes), description: '非归属销售连续接待多少次后提交店长确认转归属（0=关闭）' },
+        { key: 'auto_transfer_window_days', value: String(nWindow), description: '连续接待计次的时间窗口（天）' }
       ]);
       if (error) { toast('保存失败：' + error.message, 'error'); return; }
       closeFormDrawer(); toast('规则已保存', 'success');
     },
     body: `
       <div style="font-size:13px;color:var(--text-2);line-height:1.7;margin-bottom:14px;">
-        客户的<b>归属不变</b>。销售在<b>近 N 天内给该客户成过单</b>（或本身就是该客户的最近接待人）时，<br>
-        客户画像顶部会出现「✏️ 补充资料」按钮，可补充：<br>
-        称谓/性别、生日、微信、籍贯、住址、预算、备注。<br>
-        只能补<b>空白字段</b>，已有内容不覆盖；归属、积分、业绩一律不动。<br>
-        填 <b>0</b> 代表关闭此功能。
+        <b>① 补充资料</b>：客户的归属不变。销售在<b>近 N 天内给该客户成过单</b>（或本身就是最近接待人）时，客户画像顶部会出现「✏️ 补充资料」按钮，只能补空白字段，已有内容不覆盖；填 0 关闭。<br>
+        <b>② 连续接待转归属（店长确认）</b>：某销售<b>连续 N 次</b>接待不归属自己的客户（最近 N 条接待记录全是 TA），且这 N 次发生在<b>近 W 天内</b>、其名下有该客户<b>已完成订单</b>时，系统不直接转移，而是生成一条待确认申请并通知店长/原归属/接待人；店长在「客户管理」页顶部点「同意转移」后才真正改归属（写审计日志 + 时间轴提示 + 待办 SOP 改派）。次数填 0 关闭。
       </div>
-      <div class="fg"><label>成单后可补充资料的窗口（天）</label>
-        <input id="suppDays" type="number" step="1" min="0" max="365" value="${esc(String(rawCur))}" placeholder="默认 30">
-        <div class="tip-text">0 ~ 365 天，默认 30；0 = 关闭</div>
+      <div class="fg-row">
+        <div class="fg"><label>补充资料窗口（天）</label><input id="suppDays" type="number" step="1" min="0" max="365" value="${esc(pick(cfg.cust_supplement_days, 30))}"><div class="tip-text">0 ~ 365，默认 30；0 = 关闭</div></div>
+        <div class="fg"><label>连续接待次数 N（0=关闭）</label><input id="atTimes" type="number" step="1" min="0" max="50" value="${esc(pick(cfg.auto_transfer_visit_times, 3))}"><div class="tip-text">默认 3；0 = 不发起转归属申请</div></div>
+      </div>
+      <div class="fg"><label>连续接待统计时间窗 W（天）</label>
+        <input id="atWindow" type="number" step="1" min="1" max="3650" value="${esc(pick(cfg.auto_transfer_window_days, 90))}" placeholder="默认 90">
+        <div class="tip-text">这 N 次接待必须在近 W 天内完成，默认 90 天</div>
       </div>`
   });
 }
@@ -1060,7 +1071,8 @@ async function openAuditLogs() {
     customer: '客户', tagId: '标签',
     gender: '性别', birthday: '生日', anniversary: '纪念日',
     wechat_id: '微信号', wechat_remark: '微信备注', wechat_channel: '微信渠道',
-    native_place: '籍贯', address: '住址', budget: '预算', remark: '备注', skipped: '已有未覆盖'
+    native_place: '籍贯', address: '住址', budget: '预算', remark: '备注', skipped: '已有未覆盖',
+    visit_count: '连续接待次数', window_days: '统计天数', request_id: '申请编号'
   };
   const rows = (data || []).map(log => {
     const d = log.detail;

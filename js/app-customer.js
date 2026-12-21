@@ -7,6 +7,7 @@ let _custSelectAllMode = false, _custBatchCtx = null; // 跨页全选：勾的�
 let _custGroup = 'all', _drillCustIds = null, _prefillCustInfo = null;
 let _profileCust = null, _profileVisits = [], _profileOrders = [], _profileOrderItems = [], _profileSops = [], _profileTickets = [], _profileFromCloud = false, _tempVisitCust = null, _profileAftersales = [];
 let _supplementDays = 30, _supplementEligible = false; // 非归属销售补充资料：窗口天数 / 当前画像是否可补充
+let _autoTransferN = 3, _autoTransferWindow = 90; // 连续接待转归属：连续次数 / 时间窗（仅用于画像提示）
 
 const CUST_GROUPS = { new: ['潜客期','新客期','成长期'], old: ['成熟期'], dev: [] };
 
@@ -105,6 +106,7 @@ async function loadCustomers(){
   // 不要直接丢弃，否则列表会停在上一个关键词的结果上。
   if (_custLoading) { _custRerun = true; return; }
   _custLoading = true;
+  if (typeof loadTransferRequests === 'function') loadTransferRequests();
   const _finish = () => { _custLoading = false; if (_custRerun) { _custRerun = false; loadCustomers(); } };
   const kw = (document.getElementById('custSearch')?.value||'').trim();
   const lc = (document.getElementById('custLC') || {}).value || '';
@@ -1367,7 +1369,7 @@ async function openProfile(id, fromCloud, preset){
     db.from('customer_tags').select('tag_id, tags(name,category)').eq('customer_id', custIdForQuery),
     db.from('after_sales_tickets').select('*').eq('customer_id', custIdForQuery).order('created_at', { ascending: false }),
     db.from('aftersale_orders').select('*').eq('customer_id', custIdForQuery).order('created_at', { ascending: false }),
-    db.from('system_settings').select('value').eq('key', 'cust_supplement_days').maybeSingle()
+    db.from('system_settings').select('key,value').in('key', ['cust_supplement_days', 'auto_transfer_visit_times', 'auto_transfer_window_days'])
   ]);
   
   _profileTickets = ticketRes.data || []; 
@@ -1375,10 +1377,15 @@ async function openProfile(id, fromCloud, preset){
   _profileVisits = ((visitRes.data)||[]).filter(x => x.source !== 'system_order'); 
   _profileOrders = ((orderRes.data)||[]).filter(o => o.status !== '已取消' && o.status !== 'cancelled'); 
   _profileSops = sopRes.data || [];
-  // 非归属销售补充资料：窗口天数由店长在系统设置里定；有资格 = 我是最近接待人 或 近 N 天内给该客户成过单
-  { const rawDays = suppSetRes && suppSetRes.data ? suppSetRes.data.value : null;
-    const nDays = (rawDays !== null && rawDays !== '' && Number.isFinite(Number(rawDays))) ? Number(rawDays) : 30;
+  { const smap = {}; ((suppSetRes && suppSetRes.data) || []).forEach(r => { smap[r.key] = r.value; });
+    const rawDays = smap['cust_supplement_days'];
+    const nDays = (rawDays !== null && rawDays !== undefined && rawDays !== '' && Number.isFinite(Number(rawDays))) ? Number(rawDays) : 30;
     _supplementDays = nDays;
+    const rawN = smap['auto_transfer_visit_times'];
+    _autoTransferN = (rawN !== null && rawN !== undefined && rawN !== '' && Number.isFinite(Number(rawN))) ? Number(rawN) : 3;
+    const rawW = smap['auto_transfer_window_days'];
+    _autoTransferWindow = (rawW !== null && rawW !== undefined && rawW !== '' && Number.isFinite(Number(rawW))) ? Number(rawW) : 90;
+    // 非归属销售补充资料：有资格 = 我是最近接待人 或 近 N 天内给该客户成过单
     _supplementEligible = false;
     const ownerIdStr = String(c[S.cOwner] || c.owner_id || '');
     if (isSales() && ownerIdStr !== String(me.id) && nDays > 0) {
@@ -1602,13 +1609,14 @@ function renderProfile(){
 
   let recordFormHtml = '';
   const isMine = String(c[S.cOwner] || c.owner_id) === String(me && me.id); 
-  const canFollowUp = isMine || isAdmin(); 
+  const canFollowUp = isMine || isAdmin() || isSales(); // 非归属销售也可登记接待（临时接待），由 RPC 放行 + 触发器评估转归属
   if (!(_profileFromCloud && !canFollowUp)) {
     const visitorSelectHtml = (isManager()||isSuperAdmin()) 
       ? `<div class="fg"><label>接待顾问（默认归属顾问）</label><select id="vVisitorId">${(_staffRows||[]).map(s => `<option value="${s[S.sUserId]}" ${c[S.cOwner] === s[S.sUserId] ? 'selected' : ''}>${esc(s[S.sName])}（${esc(s[S.sRole])}）</option>`).join('')}</select>${OWNER_FIELD_HINT}</div>` 
       : `<input type="hidden" id="vVisitorId" value="${me.id}">`;
     recordFormHtml = `
       <div class="record-form">
+        ${(!isMine && !isAdmin() && _autoTransferN > 0) ? `<div style="background:#fffaf2;border:1px solid var(--warn-light);color:#8a5a00;padding:8px 10px;border-radius:8px;margin-bottom:10px;font-size:12px;line-height:1.6;">📌 这是 <b>${esc(owner?owner[S.sName]:'他人')}</b> 的客户，你正在做<b>临时接待</b>：近 ${_autoTransferWindow} 天内连续接待满 <b>${_autoTransferN}</b> 次且名下有成单，系统会提醒店长确认是否转归属给你；客户资料可点顶部「✏️ 补充资料」。</div>` : ''}
         <div class="form-title">✍️ 新增跟进记录</div>
         <div class="fg-row">
           <div class="fg"><label>跟进日期</label><input id="vDate" type="date" value="${todayLocal()}"></div>
@@ -1720,6 +1728,56 @@ function _refreshProfileAfterSop(){
   try{
     if(_profileCust && typeof openProfile === 'function') openProfile(_profileCust.id, _profileFromCloud);
   }catch(e){ console.warn('画像刷新失败', e && e.message); }
+}
+
+/* ================== 连续接待 → 转归属（店长确认） ==================
+   后台：followups 插入后由触发器 trg_followup_auto_transfer 评估，
+   达标生成 customer_transfer_requests(pending) + 站内消息；店长在这里点同意才真正转归属。 */
+async function loadTransferRequests(){
+  const bar = document.getElementById('transferReqBar');
+  if(!bar) return;
+  if(!isAdmin()){ bar.style.display = 'none'; bar.innerHTML = ''; return; }
+  try {
+    const { data, error } = await db.from('customer_transfer_requests').select('*')
+      .eq('status', 'pending').order('created_at', { ascending: true }).limit(20);
+    if(error || !data || !data.length){ bar.style.display = 'none'; bar.innerHTML = ''; return; }
+    const now = Date.now();
+    const rows = data.map(r => {
+      const ago = Math.max(0, Math.floor((now - new Date(r.created_at).getTime()) / 60000));
+      const when = ago < 60 ? (ago + ' 分钟前') : ago < 1440 ? (Math.floor(ago/60) + ' 小时前') : (Math.floor(ago/1440) + ' 天前');
+      return `<div style="display:flex;align-items:center;gap:10px;flex-wrap:wrap;padding:8px 0;border-bottom:1px dashed var(--warn-light);">
+        <div style="flex:1;min-width:220px;font-size:13px;line-height:1.6;">
+          <b>客户【${esc(r.customer_name||('#'+r.customer_id))}】</b>：<b>${esc(r.to_staff_name||'')}</b> 近 ${r.window_days} 天内连续接待 <b>${r.visit_count}</b> 次且名下有成单
+          <span style="color:var(--text-5);">（原归属：${esc(r.from_owner_name||'无')} · ${when}）</span>
+        </div>
+        <div style="display:flex;gap:6px;flex-shrink:0;">
+          <button class="btn-secondary" style="padding:4px 10px;font-size:12px;" onclick="openProfile(${Number(r.customer_id)})">看画像</button>
+          <button class="btn-primary" style="padding:4px 12px;font-size:12px;background:var(--success);" onclick="handleTransferRequest(${Number(r.id)}, true)">✅ 同意转移</button>
+          <button class="btn-secondary" style="padding:4px 12px;font-size:12px;color:var(--danger);border-color:#fecaca;" onclick="handleTransferRequest(${Number(r.id)}, false)">忽略</button>
+        </div>
+      </div>`;
+    }).join('');
+    bar.style.display = 'block';
+    bar.innerHTML = `<div style="background:#fffaf2;border:1px solid var(--warn-light);border-radius:8px;padding:10px 14px;">
+      <div style="font-size:13px;font-weight:700;color:var(--warn);margin-bottom:4px;">🔁 待确认的转归属申请（${data.length}）</div>
+      ${rows}
+      <div style="font-size:11px;color:var(--text-5);margin-top:6px;">规则：某销售连续 N 次接待非归属客户（近 W 天内）且名下有已完成订单，店长同意后才转移归属；已有订单的业绩/提成不受影响。</div>
+    </div>`;
+  } catch (e) { console.warn('加载转归属申请失败', e); }
+}
+
+async function handleTransferRequest(id, approve){
+  const ok = await appConfirm(approve
+    ? '同意后，该客户归属将转给接待销售（原归属销售会收到通知，待办 SOP 同步改派，已有订单业绩/提成不变）。确认同意？'
+    : '忽略后客户归属保持不变，并通知接待销售。确认忽略？', { title: approve ? '同意转归属' : '忽略转归属申请', okText: approve ? '同意转移' : '确认忽略' });
+  if(!ok) return;
+  try {
+    const { data, error } = await db.rpc('fn_handle_transfer_request', { p_request_id: Number(id), p_approve: !!approve });
+    if(error) throw error;
+    toast(approve ? '✅ 已同意，客户归属已转移' : '已忽略该申请', 'success');
+    loadTransferRequests();
+    loadCustomers();
+  } catch (e) { toast('处理失败：' + (e && e.message ? e.message : e), 'error'); }
 }
 
 async function saveVisitRecord(cid) {
