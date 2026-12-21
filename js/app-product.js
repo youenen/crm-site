@@ -897,7 +897,8 @@ function buildPurchasedProductsHtml(orders, items) {
 
   if (!list.length) return '<span style="color:var(--text-5);font-size:12px;font-weight:400;">暂无成交商品</span>';
 
-  const maxShow = 8;
+  // 默认只展示一行：电脑端 4 列、手机端 3 列；多出的收进「展开全部」
+  const maxShow = 4;
   const cards = list.map((g, i) => {
     const prod = g.product || {};
     const thumbHtml = prod.thumb_url
@@ -915,9 +916,13 @@ function buildPurchasedProductsHtml(orders, items) {
     </div>`;
   }).join('');
 
-  const more = list.length > maxShow
-    ? `<div class="bought-all-btn" data-expanded="0" onclick="toggleProfileBoughtAll(this)">展开全部 ${list.length} 款 ▾</div>`
-    : '';
+  let more = '';
+  if (list.length > maxShow) {
+    more = `<div class="bought-all-btn" data-expanded="0" onclick="toggleProfileBoughtAll(this)">展开全部 ${list.length} 款 ▾</div>`;
+  } else if (list.length === 4) {
+    // 正好 4 款：电脑端一行放得下不显示按钮，手机端一行只放 3 个，需要「更多」才能看到第 4 个
+    more = `<div class="bought-all-btn bought-more-mobile" data-expanded="0" onclick="toggleProfileBoughtAll(this)">展开全部 ${list.length} 款 ▾</div>`;
+  }
   const missingHint = _pgCatalogError
     ? '<span style="color:var(--warn);margin-left:6px;">商品图库未初始化，暂显示占位图</span>'
     : '';
@@ -926,11 +931,11 @@ function buildPurchasedProductsHtml(orders, items) {
 }
 
 function toggleProfileBoughtAll(btn) {
-  const card = btn.closest('.info-card') || document;
-  const extras = card.querySelectorAll('.bought-extra');
-  if (!extras.length) return;
+  const wrap = btn.parentElement;
+  const grid = wrap ? wrap.querySelector('.bought-grid') : null;
+  if (!grid) return;
   const expanded = btn.getAttribute('data-expanded') === '1';
-  extras.forEach(el => { el.style.display = expanded ? 'none' : 'flex'; });
+  grid.classList.toggle('expanded', !expanded);
   btn.setAttribute('data-expanded', expanded ? '0' : '1');
   btn.textContent = expanded ? `展开全部 ${_profileBoughtItems.length} 款 ▾` : '收起 ▴';
 }
