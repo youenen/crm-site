@@ -15,6 +15,10 @@ const CUST_GROUPS = { new: ['潜客期','新客期','成长期'], old: ['成熟�
    迁移 db/customer_wechat_20261218.sql 还没跑时列不存在，查询会 400，
    这里记一个开关，出错后关掉重查一次，不让列表整体挂掉。 */
 let _custWechatColsOk = true;
+/* 客户表 updated_at 字段是否已就绪（迁移 db/customer_recent_update_20261221.sql）。
+   未执行迁移时「最近更新」按钮会提示并自动退回「全部客户」，不影响原列表。 */
+let _custUpdatedColOk = true;
+const CUST_RECENT_DAYS = 7;
 
 // 统一的客户筛选条件：列表查询、跨页全选、批量修改共用同一份，避免三处口径漂移
 function applyCustFilters(q, ctx){
@@ -42,6 +46,10 @@ function applyCustFilters(q, ctx){
     if (group === 'new') q = q.in(S.cLC, ['潜客期','新客期','成长期']);
     else if (group === 'old') q = q.in(S.cLC, ['成熟期']);
     else if (group === 'dev') q = q.is('last_visit_staff_id', null).or('order_count.is.null,order_count.eq.0');
+    else if (group === 'recent' && _custUpdatedColOk) {
+      // 最近 N 天内有更新（新建/编辑/跟进/转移等都会刷新 customers.updated_at）
+      q = q.gte('updated_at', new Date(Date.now() - CUST_RECENT_DAYS * 86400000).toISOString());
+    }
   }
   if (kw) {
     const safe = kw.replace(/[(),.!*%]/g, '');
@@ -94,10 +102,20 @@ async function countCustRows(ctx, ids){
 }
 
 // ================== 1. 客户列表 ==================
+const _CUST_GROUP_IDX = { all: 0, recent: 1, new: 2, old: 3, dev: 4 };
+function _activateCustGroupBtn(g, btn){
+  const btns = document.querySelectorAll('#custQuickGroup button');
+  btns.forEach(b => { b.style.background = '#fff'; b.style.color = '#555'; b.style.borderColor = '#e0e0e0'; b.style.fontWeight = 'normal'; });
+  const hit = btn || btns[_CUST_GROUP_IDX[g] || 0];
+  if (hit) { hit.style.background = '#e8f0fe'; hit.style.color = '#1a73e8'; hit.style.borderColor = '#1a73e8'; hit.style.fontWeight = '600'; }
+}
 function setCustGroup(g, btn){
+  if (g === 'recent' && !_custUpdatedColOk) {
+    toast('客户表还没有 updated_at 字段，请先在 Supabase 执行 db/customer_recent_update_20261221.sql', 'warning');
+    g = 'all';
+  }
   _custGroup = g; clearDrillFilter();
-  document.querySelectorAll('#custQuickGroup button').forEach(b => { b.style.background = '#fff'; b.style.color = '#555'; b.style.borderColor = '#e0e0e0'; b.style.fontWeight = 'normal'; });
-  btn.style.background = '#e8f0fe'; btn.style.color = '#1a73e8'; btn.style.borderColor = '#1a73e8'; btn.style.fontWeight = '600';
+  _activateCustGroupBtn(g, g === 'recent' ? btn : null);
   loadCustomers();
 }
 
@@ -127,9 +145,13 @@ async function loadCustomers(){
 
   const from = (_custPage - 1) * _custPageSize, to = from + _custPageSize - 1;
 
+  // 迁移未执行时不再向不存在的 updated_at 发请求，自动退回「全部客户」
+  if (_custGroup === 'recent' && !_custUpdatedColOk) { _custGroup = 'all'; _activateCustGroupBtn('all'); }
+
   // 过滤条件（与跨页全选、批量修改共用 applyCustFilters）
   const _ctx = { kw, lc, rfm, src, owner: ownerSel, group: _custGroup, drilling: !!_drillCustIds };
   const buildFilters = (q) => applyCustFilters(q, _ctx);
+  const _custSortCol = (_custGroup === 'recent' && _custUpdatedColOk) ? 'updated_at' : S.cCreated;
 
   try {
     // 下钻：直接按 id 集合查库，而不是在当前分页的 10 条里过滤。
@@ -149,7 +171,7 @@ async function loadCustomers(){
         if (dErr) throw dErr;
         _all.push(...(dData || []));
       }
-      _all.sort((a, b) => new Date(b[S.cCreated] || 0) - new Date(a[S.cCreated] || 0));
+      _all.sort((a, b) => new Date(b[_custSortCol] || 0) - new Date(a[_custSortCol] || 0));
       _custTotalCount = _all.length;
       _custRows = _all.slice(from, to);
       // 页码越界（例如下钻集合比上一页小）时回收最后一页
@@ -168,12 +190,22 @@ async function loadCustomers(){
     let dataQuery = db.from(S.cust).select('*');
     dataQuery = buildFilters(dataQuery);
     if (_drillOn) dataQuery = dataQuery.in('id', _drillIds);
-    const { data, error } = await dataQuery.order(S.cCreated, { ascending: false }).range(from, to);
+    const { data, error } = await dataQuery.order(_custSortCol, { ascending: false }).range(from, to);
     if(error) {
       // 微信两列还没加（迁移未执行）时，关掉那两个搜索条件重查一次
       if (_custWechatColsOk && /wechat_(id|remark)/i.test(error.message || '')) {
         _custWechatColsOk = false;
         return loadCustomers();
+      }
+      // 客户 updated_at 还没加（迁移未执行）时提示执行 SQL，并退回全部客户重查
+      if (_custGroup === 'recent' && _custUpdatedColOk && /updated_at/i.test(error.message || '')) {
+        _custUpdatedColOk = false;
+        _custGroup = 'all';
+        _activateCustGroupBtn('all');
+        toast('客户表还没有 updated_at 字段，请先在 Supabase 执行 db/customer_recent_update_20261221.sql', 'warning');
+        _custRerun = true;
+        _finish();
+        return;
       }
       throw error;
     }
@@ -236,11 +268,10 @@ function drillToCustomers({ lc = '', rfm = '', source = '', ids = null, label = 
   document.getElementById('custLC').value = lc || ''; document.getElementById('custRFM').value = rfm || '';
   const srcEl = document.getElementById('custSource'); if(srcEl) srcEl.value = source || '';
   document.getElementById('custSearch').value = '';
-  const _groupIdx = { all: 0, new: 1, old: 2, dev: 3 };
+  const _groupIdx = _CUST_GROUP_IDX;
   const _btns = document.querySelectorAll('#custQuickGroup button');
-  _btns.forEach(b => { b.style.background = '#fff'; b.style.color = '#555'; b.style.borderColor = '#e0e0e0'; b.style.fontWeight = 'normal'; });
   const _hit = _btns[_groupIdx[group || 'all'] || 0];
-  if(_hit){ _hit.style.background = '#e8f0fe'; _hit.style.color = '#1a73e8'; _hit.style.borderColor = '#1a73e8'; _hit.style.fontWeight = '600'; }
+  _activateCustGroupBtn(group || 'all', _hit);
   const bar = document.getElementById('drillBar'); if(bar){ bar.style.display = 'flex'; document.getElementById('drillLabel').textContent = label || ''; }
   switchPage('customers'); if(label) toast(`已筛选：${label}`, 'success');
 }
@@ -253,6 +284,7 @@ function clearDrillAndReload(){
   const stEl = document.getElementById('custStaff'); if(stEl) stEl.value = '';
   document.getElementById('custSearch').value = '';
   const bar = document.getElementById('drillBar'); if(bar) bar.style.display = 'none';
+  _activateCustGroupBtn('all');
   loadCustomers();
 }
 

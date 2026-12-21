@@ -12,9 +12,9 @@
 <title>珠宝CRM决策大脑</title>
 <link rel="preconnect" href="https://ktdhpejnuueosmyiynzg.supabase.co" crossorigin>
 <link rel="dns-prefetch" href="https://ktdhpejnuueosmyiynzg.supabase.co">
-<link rel="preload" as="script" href="./js/min/app-bundle.min.js?v=202612211303">
-<script src="./js/supabase.min.js?v=202612211303" defer></script>
-<link rel="stylesheet" href="./style.css?v=202612211303">
+<link rel="preload" as="script" href="./js/min/app-bundle.min.js?v=202612211335">
+<script src="./js/supabase.min.js?v=202612211335" defer></script>
+<link rel="stylesheet" href="./style.css?v=202612211335">
 <link rel="manifest" href="./manifest.json">
 <meta name="theme-color" content="#1a73e8">
 <meta name="apple-mobile-web-app-capable" content="yes">
@@ -260,6 +260,7 @@
 <div id="transferReqBar" style="display:none;margin-bottom:14px;"></div>
 <div style="display:flex;gap:8px;margin-bottom:16px;flex-wrap:wrap;" id="custQuickGroup">
 <button onclick="setCustGroup('all',this)" style="padding:6px 16px;border-radius:16px;border:1px solid var(--brand);background:var(--brand-bg);color:var(--brand);font-size:12px;cursor:pointer;font-weight:600;">全部客户</button>
+<button onclick="setCustGroup('recent',this)" title="资料最近 7 天内有更新的客户（新建、编辑、跟进、转移等），按更新时间从新到旧排列" style="padding:6px 16px;border-radius:16px;border:1px solid var(--line);background:var(--white);color:var(--text-9);font-size:12px;cursor:pointer;">🕒 最近更新（近7天）</button>
 <button onclick="setCustGroup('new',this)" style="padding:6px 16px;border-radius:16px;border:1px solid var(--line);background:var(--white);color:var(--text-9);font-size:12px;cursor:pointer;">🎯 首购意向（潜客/新客/成长）</button>
 <button onclick="setCustGroup('old',this)" style="padding:6px 16px;border-radius:16px;border:1px solid var(--line);background:var(--white);color:var(--text-9);font-size:12px;cursor:pointer;">💎 成交老客（成熟期）</button>
 <button onclick="setCustGroup('dev',this)" style="padding:6px 16px;border-radius:16px;border:1px solid var(--line);background:var(--white);color:var(--text-9);font-size:12px;cursor:pointer;">🌱 待开发（未成交·未接待）</button>
@@ -572,31 +573,31 @@
 <div class="drawer-body" id="searchModalBody"></div>
 </div>
 
-<script src="js/min/config.min.js?v=202612211303" defer></script>
+<script src="js/min/config.min.js?v=202612211335" defer></script>
 <!-- 首屏 14 个脚本已合并成一个文件（tools\build-min.ps1 生成）；
      拆开调试请注释这行、解开下面注释块里的未压缩引用。 -->
-<script src="./js/min/app-bundle.min.js?v=202612211303" defer></script>
+<script src="./js/min/app-bundle.min.js?v=202612211335" defer></script>
 
 <!-- 上面 15 行是压缩版（js/min/*.min.js，由 tools\build-min.ps1 生成）。
      改了 js/ 下的源码必须重跑 build-min 再上传，否则线上跑的还是旧压缩文件；
      tools\sync-deploy.ps1 会检查并拦住这种情况。
      想临时用未压缩版调试：把上面 15 行注释掉、解开下面这 15 行（不要直接上传，先换回来）。
-  <script src="js/config.js?v=202612211303" defer></script>
-  <script src="js/app-core.js?v=202612211303" defer></script>
-  <script src="js/app-shared.js?v=202612211303" defer></script>
-  <script src="js/app-order-list.js?v=202612211303" defer></script>
-  <script src="js/app-order-form.js?v=202612211303" defer></script>
-  <script src="js/app-order-detail.js?v=202612211303" defer></script>
-  <script src="js/app-order-ai.js?v=202612211303" defer></script>
-  <script src="js/app-script.js?v=202612211303" defer></script>
-  <script src="js/app-calendar.js?v=202612211303" defer></script>
-  <script src="js/app-customer.js?v=202612211303" defer></script>
-  <script src="js/app-bi.js?v=202612211303" defer></script>
-  <script src="js/app-aftersales.js?v=202612211303" defer></script>
-  <script src="js/app-system.js?v=202612211303" defer></script>
-  <script src="js/app-message.js?v=202612211303" defer></script>
-  <script src="js/app-boot.js?v=202612211303" defer></script>
-  <script src="js/app-product.js?v=202612211303" defer></script>
+  <script src="js/config.js?v=202612211335" defer></script>
+  <script src="js/app-core.js?v=202612211335" defer></script>
+  <script src="js/app-shared.js?v=202612211335" defer></script>
+  <script src="js/app-order-list.js?v=202612211335" defer></script>
+  <script src="js/app-order-form.js?v=202612211335" defer></script>
+  <script src="js/app-order-detail.js?v=202612211335" defer></script>
+  <script src="js/app-order-ai.js?v=202612211335" defer></script>
+  <script src="js/app-script.js?v=202612211335" defer></script>
+  <script src="js/app-calendar.js?v=202612211335" defer></script>
+  <script src="js/app-customer.js?v=202612211335" defer></script>
+  <script src="js/app-bi.js?v=202612211335" defer></script>
+  <script src="js/app-aftersales.js?v=202612211335" defer></script>
+  <script src="js/app-system.js?v=202612211335" defer></script>
+  <script src="js/app-message.js?v=202612211335" defer></script>
+  <script src="js/app-boot.js?v=202612211335" defer></script>
+  <script src="js/app-product.js?v=202612211335" defer></script>
 -->
 
 <!-- 按需加载：js/min/app-bi-reports.min.js（BI 报表）、js/min/app-recycle.min.js（旧料回收）不在首屏，
@@ -611,7 +612,7 @@
     window.addEventListener('load', () => {
       // 带版本号注册：不带的话浏览器可能沿用旧 SW 长达 24 小时，改了 sw.js 也不生效。
       // 这个 ?v= 每次 build-min 会被自动改成当前时间。
-      navigator.serviceWorker.register('./sw.js?v=202612211303').catch(err => console.log('SW注册失败', err));
+      navigator.serviceWorker.register('./sw.js?v=202612211335').catch(err => console.log('SW注册失败', err));
     });
   }
 </script>

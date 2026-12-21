@@ -9,6 +9,9 @@ let _auditDiscountPiece = 6, _auditDiscountWeight = 50;
 let _currentEditingOrderId = null,_currentEditingOrderNo = null;
 let _orderItemIdx = 0;
 let _orderLoadSeq = 0, _orderPage = 1, _orderPageSize = (window.CONFIG?.RULES?.PAGE_SIZE) || 10, _orderTotalCount = 0, _orderFilterSig = '', _orderClampRetry = false;
+/* 订单表 status_priority 生成列是否已就绪（迁移 db/order_status_priority_20261221.sql）。
+   未执行迁移时自动退回按创建时间排序，不影响列表加载。 */
+let _orderPriorityColOk = true;
 let _orderFilterCustId = null, _orderFilterCustName = '';
 let _orderSubmitting = false;
 let _maxRoundAmount = 50;
@@ -26,6 +29,21 @@ const _CN2EN = { '草稿': ['草稿', 'draft'], '待审核': ['待审核', 'pend
 
 function normStatus(v) { return _EN2CN[v] || v || '草稿'; }
 const statusLabel = v => normStatus(v);
+// 未审核/草稿优先：与数据库生成列 orders.status_priority 口径保持一致，用于兜底与客户订单弹窗排序
+function orderPriorityRank(r) {
+  const raw = String((r && r.status) || '').trim().toLowerCase();
+  if (raw === 'draft' || raw === '草稿') return 1;
+  if (raw === 'pending_review' || raw === '待审核' || raw === 'pending' || raw === '待处理') return 2;
+  if (raw === 'rejected' || raw === '已驳回') return 3;
+  return 4;
+}
+function sortOrderRows(rows) {
+  return (rows || []).slice().sort((a, b) => {
+    const d = orderPriorityRank(a) - orderPriorityRank(b);
+    if (d) return d;
+    return new Date(b.created_at || 0).getTime() - new Date(a.created_at || 0).getTime();
+  });
+}
 const loadOrdersSoon = debounce(() => loadOrders(), 300);
 // 搜索框与下拉筛选语义不同但行为一致，共用同一个防抖实例，避免连续操作触发两次请求
 const debounceSearchOrders = loadOrdersSoon;
@@ -97,7 +115,7 @@ async function viewOrdersForCust(custId, custName) {
     const { data, error } = await db.from('orders').select('id, order_no, order_date, total_amount, status, remark, created_at, staff_user_id').eq('customer_id', Number(custId)).order('created_at', { ascending: false }).limit(200);
     if (error) throw error;
     
-    const rows = (data || []).map(r => ({ ...r, status: normStatus(r.status) }));
+    const rows = sortOrderRows((data || []).map(r => ({ ...r, status: normStatus(r.status) })));
     const staffMap = new Map();
     (_staffRows || []).forEach(s => { if (s[S.sUserId]) staffMap.set(String(s[S.sUserId]), s[S.sName] || s.name || '-'); });
     
@@ -306,13 +324,24 @@ async function loadOrders() {
       return x;
     };
     const buildListQuery = () => applyFilters(db.from('orders').select(COLS, { count: 'exact' }));
-    
+    // 列表排序：先在数据库端全局置顶「草稿 → 待审核 → 已驳回」，同状态再按创建时间倒序。
+    // count=exact + range 分页依赖服务端全局排序，不能只在前端重排当前页。
+    const applyOrderSort = (q) => _orderPriorityColOk
+      ? q.order('status_priority', { ascending: true }).order('created_at', { ascending: false })
+      : q.order('created_at', { ascending: false });
+
     // 一条查询同时取数据和总数，列表与分页口径不可能再对不上
-    let res = await buildListQuery().order('created_at', { ascending: false }).range(from, to);
+    let res = await applyOrderSort(buildListQuery()).range(from, to);
+    // 未执行排序字段迁移时，自动降级为原来的按时间排序并提示一次
+    if (res.error && _orderPriorityColOk && /status_priority/i.test(`${res.error.message || ''} ${res.error.code || ''}`)) {
+      _orderPriorityColOk = false;
+      toast('订单表还没有 status_priority 字段，请先在 Supabase 执行 db/order_status_priority_20261221.sql（当前暂按创建时间排序）', 'warning');
+      res = await buildListQuery().order('created_at', { ascending: false }).range(from, to);
+    }
     // 兜底：页码越界（筛选后总量变少、或别人删了单）时 PostgREST 回 416，重取第 1 页而不是报错
     if (res.error && _orderPage > 1 && /range not satisfiable|416|PGRST103/i.test(`${res.error.message || ''} ${res.error.code || ''}`)) {
       _orderPage = 1;
-      res = await buildListQuery().order('created_at', { ascending: false }).range(0, _orderPageSize - 1);
+      res = await applyOrderSort(buildListQuery()).range(0, _orderPageSize - 1);
     }
     const { data, error, count } = res;
     
@@ -320,6 +349,8 @@ async function loadOrders() {
     if (error) throw error;
     
     let rows = data || [];
+    // 服务端已按状态权重排好；这里再稳一次，确保降级模式/混合状态值下当前页也是未审核在前
+    if (rows.length > 1) rows = sortOrderRows(rows);
     let totalCount = (count != null) ? count : rows.length;
 
     // count 拿不到时（PostgREST 偶尔不回 Content-Range）单独再要一次精确总数，
