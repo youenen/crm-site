@@ -415,7 +415,7 @@ function _pgRenderPickedPreview() {
 
 /* ================== 录入弹窗的下拉选项 ================== */
 const _PG_CATEGORY_BASE = ['手镯', '手链', '项链', '挂坠', '套链', '戒指', '耳饰', '手串', '脚链', '项圈', '金条', '金豆', '摆件'];
-const _PG_MATERIAL_BASE = ['足金', '22K', '18K', '铂金', '钯金', '钻石', '翡翠', '珍珠'];
+const _PG_MATERIAL_BASE = ['足金', '22K', '18K', '铂金', '钯金', '钻石', '翡翠', '珍珠', '和田玉'];
 const _PG_NAME_CAT_RULES = [
   ['手镯', '手镯'], ['手链', '手链'], ['项链', '项链'], ['挂坠', '挂坠'], ['套链', '套链'],
   ['戒指', '戒指'], ['钻戒', '戒指'], ['耳饰', '耳饰'], ['手串', '手串'], ['脚链', '脚链'],
@@ -431,17 +431,23 @@ function _pgInferNameCategory(name) {
   return '其他';
 }
 
-/** 订单商品字典里该名称所属的材质组（只有 足金/22K/18K/铂金 直接作为材质回填） */
+/** 订单商品名称对应的材质（足金/22K/18K/铂金按字典分组；珠宝类按名称回填珍珠/和田玉/翡翠） */
 function _pgDictMaterialForName(name) {
   try {
-    if (typeof PRODUCT_DICT === 'undefined' || !PRODUCT_DICT) return '';
-    const keys = Object.keys(PRODUCT_DICT);
-    for (let i = 0; i < keys.length; i++) {
-      if ((PRODUCT_DICT[keys[i]] || []).indexOf(name) >= 0) {
-        return ['足金', '22K', '18K', '铂金'].indexOf(keys[i]) >= 0 ? keys[i] : '';
+    if (typeof PRODUCT_DICT !== 'undefined' && PRODUCT_DICT) {
+      const keys = Object.keys(PRODUCT_DICT);
+      for (let i = 0; i < keys.length; i++) {
+        if ((PRODUCT_DICT[keys[i]] || []).indexOf(name) >= 0) {
+          if (['足金', '22K', '18K', '铂金'].indexOf(keys[i]) >= 0) return keys[i];
+          break;
+        }
       }
     }
   } catch (e) {}
+  const n = String(name || '');
+  if (n.includes('和田玉')) return '和田玉';
+  if (n.includes('珍珠')) return '珍珠';
+  if (n.includes('翡翠')) return '翡翠';
   return '';
 }
 
@@ -459,27 +465,17 @@ function _pgSelectOptions(base, existing, current) {
 }
 
 /**
- * 标准名称下拉（二级）：复用订单开单的商品字典 PRODUCT_DICT 的名称，
- * 按一级「类别」筛选后展示（如类别=手镯 → 足金手镯 / 22K手镯 / 18K手镯 / 铂金手镯）。
- * 未选类别或类别是旧数据（如「黄金」）时展示全部名称。
+ * 标准名称弹层的一级/二级数据：完全复用开单页的商品字典 PRODUCT_DICT。
+ * 一级 = 材质组（足金 / 22K / 18K / 铂金 / 珠宝 / 其他），二级 = 该组下的订单商品名称。
+ * 另附「图库已有」分组，兼容图库里已经录入过的自定义名称。
  */
-function _pgNameGroups(category, current) {
-  const cat = String(category || '').trim();
-  const fixedCat = _PG_CATEGORY_BASE.indexOf(cat) >= 0;
+function _pgNameGroupsAll() {
   const groups = [];
   const seen = new Set();
-  const belongs = n => {
-    if (!cat) return true;
-    const c = _pgInferNameCategory(n);
-    if (cat === '其他') return c === '其他';
-    if (fixedCat) return c === cat;
-    return true; // 旧类别不做限制，避免编辑旧数据时选项为空
-  };
   try {
     if (typeof PRODUCT_DICT !== 'undefined' && PRODUCT_DICT) {
       Object.keys(PRODUCT_DICT).forEach(label => {
         const opts = (PRODUCT_DICT[label] || []).filter(n => {
-          if (!belongs(n)) return false;
           const key = _pgNorm(n);
           if (!key || seen.has(key)) return false;
           seen.add(key);
@@ -494,55 +490,78 @@ function _pgNameGroups(category, current) {
     const n = String(r.name || '').trim();
     if (!n || seen.has(_pgNorm(n))) return;
     if (_pgNormMold(n) === _pgNormMold(r.mold_no || '')) return; // 当时没填标准名、用模号占位的，不进下拉
-    if (!belongs(n)) return;
     seen.add(_pgNorm(n));
     extras.push(n);
   });
-  const cur = String(current || '').trim();
-  if (cur && !seen.has(_pgNorm(cur))) { seen.add(_pgNorm(cur)); extras.push(cur); }
-  if (extras.length) groups.push({ label: '图库已有 / 自定义', opts: extras });
+  if (extras.length) groups.push({ label: '图库已有', opts: extras });
   return groups;
 }
 
-function _pgNameOptionsHtml(category, current) {
-  return '<option value="">（不选，按别名或模号显示）</option>' + _pgNameGroups(category, current).map(g =>
-    `<optgroup label="${esc(g.label)}">${g.opts.map(n => `<option value="${esc(n)}"${n === current ? ' selected' : ''}>${esc(n)}</option>`).join('')}</optgroup>`
-  ).join('');
-}
+let _pgNameActiveCat = '';
 
-function _pgRenderProductNameSelect(category, selected) {
-  const sel = document.getElementById('pgName');
-  if (!sel) return;
-  sel.innerHTML = _pgNameOptionsHtml(category, selected);
-  sel.value = selected || '';
-}
-
-/** 一级类别变化：二级标准名称只保留该类别下的订单商品名称 */
-function onProductCategoryChanged(el) {
-  const cat = el ? String(el.value || '').trim() : '';
-  const nameSel = document.getElementById('pgName');
-  const cur = nameSel ? nameSel.value : '';
-  let keep = '';
-  if (cur) {
-    const fixedCat = _PG_CATEGORY_BASE.indexOf(cat) >= 0;
-    if (!cat || !fixedCat || _pgInferNameCategory(cur) === cat) keep = cur;
+/** 在弹层右侧渲染某个材质组下的商品名称（二级） */
+function _pgShowNameCat(cat) {
+  const wrap = document.getElementById('pgNameSubWrap');
+  if (!wrap) return;
+  const groups = _pgNameGroupsAll();
+  let g = null;
+  for (let i = 0; i < groups.length; i++) { if (groups[i].label === cat) { g = groups[i]; break; } }
+  if (!g && groups.length) g = groups[0];
+  if (!g) {
+    wrap.innerHTML = '<div style="color:var(--text-5);font-size:12px;text-align:center;margin-top:60px;">暂无商品名称</div>';
+    return;
   }
-  _pgRenderProductNameSelect(cat, keep);
+  _pgNameActiveCat = g.label;
+  const picker = document.getElementById('pgNamePicker');
+  if (picker) {
+    picker.querySelectorAll('.pg-name-cat').forEach(el => {
+      el.classList.toggle('active', el.getAttribute('data-cat') === _pgNameActiveCat);
+    });
+  }
+  const cur = String(document.getElementById('pgName')?.value || '').trim();
+  wrap.innerHTML = `<div class="pg-name-opt${cur ? '' : ' active'}" onclick="pickProductName('')">（不选，按别名或模号显示）</div>` +
+    g.opts.map(n => `<div class="pg-name-opt${n === cur ? ' active' : ''}" data-name="${esc(n)}" onclick="pickProductName(this.getAttribute('data-name'))">${esc(n)}</div>`).join('');
 }
 
-/** 二级标准名称变化：类别没选就自动回填类别，材质没选就按字典分组回填材质 */
-function onProductNameChanged(el) {
-  const name = el ? String(el.value || '').trim() : '';
-  if (!name) return;
-  const cat = _pgInferNameCategory(name);
+/** 点标准名称输入框 / ▼ 按钮：展开或收起二级选择面板 */
+function toggleProductNamePicker() {
+  const panel = document.getElementById('pgNamePicker');
+  if (!panel) return;
+  const isOpen = panel.style.display === 'block';
+  if (isOpen) { panel.style.display = 'none'; return; }
+  panel.style.display = 'block';
+  const groups = _pgNameGroupsAll();
+  if (!groups.length) return;
+  const mat = String(document.getElementById('pgMaterial')?.value || '').trim();
+  let cat = '';
+  for (let i = 0; i < groups.length; i++) { if (groups[i].label === mat) { cat = mat; break; } }
+  if (!cat) {
+    for (let i = 0; i < groups.length; i++) { if (groups[i].label === _pgNameActiveCat) { cat = _pgNameActiveCat; break; } }
+  }
+  _pgShowNameCat(cat || groups[0].label);
+}
+
+/** 内联 onclick：点左侧一级材质组，右侧切到该组商品名称 */
+function showProductNameCat(el, cat) {
+  _pgShowNameCat(String(cat || ''));
+}
+
+/** 点选二级商品名称：回填输入框，并自动带出类别和材质；传空字符串则清空标准名称 */
+function pickProductName(name) {
+  const v = String(name || '').trim();
+  const inp = document.getElementById('pgName');
+  if (inp) inp.value = v;
+  const panel = document.getElementById('pgNamePicker');
+  if (panel) panel.style.display = 'none';
+  if (!v) return;
   const catSel = document.getElementById('pgCategory');
-  if (catSel && !catSel.value) {
-    catSel.value = cat;
-    _pgRenderProductNameSelect(cat, name);
-  }
-  const mat = _pgDictMaterialForName(name);
+  if (catSel) catSel.value = _pgInferNameCategory(v);
+  const mat = _pgDictMaterialForName(v);
   const matSel = document.getElementById('pgMaterial');
-  if (matSel && !matSel.value && mat) matSel.value = mat;
+  if (matSel && mat) {
+    matSel.value = mat;
+    if (matSel.value !== mat) matSel.value = ''; // 材质下拉里没有该选项时清空，避免错值
+  }
 }
 
 function openProductEditModal(id) {
@@ -563,13 +582,27 @@ function openProductEditModal(id) {
   const curCat = String(p.category || '').trim();
   const curMat = String(p.material || '').trim();
   const curName = (p.name && _pgNormMold(p.name) !== _pgNormMold(p.mold_no || '')) ? String(p.name).trim() : '';
-  const nameOptionsHtml = _pgNameOptionsHtml(curCat, curName);
+  _pgNameActiveCat = '';
+  const nameGroups = _pgNameGroupsAll();
+  const nameCatsHtml = nameGroups.map(g => `<div class="pg-name-cat" data-cat="${esc(g.label)}" onclick="showProductNameCat(this, '${jsAttr(g.label)}')">${esc(g.label)}</div>`).join('');
   openModal(_pgEditId ? '编辑商品图' : '新增商品图', `<div>
     <div class="fg"><label>商品模号（牌仔/模号）*</label><input id="pgMoldNo" value="${esc(p.mold_no || '')}" placeholder="如：ZM12345（数字开头会自动补 ZM）" onblur="normalizeProductMoldInput(this)"></div>
-    <div class="fg"><label>标准名称（二级 · 复用订单商品名称；选了类别只列该类别，不选时用第一个别名或模号显示）</label><select id="pgName" onchange="onProductNameChanged(this)">${nameOptionsHtml}</select></div>
+    <div class="fg">
+      <label>标准名称（二级展示 · 复用订单商品名称；不选时用第一个别名或模号显示）</label>
+      <div style="display:flex;">
+        <input id="pgName" value="${esc(curName)}" placeholder="点右侧 ▼ 选择：先选材质，再选商品名称" readonly onclick="toggleProductNamePicker()" style="border-radius:8px 0 0 8px;border-right:none;cursor:pointer;background:var(--white);">
+        <button type="button" class="btn-secondary" style="padding:0 12px;border-radius:0 8px 8px 0;white-space:nowrap;flex-shrink:0;" onclick="toggleProductNamePicker()">▼ 选择</button>
+      </div>
+      <div id="pgNamePicker" style="display:none;margin-top:6px;border:1px solid var(--line-3);border-radius:8px;background:var(--white);padding:8px;">
+        <div style="display:flex;gap:8px;height:200px;">
+          <div style="width:74px;border-right:1px solid var(--line-3);padding-right:6px;overflow-y:auto;flex-shrink:0;">${nameCatsHtml}</div>
+          <div id="pgNameSubWrap" style="flex:1;overflow-y:auto;display:flex;flex-direction:column;gap:2px;"><div style="color:var(--text-5);font-size:12px;text-align:center;margin-top:60px;">← 请先选材质</div></div>
+        </div>
+      </div>
+    </div>
     <div class="fg"><label>别名（可选，多个用逗号 / 顿号分隔；按标准名或别名辅助匹配）</label><input id="pgAliases" value="${esc(aliases)}" placeholder="如：足金手链，手链"></div>
     <div class="fg-row">
-      <div class="fg"><label>类别（一级 · 用于分类展示）</label><select id="pgCategory" onchange="onProductCategoryChanged(this)"><option value="">（未分类）</option>${catOptions.map(c => `<option value="${esc(c)}"${c === curCat ? ' selected' : ''}>${esc(c)}</option>`).join('')}</select></div>
+      <div class="fg"><label>类别（用于分类展示）</label><select id="pgCategory"><option value="">（未分类）</option>${catOptions.map(c => `<option value="${esc(c)}"${c === curCat ? ' selected' : ''}>${esc(c)}</option>`).join('')}</select></div>
       <div class="fg"><label>材质</label><select id="pgMaterial"><option value="">（不填）</option>${matOptions.map(m => `<option value="${esc(m)}"${m === curMat ? ' selected' : ''}>${esc(m)}</option>`).join('')}</select></div>
     </div>
     <div class="fg">

@@ -16,7 +16,7 @@
 // 静态资源版本号：tools\build-min.ps1 每次压缩时自动改成当前时间。
 // index.html 的 ?v= 与这里必须一致，否则懒加载的脚本会拿到旧缓存。
 // （Service Worker 用完整 URL 做缓存 key，版本号就是它的隔离手段。）
-const ASSET_VER = '202612211224';
+const ASSET_VER = '202612211227';
 
 window.CONFIG = {
   RULES: {
