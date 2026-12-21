@@ -6,6 +6,7 @@ let _custFilterSig = '', _custClampRetry = false, _custRerun = false;
 let _custSelectAllMode = false, _custBatchCtx = null; // 跨页全选：勾的是「当前筛选」，不是 DOM 里的行
 let _custGroup = 'all', _drillCustIds = null, _prefillCustInfo = null;
 let _profileCust = null, _profileVisits = [], _profileOrders = [], _profileOrderItems = [], _profileSops = [], _profileTickets = [], _profileFromCloud = false, _tempVisitCust = null, _profileAftersales = [];
+let _supplementDays = 30, _supplementEligible = false; // 非归属销售补充资料：窗口天数 / 当前画像是否可补充
 
 const CUST_GROUPS = { new: ['潜客期','新客期','成长期'], old: ['成熟期'], dev: [] };
 
@@ -664,6 +665,73 @@ async function saveEditCustomer(id){
   loadCustomers();
 }
 
+/* 非归属销售补充资料：画像顶部「✏️ 补充资料」按钮
+   入口条件（前端）：销售顾问 + 非本人归属 + 我是最近接待人 或 近 N 天给该客户成过单
+   真正校验在 RPC fn_supplement_customer（security definer），只补空白字段、不覆盖已有值 */
+function openSupplementCustomer(id){
+  const c = (_profileCust && String(_profileCust.id) === String(id)) ? _profileCust : null;
+  if(!c){ toast('请先打开客户画像', 'error'); return; }
+  const ownerStaff = (_staffRows || []).find(x => String(x[S.sUserId]) === String(c[S.cOwner] || c.owner_id || ''));
+  const ownerName = ownerStaff ? ownerStaff[S.sName] : '其他顾问';
+  const ph = (cur, tip) => cur ? '已有，不覆盖' : tip;
+  openModal('✏️ 补充客户资料', `
+    <div style="background:#f0fdfa;border:1px solid #99f6e4;color:#0f766e;padding:10px 12px;border-radius:8px;margin-bottom:14px;font-size:12px;line-height:1.7;">
+      ${esc(c[S.cName] || c.name || '')} 的档案归属：${esc(ownerName)}。<br>
+      你近 ${_supplementDays} 天内接待/成过单，可把了解到的更多信息补进来。<br>
+      <b>只补空白项</b>，已有内容不会被覆盖；客户归属、积分、业绩一律不变。
+    </div>
+    <div class="fg-row">
+      <div class="fg"><label>称谓 / 性别</label><select id="spGender"><option value="">${c.gender ? '不修改（当前：' + esc(c.gender) + '）' : '请选择'}</option><option value="男">男（先生）</option><option value="女">女（女士）</option></select></div>
+      <div class="fg"><label>生日</label><input id="spBirthday" type="date" value=""></div>
+    </div>
+    <div class="fg-row">
+      <div class="fg"><label>微信号 / 昵称</label><input id="spWechat" placeholder="${esc(ph(c.wechat_id, '如：wxid_xxx'))}"></div>
+      <div class="fg"><label>微信备注名</label><input id="spWechatRemark" placeholder="${esc(ph(c.wechat_remark, '你在微信里给他存的名字'))}"></div>
+    </div>
+    <div class="fg-row">
+      <div class="fg"><label>微信渠道</label><select id="spWechatChannel"><option value="">不修改</option>${['个人微信','企业微信','两个都加','未加微信'].map(x => `<option value="${x}">${x}</option>`).join('')}</select></div>
+      <div class="fg"><label>籍贯</label><input id="spNativePlace" placeholder="${esc(ph(c.native_place, '如：浙江温州'))}"></div>
+    </div>
+    <div class="fg"><label>住址</label><input id="spAddress" placeholder="${esc(ph(c.address, '选填'))}"></div>
+    <div class="fg"><label>预算(元)</label><input id="spBudget" type="number" min="0" placeholder="${esc(ph(c.budget, '选填'))}"></div>
+    <div class="fg"><label>备注 / 偏好</label><textarea id="spRemark" rows="2" placeholder="${esc(ph(c.remark, '如：只喜欢古法金、圈口12号、对某金属过敏等'))}"></textarea></div>
+    <button class="btn-primary" style="width:100%; height:44px; padding:0; font-size:15px; margin-top:10px;" onclick="saveSupplementCustomer('${id}')">提交补充</button>
+  `);
+}
+
+async function saveSupplementCustomer(id){
+  const getVal = (elId) => { const el = document.getElementById(elId); return el ? String(el.value || '').trim() : ''; };
+  const patch = {};
+  const put = (k, v) => { if(v) patch[k] = v; };
+  put('gender', getVal('spGender'));
+  put('birthday', getVal('spBirthday'));
+  put('wechat_id', getVal('spWechat'));
+  put('wechat_remark', getVal('spWechatRemark'));
+  put('wechat_channel', getVal('spWechatChannel'));
+  put('native_place', getVal('spNativePlace'));
+  put('address', getVal('spAddress'));
+  put('budget', getVal('spBudget'));
+  put('remark', getVal('spRemark'));
+  if(!Object.keys(patch).length){ toast('至少填写一项再提交', 'error'); return; }
+
+  const { data, error } = await db.rpc('fn_supplement_customer', { p_customer_id: Number(id), p_patch: patch });
+  if(error){ toast(error.message || '补充失败', 'error'); return; }
+
+  const changed = (data && data.changed) || {};
+  const skipped = (data && data.skipped) || {};
+  const changedKeys = Object.keys(changed), skippedKeys = Object.keys(skipped);
+
+  if(changedKeys.length){
+    // 同步本地画像与列表缓存，不必整页重载（非归属销售本来也读不到该客户行）
+    if(_profileCust && String(_profileCust.id) === String(id)) changedKeys.forEach(k => { _profileCust[k] = changed[k]; });
+    [_custRows, window._customers].forEach(arr => { (arr || []).forEach(r => { if(String(r.id) === String(id)) changedKeys.forEach(k => { r[k] = changed[k]; }); }); });
+    if(_profileCust && String(_profileCust.id) === String(id)) renderProfile();
+  }
+  closeModal();
+  if(!changedKeys.length){ toast(skippedKeys.length ? '填写的项目档案里已有内容，未覆盖' : '没有可保存的内容', 'warning'); return; }
+  toast('已补充 ' + changedKeys.length + ' 项' + (skippedKeys.length ? '，另有 ' + skippedKeys.length + ' 项已有未覆盖' : ''));
+}
+
 async function deleteCustomer(id){
   const c = _custRows.find(r => String(r.id) === String(id)); if(!c) return; if(!canDeleteCust(c)){ toast('无权限删除该客户', 'error'); return; }
   const ok = await appConfirm('确认删除客户「'+c[S.cName]+'」？\n(删除后可在系统设置-回收站中恢复)', { title:'删除客户', okText:'放入回收站' }); if(!ok) return;
@@ -1292,13 +1360,14 @@ async function openProfile(id, fromCloud, preset){
   }
   _profileCust = c; const custIdNum = Number(sid); const custIdForQuery = isNaN(custIdNum) ? sid : custIdNum;
   
-  const [visitRes, orderRes, sopRes, tagRes, ticketRes, aftersaleRes] = await Promise.all([
+  const [visitRes, orderRes, sopRes, tagRes, ticketRes, aftersaleRes, suppSetRes] = await Promise.all([
     db.from(S.visit).select('*').eq('customer_id', sid).order('created_at', { ascending: false }),
     db.from('orders').select('*').eq('customer_id', custIdForQuery).order('created_at', { ascending: false }),
     db.from('sop_tasks').select('*').eq('customer_id', custIdForQuery).eq('status','待完成').order('task_date', { ascending: false }).limit(3),
     db.from('customer_tags').select('tag_id, tags(name,category)').eq('customer_id', custIdForQuery),
     db.from('after_sales_tickets').select('*').eq('customer_id', custIdForQuery).order('created_at', { ascending: false }),
-    db.from('aftersale_orders').select('*').eq('customer_id', custIdForQuery).order('created_at', { ascending: false })
+    db.from('aftersale_orders').select('*').eq('customer_id', custIdForQuery).order('created_at', { ascending: false }),
+    db.from('system_settings').select('value').eq('key', 'cust_supplement_days').maybeSingle()
   ]);
   
   _profileTickets = ticketRes.data || []; 
@@ -1306,6 +1375,21 @@ async function openProfile(id, fromCloud, preset){
   _profileVisits = ((visitRes.data)||[]).filter(x => x.source !== 'system_order'); 
   _profileOrders = ((orderRes.data)||[]).filter(o => o.status !== '已取消' && o.status !== 'cancelled'); 
   _profileSops = sopRes.data || [];
+  // 非归属销售补充资料：窗口天数由店长在系统设置里定；有资格 = 我是最近接待人 或 近 N 天内给该客户成过单
+  { const rawDays = suppSetRes && suppSetRes.data ? suppSetRes.data.value : null;
+    const nDays = (rawDays !== null && rawDays !== '' && Number.isFinite(Number(rawDays))) ? Number(rawDays) : 30;
+    _supplementDays = nDays;
+    _supplementEligible = false;
+    const ownerIdStr = String(c[S.cOwner] || c.owner_id || '');
+    if (isSales() && ownerIdStr !== String(me.id) && nDays > 0) {
+      const sinceStr = localDateStr(new Date(Date.now() - nDays * 86400000));
+      _supplementEligible = String(c.last_visit_staff_id || '') === String(me.id)
+        || _profileOrders.some(o => String(o.staff_user_id || '') === String(me.id)
+             && ['已完成', 'completed'].includes(o.status)
+             && !o.is_deleted
+             && String(o.order_date || (o.created_at || '').slice(0, 10)) >= sinceStr);
+    }
+  }
   // 登记一份，详情弹窗 / 复制完成只拿得到 id，靠这张表回查
   window._sopTaskMap = window._sopTaskMap || {};
   _profileSops.forEach(t => { if(t && t.id) window._sopTaskMap[String(t.id)] = t; });
@@ -1483,6 +1567,7 @@ function renderProfile(){
       <div style="display:flex; align-items:center; flex-wrap:wrap; gap:8px;">
         <span>360° 画像 · ${esc(custNameForQR)} ${titlePrefix}</span>
         <button class="btn-secondary" onclick="showCustomerQRCode('${c.id}', '${jsAttr(custNameForQR)}')" style="padding:4px 10px; font-size:12px; display:inline-flex; align-items:center; gap:4px; border-radius:12px; color:var(--brand); border-color:#c6dafc; background:#f4f8fe; cursor:pointer;">📱 专属护照</button>
+        ${_supplementEligible ? `<button class="btn-secondary" onclick="openSupplementCustomer('${c.id}')" style="padding:4px 10px; font-size:12px; display:inline-flex; align-items:center; gap:4px; border-radius:12px; color:#0f766e; border-color:#99f6e4; background:#f0fdfa; cursor:pointer;">✏️ 补充资料</button>` : ''}
       </div>`; 
   }
   

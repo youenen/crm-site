@@ -377,6 +377,10 @@ function openSystemSettings(){
   <div style="flex:1;min-width:200px;"><div style="font-weight:600;margin-bottom:4px;color:var(--warn);">⚖️ 折扣与克减审批线</div><div style="font-size:12px;color:var(--text-6);">设置低于多少折，或克减多少元，需要店长审核</div></div>
   <button class="btn-primary" style="background:var(--warn);flex-shrink:0;" onclick="openAuditSettings()">去设置</button></div>
 
+  <div style="border:1px solid #0f766e;border-radius:10px;padding:16px;display:flex;justify-content:space-between;align-items:center;background:#f0fdfa;flex-wrap:wrap;gap:10px;">
+  <div style="flex:1;min-width:200px;"><div style="font-weight:600;margin-bottom:4px;color:#0f766e;">👤 客户补充资料规则</div><div style="font-size:12px;color:var(--text-6);">非归属销售成单后多少天内可以帮忙补充客户资料</div></div>
+  <button class="btn-primary" style="background:#0f766e;flex-shrink:0;" onclick="openSupplementSettings()">去设置</button></div>
+
   <div style="border:1px solid var(--purple);border-radius:10px;padding:16px;display:flex;justify-content:space-between;align-items:center;background:#f8f0ff;flex-wrap:wrap;gap:10px;">
   <div style="flex:1;min-width:200px;"><div style="font-weight:600;margin-bottom:4px;color:var(--purple);">🛡️ 敏感操作审计日志</div><div style="font-size:12px;color:var(--text-6);">谁删了客户？谁转了订单？一目了然</div></div>
   <button class="btn-primary" style="background:var(--purple);flex-shrink:0;" onclick="openAuditLogs()">查看日志</button></div>
@@ -973,6 +977,37 @@ async function openAuditSettings() {
   });
 }
 
+async function openSupplementSettings() {
+  closeModal();
+  const { data } = await db.from('system_settings').select('key, value').eq('key', 'cust_supplement_days');
+  const rawCur = (data && data[0] && data[0].value !== null && data[0].value !== undefined && data[0].value !== '') ? data[0].value : 30;
+  openFormDrawer({
+    title: '👤 客户补充资料规则', submitText: '保存设置', accent: '#0f766e',
+    onConfirm: async () => {
+      const raw = document.getElementById('suppDays').value;
+      const n = Number(raw === '' ? NaN : raw);
+      if (!Number.isFinite(n) || n < 0 || n > 365 || Math.floor(n) !== n) { toast('请填写 0 ~ 365 的整数天数', 'error'); return; }
+      const { error } = await db.from('system_settings').upsert([
+        { key: 'cust_supplement_days', value: String(n), description: '非归属销售成单后多少天内可补充客户资料（0=关闭）' }
+      ]);
+      if (error) { toast('保存失败：' + error.message, 'error'); return; }
+      closeFormDrawer(); toast('规则已保存', 'success');
+    },
+    body: `
+      <div style="font-size:13px;color:var(--text-2);line-height:1.7;margin-bottom:14px;">
+        客户的<b>归属不变</b>。销售在<b>近 N 天内给该客户成过单</b>（或本身就是该客户的最近接待人）时，<br>
+        客户画像顶部会出现「✏️ 补充资料」按钮，可补充：<br>
+        称谓/性别、生日、微信、籍贯、住址、预算、备注。<br>
+        只能补<b>空白字段</b>，已有内容不覆盖；归属、积分、业绩一律不动。<br>
+        填 <b>0</b> 代表关闭此功能。
+      </div>
+      <div class="fg"><label>成单后可补充资料的窗口（天）</label>
+        <input id="suppDays" type="number" step="1" min="0" max="365" value="${esc(String(rawCur))}" placeholder="默认 30">
+        <div class="tip-text">0 ~ 365 天，默认 30；0 = 关闭</div>
+      </div>`
+  });
+}
+
 /* ================== 4. 数据运维与回收站 ================== */
 async function openBiWindowSettings() {
   if(!isSuperAdmin()){ toast('仅超级管理员可调整', 'error'); return; }
@@ -1015,13 +1050,17 @@ async function openAuditLogs() {
   const ACTION_CN = {
     DELETE_CUSTOMER: '删除客户', TRANSFER_CUSTOMER: '转移客户', BATCH_EDIT_CUSTOMERS: '批量修改客户',
     DELETE_ORDER: '删除订单', ORDER_STATUS: '订单状态变更',
-    FORCE_DELETE_CUSTOMER: '彻底删除客户', FORCE_DELETE_ORDER: '彻底删除订单', CLEAR_RECYCLE_BIN: '清空回收站'
+    FORCE_DELETE_CUSTOMER: '彻底删除客户', FORCE_DELETE_ORDER: '彻底删除订单', CLEAR_RECYCLE_BIN: '清空回收站',
+    SUPPLEMENT_CUSTOMER: '补充客户资料'
   };
   const KEY_CN = {
     phone: '手机号', old_owner: '原归属', new_owner: '新归属', updateData: '修改内容',
     msg: '说明', customers: '客户数', orders: '订单数',
     from: '原状态', to: '新状态', special: '类型', approve: '审批意见', reason: '取消原因',
-    customer: '客户', tagId: '标签'
+    customer: '客户', tagId: '标签',
+    gender: '性别', birthday: '生日', anniversary: '纪念日',
+    wechat_id: '微信号', wechat_remark: '微信备注', wechat_channel: '微信渠道',
+    native_place: '籍贯', address: '住址', budget: '预算', remark: '备注', skipped: '已有未覆盖'
   };
   const rows = (data || []).map(log => {
     const d = log.detail;
