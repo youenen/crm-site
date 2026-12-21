@@ -1363,6 +1363,16 @@ async function openProfile(id, fromCloud, preset){
   }
   _profileCust = c; const custIdNum = Number(sid); const custIdForQuery = isNaN(custIdNum) ? sid : custIdNum;
   
+  // 商品图库（懒加载）：画像「买过的商品」需要用它把订单商品名匹配到图片；失败不影响画像打开
+  const _productReady = (async () => {
+    try {
+      if (typeof loadProductCatalogForProfile !== 'function' && typeof ensureScript === 'function' && typeof _lazyPageModule !== 'undefined' && _lazyPageModule.products) {
+        await ensureScript(_lazyPageModule.products);
+      }
+      if (typeof loadProductCatalogForProfile === 'function') await loadProductCatalogForProfile();
+    } catch (e) { warn('商品图库加载失败', e && e.message); }
+  })();
+
   const [visitRes, orderRes, sopRes, tagRes, ticketRes, aftersaleRes, suppSetRes] = await Promise.all([
     db.from(S.visit).select('*').eq('customer_id', sid).order('created_at', { ascending: false }),
     db.from('orders').select('*').eq('customer_id', custIdForQuery).order('created_at', { ascending: false }),
@@ -1370,7 +1380,8 @@ async function openProfile(id, fromCloud, preset){
     db.from('customer_tags').select('tag_id, tags(name,category)').eq('customer_id', custIdForQuery),
     db.from('after_sales_tickets').select('*').eq('customer_id', custIdForQuery).order('created_at', { ascending: false }),
     db.from('aftersale_orders').select('*').eq('customer_id', custIdForQuery).order('created_at', { ascending: false }),
-    db.from('system_settings').select('key,value').in('key', ['cust_supplement_days', 'auto_transfer_visit_times', 'auto_transfer_window_days'])
+    db.from('system_settings').select('key,value').in('key', ['cust_supplement_days', 'auto_transfer_visit_times', 'auto_transfer_window_days']),
+    _productReady
   ]);
   
   _profileTickets = ticketRes.data || []; 
@@ -1452,6 +1463,13 @@ function renderProfile(){
       ${prStr ? `<div><span style="color:var(--text-5);font-size:12px;margin-right:6px;">方式</span>${prStr}</div>` : ''}
     </div>`;
   })();
+
+  let boughtHtml = '';
+  try {
+    boughtHtml = (typeof buildPurchasedProductsHtml === 'function')
+      ? buildPurchasedProductsHtml(_profileOrders, _profileOrderItems)
+      : '<span style="color:var(--text-5);font-size:12px;font-weight:400;">暂无商品图库</span>';
+  } catch (e) { warn('渲染买过的商品失败', e && e.message); boughtHtml = '<span style="color:var(--text-5);font-size:12px;font-weight:400;">暂无商品信息</span>'; }
 
   const pts = Number(c.current_points)||0; 
   const totalPts = Number(c.total_points_earned)||0; 
@@ -1682,6 +1700,7 @@ function renderProfile(){
       <div class="info-card"><div class="label">纪念日</div><div class="value">${c.anniversary?dateStr(c.anniversary):'-'}</div></div>
       <div class="info-card" style="grid-column:1 / -1;"><div class="label">标签</div><div class="value" style="display:flex;flex-wrap:wrap;gap:6px;align-items:center;">${tagsHtml}</div></div>
       <div class="info-card" style="grid-column:1 / -1;"><div class="label">💎 品类偏好</div><div class="value">${prefHtml}</div></div>
+      <div class="info-card" style="grid-column:1 / -1;"><div class="label" style="display:flex;justify-content:space-between;align-items:center;gap:8px;"><span>🛍️ 买过的商品</span>${isAdmin() ? `<span style="font-size:11px;color:var(--brand);cursor:pointer;font-weight:500;" onclick="closeDrawer('profileMask','profileDrawer');switchPage('products')">管理图库 ›</span>` : ''}</div><div class="value" style="font-weight:400;">${boughtHtml}</div></div>
     </div>
     <div class="timeline-section">
       <div class="timeline-title">🕒 跟进时间轴 <span style="font-size:12px;color:var(--text-5);font-weight:normal;margin-left:8px;">共 ${followCount} 次跟进 · ${orderCount} 笔成交</span></div>

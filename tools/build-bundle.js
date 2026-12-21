@@ -16,7 +16,7 @@ const root = path.resolve(__dirname, '..');
 const cacheDir = path.join(root, 'tools', '.cache');
 const rawPath = path.join(cacheDir, 'bundle.raw.js');
 // 这两个是懒加载模块，不进 bundle（否则首次就把它们下载了，懒加载白做）
-const LAZY = ['app-bi-reports', 'app-recycle', 'app-order-detail', 'app-aftersales'];
+const LAZY = ['app-bi-reports', 'app-recycle', 'app-order-detail', 'app-aftersales', 'app-product'];
 
 function orderFromIndex() {
   const html = fs.readFileSync(path.join(root, 'index.html'), 'utf8')

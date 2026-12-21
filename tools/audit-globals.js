@@ -27,7 +27,8 @@ const order = (() => {
     'app-bi-reports.js': 'app-bi.js',
     'app-recycle.js': 'app-calendar.js',
     'app-order-detail.js': 'app-order-form.js',
-    'app-aftersales.js': 'app-message.js'
+    'app-aftersales.js': 'app-message.js',
+    'app-product.js': 'app-system.js'
   };
   Object.entries(insertAfter).forEach(([lazy, after]) => {
     if (list.includes(lazy)) return;

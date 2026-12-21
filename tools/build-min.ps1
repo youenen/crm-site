@@ -15,7 +15,7 @@ $ErrorActionPreference = 'Stop'
 # 只压缩「真正会被单独加载」的三个：config（首屏另一个请求）+ 两个懒加载模块。
 # 其余 12 个首屏脚本已经全部合进 app-bundle.min.js，单独再压一份没人引用，
 # 只会让 js\min 看起来很大、还容易被误当成线上加载的东西。
-$files = @('config', 'app-bi-reports', 'app-recycle', 'app-order-detail', 'app-aftersales')
+$files = @('config', 'app-bi-reports', 'app-recycle', 'app-order-detail', 'app-aftersales', 'app-product')
 
 $outDir = Join-Path $Root 'js\min'
 if (-not (Test-Path -LiteralPath $outDir)) { New-Item -ItemType Directory -Path $outDir | Out-Null }

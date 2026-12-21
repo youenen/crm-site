@@ -1598,7 +1598,8 @@ const _lazyPageModule = {
   bi: 'js/min/app-bi-reports.min.js',
   recycle: 'js/min/app-recycle.min.js',
   aftersales: 'js/min/app-aftersales.min.js',
-  orderDetail: 'js/min/app-order-detail.min.js'
+  orderDetail: 'js/min/app-order-detail.min.js',
+  products: 'js/min/app-product.min.js'
 };
 function ensureScript(src){
   if (_loadedScripts.has(src)) return Promise.resolve();
@@ -1689,7 +1690,7 @@ function switchPage(key, el){
   
   destroyChartsOutside(key);
   
-  const titleMap = { cockpit:'智能驾驶舱', bi:'BI 智能分析', customers:'会员深度运营', orders:'订单管理', recycle:'旧料回收', aftersales:'售后管理', scripts:'话术库', staff:'员工管理', remind:'我的待办', calendar:'营销日历', pool:'客户公海池' };
+  const titleMap = { cockpit:'智能驾驶舱', bi:'BI 智能分析', customers:'会员深度运营', orders:'订单管理', products:'商品图库', recycle:'旧料回收', aftersales:'售后管理', scripts:'话术库', staff:'员工管理', remind:'我的待办', calendar:'营销日历', pool:'客户公海池' };
   const titleEl = document.getElementById('pageTitle');
   if(titleEl) titleEl.textContent = titleMap[key] || '';
   
@@ -1701,6 +1702,7 @@ function switchPage(key, el){
   }
   if(key === 'customers') loadCustomers();
   if(key === 'orders'){ loadStaffCache(); loadOrders(); getReferredByOptions(); }
+  if(key === 'products') loadProductGallery();
   if(key === 'recycle'){ loadStaffCache(); loadRecycleOrders(); }
   if(key === 'scripts') loadScripts();
   if(key === 'staff' && isAdmin()) loadStaff();

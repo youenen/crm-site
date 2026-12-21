@@ -1,0 +1,650 @@
+// ==========================================
+// app-product.js - 商品图库（懒加载模块）
+//
+// 1) 商品图库页：新增/编辑/删除/停用商品，上传前浏览器端压缩成两档 WebP
+// 2) 客户画像「买过的商品」：按标准名称/别名匹配已完成订单明细，展示缩略图与购买记录
+//
+// 依赖：app-core.js（db/S/toast/esc/fmt/dateStr/log/warn）、app-shared.js（openModal/closeModal）
+// 数据表/存储桶见 db/product_gallery_20261221.sql
+// ==========================================
+
+let _pgCatalogRows = [];
+let _pgCatalogIndex = { exact: new Map(), list: [] };
+let _pgCatalogLoaded = false;
+let _pgCatalogAt = 0;
+let _pgCatalogError = null;
+let _pgKeyword = '';
+let _pgEditId = null;
+let _pgEditOld = null;
+let _pgEditImage = null;   // { thumbBlob, previewBlob, thumbUrl, previewUrl, ... }
+let _pgRemoveImage = false;
+let _pgCompressing = false;
+let _profileBoughtItems = [];
+
+const _PG_BUCKET = 'product-images';
+const _PG_THUMB_EDGE = 200;
+const _PG_PREVIEW_EDGE = 480;
+const _PG_MAX_SOURCE_BYTES = 15 * 1024 * 1024;
+
+/* ================== 1. 商品名称归一化与匹配 ================== */
+
+function _pgNorm(s) {
+  let v = String(s == null ? '' : s);
+  try { v = v.normalize('NFKC'); } catch (e) {}
+  return v.toLowerCase().replace(/[\s\u3000]+/g, '').trim();
+}
+
+function _pgAliasList(raw) {
+  if (Array.isArray(raw)) return raw;
+  if (typeof raw === 'string') return raw.split(/[,，、;；\n]+/);
+  return [];
+}
+
+function _pgBuildCatalogIndex() {
+  const exact = new Map();
+  const list = [];
+  (_pgCatalogRows || []).forEach(p => {
+    if (!p || p.is_active === false) return;
+    const names = [p.name].concat(_pgAliasList(p.aliases));
+    const seen = new Set();
+    names.forEach(raw => {
+      const n = _pgNorm(raw);
+      if (!n || seen.has(n)) return;
+      seen.add(n);
+      if (!exact.has(n)) exact.set(n, p);
+      list.push({ n, p });
+    });
+  });
+  list.sort((a, b) => b.n.length - a.n.length);
+  _pgCatalogIndex = { exact, list };
+}
+
+/** 订单明细的 product_name → 商品图库记录（完全一致优先，其次包含匹配） */
+function _pgMatchProduct(name) {
+  const key = _pgNorm(name);
+  if (!key) return null;
+  if (_pgCatalogIndex.exact.has(key)) return _pgCatalogIndex.exact.get(key);
+  for (let i = 0; i < _pgCatalogIndex.list.length; i++) {
+    const it = _pgCatalogIndex.list[i];
+    if (it.n.length >= 2 && key.includes(it.n)) return it.p;
+  }
+  return null;
+}
+
+/* ================== 2. 图库缓存读取 ================== */
+
+async function _pgEnsureCatalog(force) {
+  if (!force && _pgCatalogLoaded && (Date.now() - _pgCatalogAt) < 30000) {
+    return { rows: _pgCatalogRows, error: _pgCatalogError };
+  }
+  try {
+    const { data, error } = await db.from('product_gallery').select('*').order('name', { ascending: true });
+    if (error) {
+      _pgCatalogError = error;
+      _pgCatalogRows = [];
+    } else {
+      _pgCatalogError = null;
+      _pgCatalogRows = data || [];
+    }
+  } catch (e) {
+    _pgCatalogError = e;
+    _pgCatalogRows = [];
+  }
+  _pgCatalogLoaded = true;
+  _pgCatalogAt = Date.now();
+  _pgBuildCatalogIndex();
+  return { rows: _pgCatalogRows, error: _pgCatalogError };
+}
+
+/** 打开客户画像前调用：加载图库并建索引（失败不弹窗、不阻断画像） */
+async function loadProductCatalogForProfile(force) {
+  try {
+    await _pgEnsureCatalog(!!force);
+  } catch (e) { warn('[商品图库] 加载失败', e && e.message); }
+}
+
+/* ================== 3. 浏览器端压缩（WebP 两档 + JPEG 兜底） ================== */
+
+function _pgFmtSize(n) {
+  n = Number(n) || 0;
+  if (n < 1024) return n + ' B';
+  if (n < 1048576) return (n / 1024).toFixed(1) + ' KB';
+  return (n / 1048576).toFixed(2) + ' MB';
+}
+
+function _pgLoadImage(file) {
+  return new Promise((resolve, reject) => {
+    const url = URL.createObjectURL(file);
+    const img = new Image();
+    img.onload = () => { URL.revokeObjectURL(url); resolve(img); };
+    img.onerror = () => { URL.revokeObjectURL(url); reject(new Error('图片读取失败，请换一张 JPG / PNG / WebP 图片')); };
+    img.src = url;
+  });
+}
+
+function _pgCanvasToBlob(canvas, type, quality) {
+  return new Promise(resolve => {
+    try {
+      canvas.toBlob(b => resolve(b || null), type, quality);
+    } catch (e) { resolve(null); }
+  });
+}
+
+async function _pgMakeBlob(img, maxEdge, quality) {
+  const sw = img.naturalWidth || img.width;
+  const sh = img.naturalHeight || img.height;
+  if (!sw || !sh) throw new Error('图片尺寸异常');
+  const scale = Math.min(1, maxEdge / Math.max(sw, sh));
+  const w = Math.max(1, Math.round(sw * scale));
+  const h = Math.max(1, Math.round(sh * scale));
+  const c = document.createElement('canvas');
+  c.width = w; c.height = h;
+  const ctx = c.getContext('2d');
+  ctx.imageSmoothingEnabled = true;
+  if ('imageSmoothingQuality' in ctx) ctx.imageSmoothingQuality = 'high';
+  ctx.drawImage(img, 0, 0, w, h);
+
+  let blob = await _pgCanvasToBlob(c, 'image/webp', quality);
+  if (blob && blob.type !== 'image/webp') blob = null; // 浏览器不支持 WebP 编码时可能返回 PNG
+  if (!blob) {
+    // 不支持 WebP 编码 → 回退 JPEG：透明底先铺白，避免变黑
+    const c2 = document.createElement('canvas');
+    c2.width = w; c2.height = h;
+    const ctx2 = c2.getContext('2d');
+    ctx2.fillStyle = '#ffffff';
+    ctx2.fillRect(0, 0, w, h);
+    ctx2.drawImage(c, 0, 0);
+    blob = await _pgCanvasToBlob(c2, 'image/jpeg', 0.8);
+  }
+  if (!blob) throw new Error('图片压缩失败，请换一张图片重试');
+  return { blob, w, h };
+}
+
+/** 返回 { thumbBlob, previewBlob, thumbW, ... , sourceSize }；只生成两档小图，不保留原图 */
+async function compressProductImage(file) {
+  if (!file || !file.type || !file.type.startsWith('image/')) {
+    throw new Error('请选择图片文件（JPG / PNG / WebP）');
+  }
+  if (file.size > _PG_MAX_SOURCE_BYTES) {
+    throw new Error('原图超过 15MB，请先裁剪或换一张小一点的图片');
+  }
+  const img = await _pgLoadImage(file);
+  const thumb = await _pgMakeBlob(img, _PG_THUMB_EDGE, 0.75);
+  const preview = await _pgMakeBlob(img, _PG_PREVIEW_EDGE, 0.78);
+  return {
+    thumbBlob: thumb.blob,
+    previewBlob: preview.blob,
+    thumbW: thumb.w, thumbH: thumb.h,
+    previewW: preview.w, previewH: preview.h,
+    sourceSize: file.size
+  };
+}
+
+/* ================== 4. 商品图库页 ================== */
+
+function _pgStoragePathFromUrl(url) {
+  if (!url) return null;
+  try {
+    const u = new URL(url);
+    const marker = '/' + _PG_BUCKET + '/';
+    const i = u.pathname.indexOf(marker);
+    if (i < 0) return null;
+    return decodeURIComponent(u.pathname.slice(i + marker.length));
+  } catch (e) { return null; }
+}
+
+function _pgFriendlyError(e) {
+  const msg = (e && (e.message || e.error_description)) || String(e || '');
+  const code = e && e.code;
+  if (code === '42P01' || code === 'PGRST205' || /Could not find the table|schema cache|relation .*product_gallery.* does not exist/i.test(msg)) {
+    return '商品图库表还没建，请先在 Supabase SQL Editor 执行 db/product_gallery_20261221.sql';
+  }
+  if (/Bucket not found/i.test(msg)) {
+    return '存储桶 product-images 还没建，请先执行 db/product_gallery_20261221.sql';
+  }
+  if (/row-level security|permission denied/i.test(msg)) {
+    return '没有权限：只有店长 / 超级管理员可以维护商品图库';
+  }
+  return msg || '操作失败';
+}
+
+async function loadProductGallery(force) {
+  const grid = document.getElementById('productGalleryGrid');
+  if (!grid) return;
+  const addBtn = document.getElementById('btnAddProduct');
+  if (addBtn) addBtn.style.display = isAdmin() ? '' : 'none';
+  grid.innerHTML = '<div class="empty-state" style="grid-column:1/-1;"><div class="empty-text">加载中...</div></div>';
+  const res = await _pgEnsureCatalog(!!force);
+  if (res.error) {
+    const count = document.getElementById('productCount');
+    if (count) count.textContent = '共 0 款';
+    grid.innerHTML = `<div class="empty-state" style="grid-column:1/-1;">
+      <div class="empty-icon">🖼️</div>
+      <div class="empty-text">商品图库尚未初始化</div>
+      <div style="font-size:12px;color:var(--text-5);margin-top:8px;line-height:1.7;">${esc(_pgFriendlyError(res.error))}</div>
+    </div>`;
+    return;
+  }
+  renderProductGallery();
+}
+
+function renderProductGallery() {
+  const grid = document.getElementById('productGalleryGrid');
+  if (!grid) return;
+  const addBtn = document.getElementById('btnAddProduct');
+  if (addBtn) addBtn.style.display = isAdmin() ? '' : 'none';
+  const clearBtn = document.getElementById('clearProductSearch');
+  if (clearBtn) clearBtn.style.display = _pgKeyword ? '' : 'none';
+  const kw = _pgNorm(_pgKeyword);
+  const rows = (_pgCatalogRows || []).filter(p => {
+    if (!kw) return true;
+    const hay = _pgNorm([p.name, _pgAliasList(p.aliases).join(' '), p.category || '', p.material || ''].join(' '));
+    return hay.includes(kw);
+  }).slice().sort((a, b) => {
+    const aa = a.is_active === false ? 1 : 0;
+    const bb = b.is_active === false ? 1 : 0;
+    if (aa !== bb) return aa - bb;
+    return String(a.name || '').localeCompare(String(b.name || ''), 'zh-CN');
+  });
+  const count = document.getElementById('productCount');
+  if (count) count.textContent = kw ? `匹配 ${rows.length} / 共 ${(_pgCatalogRows || []).length} 款` : `共 ${rows.length} 款`;
+  if (!rows.length) {
+    grid.innerHTML = `<div class="empty-state" style="grid-column:1/-1;">
+      <div class="empty-icon">💎</div>
+      <div class="empty-text">${kw ? '没有匹配的商品' : (isAdmin() ? '还没有商品图片，点右上角「+ 新增商品图」上传第一张' : '店长还没有上传商品图片')}</div>
+    </div>`;
+    return;
+  }
+  const admin = isAdmin();
+  grid.innerHTML = rows.map(p => {
+    const id = Number(p.id);
+    const aliases = _pgAliasList(p.aliases).filter(Boolean).join('、');
+    const chips = [];
+    if (p.category) chips.push(`<span class="product-gchip">${esc(p.category)}</span>`);
+    if (p.material) chips.push(`<span class="product-gchip">${esc(p.material)}</span>`);
+    if (p.is_active === false) chips.push('<span class="product-gchip off">已停用</span>');
+    const thumb = p.thumb_url
+      ? `<img src="${esc(p.thumb_url)}" loading="lazy" alt="${esc(p.name)}" onerror="this.style.display='none';this.nextElementSibling.style.display='flex';"><div class="product-gph" style="display:none;">💎</div>`
+      : '<div class="product-gph">💎</div>';
+    return `<div class="product-gcard">
+      <div class="product-gthumb" onclick="previewProductImage(${id})" title="点击看大图">${thumb}</div>
+      <div class="product-gname" title="${esc(p.name)}">${esc(p.name)}</div>
+      <div class="product-gsub" title="${esc(aliases)}">${aliases ? '别名：' + esc(aliases) : '未设别名'}</div>
+      <div class="product-gchips">${chips.join('')}</div>
+      ${admin ? `<div class="product-gacts">
+        <button class="link-btn blue" onclick="event.stopPropagation();openProductEditModal(${id})">编辑</button>
+        <button class="link-btn danger" onclick="event.stopPropagation();deleteProductGallery(${id})">删除</button>
+      </div>` : ''}
+    </div>`;
+  }).join('');
+}
+
+function filterProductGallery(v) {
+  _pgKeyword = String(v || '').trim();
+  renderProductGallery();
+}
+
+function clearProductGallerySearch() {
+  _pgKeyword = '';
+  const inp = document.getElementById('productSearch');
+  if (inp) inp.value = '';
+  renderProductGallery();
+}
+
+function previewProductImage(id) {
+  const p = (_pgCatalogRows || []).find(r => Number(r.id) === Number(id));
+  if (!p) { toast('商品不存在，请刷新图库', 'warning'); return; }
+  const aliases = _pgAliasList(p.aliases).filter(Boolean).join('、');
+  const chips = [];
+  if (p.category) chips.push(`<span class="product-gchip">${esc(p.category)}</span>`);
+  if (p.material) chips.push(`<span class="product-gchip">${esc(p.material)}</span>`);
+  if (p.is_active === false) chips.push('<span class="product-gchip off">已停用</span>');
+  const img = p.preview_url
+    ? `<img src="${esc(p.preview_url)}" alt="${esc(p.name)}" style="width:100%;max-height:360px;object-fit:contain;background:#fff;border-radius:10px;border:1px solid var(--line-3);">`
+    : '<div style="width:100%;height:220px;border-radius:10px;border:1px dashed var(--line);background:var(--bg-2);display:flex;align-items:center;justify-content:center;color:var(--text-4);font-size:13px;">暂无预览图</div>';
+  openModal('💎 ' + p.name, `<div style="display:flex;flex-direction:column;gap:12px;">
+    ${img}
+    <div style="font-size:12px;color:var(--text-5);line-height:1.7;">
+      ${aliases ? `匹配别名：${esc(aliases)}<br>` : ''}
+      ${p.thumb_url ? '已上传缩略图 + 预览图两档（浏览器端压缩）' : '尚未上传图片'}
+    </div>
+    <div class="product-gchips">${chips.join('')}</div>
+    ${isAdmin() ? `<div style="display:flex;justify-content:flex-end;gap:8px;"><button class="btn-secondary" onclick="closeModal();openProductEditModal(${Number(p.id)})">✏️ 编辑</button></div>` : ''}
+  </div>`);
+}
+
+function _pgClearEditImage() {
+  if (_pgEditImage) {
+    if (_pgEditImage.thumbUrl) URL.revokeObjectURL(_pgEditImage.thumbUrl);
+    if (_pgEditImage.previewUrl) URL.revokeObjectURL(_pgEditImage.previewUrl);
+  }
+  _pgEditImage = null;
+}
+
+function _pgRenderPickedPreview() {
+  const box = document.getElementById('pgImgPreview');
+  if (!box) return;
+  if (_pgEditImage) {
+    box.innerHTML = `<div style="display:flex;gap:12px;align-items:flex-end;margin-top:8px;flex-wrap:wrap;">
+      <div style="text-align:center;"><img src="${_pgEditImage.thumbUrl}" style="width:88px;height:88px;object-fit:cover;border-radius:8px;border:1px solid var(--line);display:block;"><div style="font-size:11px;color:var(--text-5);margin-top:3px;">缩略图 ${_pgFmtSize(_pgEditImage.thumbBlob.size)}</div></div>
+      <div style="text-align:center;"><img src="${_pgEditImage.previewUrl}" style="width:128px;height:128px;object-fit:contain;border-radius:8px;border:1px solid var(--line);background:#fff;display:block;"><div style="font-size:11px;color:var(--text-5);margin-top:3px;">预览图 ${_pgFmtSize(_pgEditImage.previewBlob.size)}</div></div>
+    </div>`;
+    return;
+  }
+  if (_pgEditOld && !_pgRemoveImage && (_pgEditOld.thumb_url || _pgEditOld.preview_url)) {
+    box.innerHTML = `<div style="display:flex;gap:12px;align-items:flex-end;margin-top:8px;flex-wrap:wrap;">
+      ${_pgEditOld.thumb_url ? `<div style="text-align:center;"><img src="${esc(_pgEditOld.thumb_url)}" style="width:88px;height:88px;object-fit:cover;border-radius:8px;border:1px solid var(--line);display:block;"><div style="font-size:11px;color:var(--text-5);margin-top:3px;">当前缩略图</div></div>` : ''}
+      ${_pgEditOld.preview_url ? `<div style="text-align:center;"><img src="${esc(_pgEditOld.preview_url)}" style="width:128px;height:128px;object-fit:contain;border-radius:8px;border:1px solid var(--line);background:#fff;display:block;"><div style="font-size:11px;color:var(--text-5);margin-top:3px;">当前预览图</div></div>` : ''}
+    </div>`;
+    return;
+  }
+  box.innerHTML = '<div style="font-size:12px;color:var(--text-5);margin-top:6px;">尚未选择图片</div>';
+}
+
+function openProductEditModal(id) {
+  if (!isAdmin()) { toast('只有店长 / 超级管理员可以维护商品图库', 'warning'); return; }
+  _pgClearEditImage();
+  _pgRemoveImage = false;
+  _pgCompressing = false;
+  _pgEditId = id ? Number(id) : null;
+  _pgEditOld = _pgEditId ? ((_pgCatalogRows || []).find(r => Number(r.id) === _pgEditId) || null) : null;
+  if (_pgEditId && !_pgEditOld) { toast('商品不存在，请刷新图库', 'warning'); _pgEditId = null; return; }
+  const p = _pgEditOld || {};
+  const aliases = _pgAliasList(p.aliases).filter(Boolean).join('，');
+  const hasOldImg = !!(p.thumb_url || p.preview_url);
+  openModal(_pgEditId ? '编辑商品图' : '新增商品图', `<div>
+    <div class="fg"><label>标准名称 *</label><input id="pgName" value="${esc(p.name || '')}" placeholder="如：足金999古法手镯"></div>
+    <div class="fg"><label>别名（多个用逗号 / 顿号分隔，用来匹配订单里的商品名）</label><input id="pgAliases" value="${esc(aliases)}" placeholder="如：古法手镯，足金手镯"></div>
+    <div class="fg-row">
+      <div class="fg"><label>类别</label><input id="pgCategory" value="${esc(p.category || '')}" placeholder="如：黄金 / 钻石 / 翡翠"></div>
+      <div class="fg"><label>材质</label><input id="pgMaterial" value="${esc(p.material || '')}" placeholder="如：足金 / 18K金"></div>
+    </div>
+    <div class="fg">
+      <label>商品图片（选一张手机照片，自动压缩成两档 WebP）</label>
+      <input id="pgFile" type="file" accept="image/*" onchange="onProductImagePicked(this)">
+      <div id="pgImgInfo" style="font-size:12px;color:var(--text-5);margin-top:6px;line-height:1.6;">${hasOldImg ? '已有图片；不重新选择则保留原图' : '只上传压缩后的缩略图（长边 200px）和预览图（长边 480px），不保存手机原图'}</div>
+      <div id="pgImgPreview"></div>
+      ${hasOldImg ? '<button type="button" class="link-btn danger" style="margin-top:8px;font-size:12px;" onclick="clearProductEditImage()">🗑 清除已有图片</button>' : ''}
+    </div>
+    <div class="fg"><label style="display:flex;align-items:center;gap:6px;cursor:pointer;"><input id="pgActive" type="checkbox" ${p.is_active === false ? '' : 'checked'} style="width:auto;margin:0;"> 启用（在客户画像「买过的商品」中匹配展示）</label></div>
+    <button class="btn-primary" style="width:100%;padding:12px;font-size:14px;" id="pgSaveBtn" onclick="saveProductGallery()">保存</button>
+  </div>`);
+  _pgRenderPickedPreview();
+}
+
+function clearProductEditImage() {
+  _pgClearEditImage();
+  _pgRemoveImage = true;
+  const box = document.getElementById('pgImgPreview');
+  if (box) box.innerHTML = '<div style="font-size:12px;color:var(--danger);margin-top:6px;">保存后将清除已有图片</div>';
+  const info = document.getElementById('pgImgInfo');
+  if (info) info.textContent = '已标记清除图片；也可以重新选择一张新图片覆盖';
+}
+
+async function onProductImagePicked(input) {
+  const f = input && input.files && input.files[0];
+  if (!f) return;
+  const info = document.getElementById('pgImgInfo');
+  if (info) { info.textContent = '正在压缩图片...'; info.style.color = 'var(--brand)'; }
+  _pgCompressing = true;
+  const btn = document.getElementById('pgSaveBtn');
+  if (btn) { btn.disabled = true; btn.textContent = '图片压缩中...'; }
+  try {
+    const r = await compressProductImage(f);
+    _pgClearEditImage();
+    _pgRemoveImage = false;
+    _pgEditImage = Object.assign({}, r, {
+      thumbUrl: URL.createObjectURL(r.thumbBlob),
+      previewUrl: URL.createObjectURL(r.previewBlob)
+    });
+    const total = r.thumbBlob.size + r.previewBlob.size;
+    const pct = r.sourceSize > 0 ? Math.max(0, Math.round((1 - total / r.sourceSize) * 100)) : 0;
+    const typeLabel = r.thumbBlob.type === 'image/webp' ? 'WebP' : 'JPEG（浏览器不支持 WebP，已自动回退）';
+    if (info) {
+      info.style.color = 'var(--text-5)';
+      info.textContent = `原图 ${_pgFmtSize(r.sourceSize)} → 缩略图 ${r.thumbW}×${r.thumbH} ${_pgFmtSize(r.thumbBlob.size)} + 预览图 ${r.previewW}×${r.previewH} ${_pgFmtSize(r.previewBlob.size)}（${typeLabel}，省 ${pct}%）`;
+    }
+    _pgRenderPickedPreview();
+  } catch (e) {
+    _pgClearEditImage();
+    _pgRemoveImage = !!( _pgEditOld && (_pgEditOld.thumb_url || _pgEditOld.preview_url) ) ? _pgRemoveImage : false;
+    if (info) { info.style.color = 'var(--danger)'; info.textContent = (e && e.message) || '图片压缩失败'; }
+    if (input) input.value = '';
+    toast((e && e.message) || '图片压缩失败', 'error');
+    _pgRenderPickedPreview();
+  } finally {
+    _pgCompressing = false;
+    if (btn) { btn.disabled = false; btn.textContent = '保存'; }
+  }
+}
+
+async function _pgUploadBlob(path, blob) {
+  const { error } = await db.storage.from(_PG_BUCKET).upload(path, blob, {
+    upsert: true,
+    contentType: blob.type || 'image/webp',
+    cacheControl: '31536000'
+  });
+  if (error) throw error;
+  const { data } = db.storage.from(_PG_BUCKET).getPublicUrl(path);
+  return data.publicUrl;
+}
+
+async function _pgRemoveStorageUrls(urls) {
+  const paths = [];
+  (urls || []).forEach(u => {
+    const p = _pgStoragePathFromUrl(u);
+    if (p && paths.indexOf(p) < 0) paths.push(p);
+  });
+  if (!paths.length) return;
+  try {
+    const { error } = await db.storage.from(_PG_BUCKET).remove(paths);
+    if (error) warn('[商品图库] 清理旧图片失败', error.message || error);
+  } catch (e) { warn('[商品图库] 清理旧图片失败', e && e.message); }
+}
+
+async function saveProductGallery() {
+  if (!isAdmin()) { toast('只有店长 / 超级管理员可以维护商品图库', 'warning'); return; }
+  if (_pgCompressing) { toast('图片还在压缩，请稍等', 'warning'); return; }
+  const name = (document.getElementById('pgName')?.value || '').trim();
+  if (!name) { toast('请填写商品标准名称', 'error'); return; }
+  const aliasesRaw = (document.getElementById('pgAliases')?.value || '').trim();
+  const aliases = [];
+  aliasesRaw.split(/[,，、;；\n]+/).forEach(a => {
+    const v = a.trim();
+    if (v && aliases.indexOf(v) < 0 && _pgNorm(v) !== _pgNorm(name)) aliases.push(v);
+  });
+  const category = (document.getElementById('pgCategory')?.value || '').trim() || null;
+  const material = (document.getElementById('pgMaterial')?.value || '').trim() || null;
+  const isActive = !!document.getElementById('pgActive')?.checked;
+
+  const btn = document.getElementById('pgSaveBtn');
+  if (btn) { btn.disabled = true; btn.textContent = '保存中...'; }
+  const uploadedPaths = [];
+  try {
+    const payload = {
+      name,
+      aliases,
+      category,
+      material,
+      is_active: isActive,
+      updated_at: new Date().toISOString()
+    };
+    const oldUrls = _pgEditOld ? [_pgEditOld.thumb_url, _pgEditOld.preview_url] : [];
+
+    if (_pgEditImage) {
+      const tag = Date.now() + '_' + Math.random().toString(36).slice(2, 8);
+      const extOf = b => b.type === 'image/webp' ? 'webp' : (b.type === 'image/jpeg' ? 'jpg' : 'png');
+      const thumbPath = `${tag}/thumb.${extOf(_pgEditImage.thumbBlob)}`;
+      const previewPath = `${tag}/preview.${extOf(_pgEditImage.previewBlob)}`;
+      const thumbUrl = await _pgUploadBlob(thumbPath, _pgEditImage.thumbBlob);
+      uploadedPaths.push(thumbPath);
+      const previewUrl = await _pgUploadBlob(previewPath, _pgEditImage.previewBlob);
+      uploadedPaths.push(previewPath);
+      payload.thumb_url = thumbUrl;
+      payload.preview_url = previewUrl;
+    } else if (_pgRemoveImage) {
+      payload.thumb_url = null;
+      payload.preview_url = null;
+    }
+
+    if (_pgEditId) {
+      const { error } = await db.from('product_gallery').update(payload).eq('id', _pgEditId);
+      if (error) throw error;
+    } else {
+      payload.created_by = (me && me.id) || null;
+      payload.created_at = new Date().toISOString();
+      const { error } = await db.from('product_gallery').insert(payload);
+      if (error) throw error;
+    }
+
+    // 图片换了或清除了，旧文件从 Storage 删掉（失败只记日志，不影响保存结果）
+    if (oldUrls.some(Boolean) && (_pgEditImage || _pgRemoveImage)) {
+      await _pgRemoveStorageUrls(oldUrls);
+    }
+
+    const wasEdit = !!_pgEditId;
+    _pgClearEditImage();
+    _pgEditId = null; _pgEditOld = null; _pgRemoveImage = false;
+    closeModal();
+    toast(wasEdit ? '✅ 商品已更新' : '✅ 商品图已新增', 'success');
+    _pgCatalogLoaded = false; _pgCatalogAt = 0;
+    await loadProductGallery(true);
+  } catch (e) {
+    if (uploadedPaths.length) {
+      try { await db.storage.from(_PG_BUCKET).remove(uploadedPaths); } catch (_) {}
+    }
+    toast('保存失败：' + _pgFriendlyError(e), 'error');
+  } finally {
+    if (btn) { btn.disabled = false; btn.textContent = '保存'; }
+  }
+}
+
+async function deleteProductGallery(id) {
+  if (!isAdmin()) { toast('只有店长 / 超级管理员可以维护商品图库', 'warning'); return; }
+  const p = (_pgCatalogRows || []).find(r => Number(r.id) === Number(id));
+  if (!p) { toast('商品不存在，请刷新图库', 'warning'); return; }
+  const ok = await appConfirm(`确定删除商品【${p.name}】？图片也会一并删除，客户画像里将不再显示这张图。`, { title: '删除商品图', okText: '删除' });
+  if (!ok) return;
+  try {
+    const { error } = await db.from('product_gallery').delete().eq('id', Number(id));
+    if (error) throw error;
+    await _pgRemoveStorageUrls([p.thumb_url, p.preview_url]);
+    toast('已删除商品图', 'success');
+    _pgCatalogLoaded = false; _pgCatalogAt = 0;
+    await loadProductGallery(true);
+  } catch (e) {
+    toast('删除失败：' + _pgFriendlyError(e), 'error');
+  }
+}
+
+/* ================== 5. 客户画像「买过的商品」 ================== */
+
+/** 口径与「品类偏好」一致：只统计已完成、未删除订单的明细；按最近购买时间倒序 */
+function buildPurchasedProductsHtml(orders, items) {
+  const completed = (orders || []).filter(o => o && ['已完成', 'completed'].includes(o.status) && !o.is_deleted);
+  if (!completed.length) return '<span style="color:var(--text-5);font-size:12px;font-weight:400;">暂无成交商品</span>';
+  const orderMap = {};
+  completed.forEach(o => { orderMap[String(o.id)] = o; });
+
+  const agg = new Map();
+  (items || []).forEach(oi => {
+    const o = orderMap[String(oi.order_id)];
+    if (!o) return;
+    const rawName = String(oi.product_name || '').trim();
+    if (!rawName) return;
+    const prod = _pgMatchProduct(rawName);
+    const key = prod ? ('p:' + prod.id) : ('n:' + _pgNorm(rawName));
+    let g = agg.get(key);
+    if (!g) {
+      g = { name: prod ? prod.name : rawName, product: prod, qty: 0, count: 0, lastTs: 0, lastDate: '', purchases: [] };
+      agg.set(key, g);
+    }
+    const q = Number(oi.quantity);
+    g.qty += (Number.isFinite(q) && q > 0) ? q : 1;
+    g.count += 1;
+    const d = o.order_date || o.created_at || '';
+    const ts = d ? new Date(d).getTime() : 0;
+    if (ts > g.lastTs) { g.lastTs = ts; g.lastDate = d; }
+    g.purchases.push({ order: o, item: oi, date: d, ts });
+  });
+
+  const list = Array.from(agg.values()).sort((a, b) =>
+    (b.lastTs - a.lastTs) || (b.count - a.count) || String(a.name).localeCompare(String(b.name), 'zh-CN')
+  );
+  list.forEach(g => g.purchases.sort((a, b) => b.ts - a.ts));
+  _profileBoughtItems = list;
+
+  if (!list.length) return '<span style="color:var(--text-5);font-size:12px;font-weight:400;">暂无成交商品</span>';
+
+  const maxShow = 8;
+  const cards = list.map((g, i) => {
+    const prod = g.product || {};
+    const thumbHtml = prod.thumb_url
+      ? `<img class="bought-thumb" src="${esc(prod.thumb_url)}" loading="lazy" alt="${esc(g.name)}" onerror="this.style.display='none';this.nextElementSibling.style.display='flex';"><div class="bought-ph" style="display:none;">💎</div>`
+      : `<div class="bought-ph">${prod.id ? '💎' : '🖼️'}</div>`;
+    const meta = g.count > 1 ? `买过 ${g.count} 次` : (g.lastDate ? dateStr(g.lastDate) : '已购买');
+    return `<div class="bought-item${i >= maxShow ? ' bought-extra' : ''}" onclick="openProfileBoughtDetail(${i})" title="点击查看图片和购买记录">
+      <div class="bought-thumb-box">${thumbHtml}</div>
+      <div class="bought-name">${esc(g.name)}</div>
+      <div class="bought-meta">${esc(meta)}</div>
+    </div>`;
+  }).join('');
+
+  const more = list.length > maxShow
+    ? `<div class="bought-all-btn" data-expanded="0" onclick="toggleProfileBoughtAll(this)">展开全部 ${list.length} 款 ▾</div>`
+    : '';
+  const missingHint = _pgCatalogError
+    ? '<span style="color:var(--warn);margin-left:6px;">商品图库未初始化，暂显示占位图</span>'
+    : '';
+  return `<div class="bought-summary">共 ${list.length} 款 · 最近购买优先${missingHint}</div>
+    <div class="bought-grid">${cards}</div>${more}`;
+}
+
+function toggleProfileBoughtAll(btn) {
+  const card = btn.closest('.info-card') || document;
+  const extras = card.querySelectorAll('.bought-extra');
+  if (!extras.length) return;
+  const expanded = btn.getAttribute('data-expanded') === '1';
+  extras.forEach(el => { el.style.display = expanded ? 'none' : 'flex'; });
+  btn.setAttribute('data-expanded', expanded ? '0' : '1');
+  btn.textContent = expanded ? `展开全部 ${_profileBoughtItems.length} 款 ▾` : '收起 ▴';
+}
+
+function openProfileBoughtDetail(i) {
+  const g = _profileBoughtItems[Number(i)];
+  if (!g) { toast('商品信息已刷新，请重新打开画像', 'warning'); return; }
+  const p = g.product || {};
+  const imgHtml = p.preview_url
+    ? `<img src="${esc(p.preview_url)}" alt="${esc(g.name)}" style="width:100%;max-height:340px;object-fit:contain;background:#fff;border-radius:10px;border:1px solid var(--line-3);">`
+    : `<div style="width:100%;height:200px;border-radius:10px;border:1px dashed var(--line);background:var(--bg-2);display:flex;flex-direction:column;align-items:center;justify-content:center;gap:6px;color:var(--text-4);font-size:13px;">
+        <div style="font-size:34px;">💎</div>
+        <div>${p.id ? '这款商品还没有上传图片' : '商品图库里还没有匹配到这款商品'}</div>
+      </div>`;
+  const chips = [];
+  if (p.category) chips.push(`<span class="product-gchip">${esc(p.category)}</span>`);
+  if (p.material) chips.push(`<span class="product-gchip">${esc(p.material)}</span>`);
+  const rows = g.purchases.map(pu => {
+    const q = Number(pu.item.quantity);
+    const qty = (Number.isFinite(q) && q > 0) ? q : 1;
+    const sub = (pu.item.subtotal !== null && pu.item.subtotal !== undefined && pu.item.subtotal !== '')
+      ? `¥${fmt(pu.item.subtotal)}` : '';
+    return `<div style="display:flex;align-items:center;gap:8px;padding:8px 0;border-bottom:1px dashed var(--line-3);font-size:12px;">
+      <div style="flex:1;min-width:0;">
+        <div style="font-weight:600;color:var(--text);">${esc(pu.order.order_no || ('订单#' + pu.order.id))}</div>
+        <div style="color:var(--text-5);margin-top:2px;">${dateStr(pu.date)} · ×${qty}</div>
+      </div>
+      <div style="color:var(--danger);font-weight:600;flex-shrink:0;">${sub}</div>
+      <button class="link-btn blue" style="flex-shrink:0;" onclick="closeModal();openOrderDetailFromProfileLazy('${jsAttr(String(pu.order.id))}')">看订单</button>
+    </div>`;
+  }).join('');
+  openModal('🛍️ ' + g.name, `<div style="display:flex;flex-direction:column;gap:14px;">
+    ${imgHtml}
+    ${chips.length ? `<div class="product-gchips">${chips.join('')}</div>` : ''}
+    <div style="background:var(--white);border:1px solid var(--line-3);border-radius:10px;padding:10px 12px;">
+      <div style="font-size:13px;font-weight:600;color:var(--text);margin-bottom:4px;">购买记录（${g.purchases.length} 笔 · 共 ${g.qty} 件）</div>
+      ${rows}
+    </div>
+  </div>`);
+}
+
+// 供懒加载后的页面/画像经全局访问（函数声明本身已在 window，无需额外赋值）
