@@ -14,6 +14,7 @@ let _pgCatalogLoaded = false;
 let _pgCatalogAt = 0;
 let _pgCatalogError = null;
 let _pgKeyword = '';
+let _pgCatFilter = '';
 let _pgEditId = null;
 let _pgEditOld = null;
 let _pgEditImage = null;   // { thumbBlob, previewBlob, thumbUrl, previewUrl, ... }
@@ -262,6 +263,8 @@ async function loadProductGallery(force) {
   grid.innerHTML = '<div class="empty-state" style="grid-column:1/-1;"><div class="empty-text">加载中...</div></div>';
   const res = await _pgEnsureCatalog(!!force);
   if (res.error) {
+    const fbErr = document.getElementById('productCategoryFilter');
+    if (fbErr) fbErr.innerHTML = '';
     const count = document.getElementById('productCount');
     if (count) count.textContent = '共 0 款';
     grid.innerHTML = `<div class="empty-state" style="grid-column:1/-1;">
@@ -274,6 +277,34 @@ async function loadProductGallery(force) {
   renderProductGallery();
 }
 
+/** 图库顶部的类别筛选按钮（全部 + 各分类款数）；分类口径与下方分组一致：空类别归「未分类」 */
+function renderProductCategoryFilter() {
+  const box = document.getElementById('productCategoryFilter');
+  if (!box) return;
+  const all = _pgCatalogRows || [];
+  if (!all.length) { box.innerHTML = ''; return; }
+  const cnt = new Map();
+  all.forEach(p => {
+    const c = String(p.category || '').trim() || '未分类';
+    cnt.set(c, (cnt.get(c) || 0) + 1);
+  });
+  const cats = Array.from(cnt.entries()).sort((a, b) => {
+    if (a[0] === '未分类') return 1;
+    if (b[0] === '未分类') return -1;
+    if (b[1] !== a[1]) return b[1] - a[1];
+    return a[0].localeCompare(b[0], 'zh-CN');
+  });
+  if (_pgCatFilter && !cnt.has(_pgCatFilter)) _pgCatFilter = '';
+  const chip = (cat, label, n) => `<button type="button" class="product-filter-chip${_pgCatFilter === cat ? ' active' : ''}" data-cat="${esc(cat)}" onclick="setProductGalleryCategory(this)">${label} <span class="product-filter-num">${n}</span></button>`;
+  box.innerHTML = chip('', '全部', all.length) + cats.map(([c, n]) => chip(c, c === '未分类' ? '📁 未分类' : '🏷️ ' + esc(c), n)).join('');
+}
+
+/** 点类别筛选按钮：空字符串代表「全部」 */
+function setProductGalleryCategory(el) {
+  _pgCatFilter = el ? String(el.getAttribute('data-cat') || '') : '';
+  renderProductGallery();
+}
+
 function renderProductGallery() {
   const grid = document.getElementById('productGalleryGrid');
   if (!grid) return;
@@ -281,8 +312,11 @@ function renderProductGallery() {
   if (addBtn) addBtn.style.display = isAdmin() ? '' : 'none';
   const clearBtn = document.getElementById('clearProductSearch');
   if (clearBtn) clearBtn.style.display = _pgKeyword ? '' : 'none';
+  renderProductCategoryFilter();
   const kw = _pgNorm(_pgKeyword);
-  const rows = (_pgCatalogRows || []).filter(p => {
+  const allRows = _pgCatalogRows || [];
+  const rows = allRows.filter(p => {
+    if (_pgCatFilter && ((String(p.category || '').trim() || '未分类') !== _pgCatFilter)) return false;
     if (!kw) return true;
     const hay = _pgNorm([p.mold_no || '', p.name, _pgAliasList(p.aliases).join(' '), p.category || '', p.material || ''].join(' '));
     return hay.includes(kw);
@@ -307,12 +341,15 @@ function renderProductGallery() {
     return a[0].localeCompare(b[0], 'zh-CN');
   });
   if (count) count.textContent = kw
-    ? `匹配 ${rows.length} / 共 ${(_pgCatalogRows || []).length} 款 · ${groupList.length} 个分类`
-    : `共 ${rows.length} 款 · ${groupList.length} 个分类`;
+    ? `匹配 ${rows.length} / 共 ${allRows.length} 款${_pgCatFilter ? ' · 分类：' + _pgCatFilter : ''} · ${groupList.length} 个分类`
+    : (_pgCatFilter ? `${_pgCatFilter}：${rows.length} 款 / 全店 ${allRows.length} 款` : `共 ${rows.length} 款 · ${groupList.length} 个分类`);
   if (!rows.length) {
+    const emptyText = kw
+      ? (_pgCatFilter ? `「${_pgCatFilter}」分类下没有匹配的商品` : '没有匹配的商品')
+      : (_pgCatFilter ? `「${_pgCatFilter}」分类下暂无商品` : (isAdmin() ? '还没有商品图片，点右上角「+ 新增商品图」上传第一张' : '店长还没有上传商品图片'));
     grid.innerHTML = `<div class="empty-state" style="grid-column:1/-1;">
       <div class="empty-icon">💎</div>
-      <div class="empty-text">${kw ? '没有匹配的商品' : (isAdmin() ? '还没有商品图片，点右上角「+ 新增商品图」上传第一张' : '店长还没有上传商品图片')}</div>
+      <div class="empty-text">${esc(emptyText)}</div>
     </div>`;
     return;
   }

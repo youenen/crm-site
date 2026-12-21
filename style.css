@@ -1064,6 +1064,12 @@ a:hover{opacity:.86;}
    图片由 js/app-product.js 在上传前压缩成两档 WebP，这里只负责展示。
    ══════════════════════════════════════════════════════════════════ */
 .product-gallery-groups{display:flex;flex-direction:column;gap:18px;}
+.product-cat-filter{display:flex;flex-wrap:wrap;gap:6px;margin-bottom:14px;}
+.product-filter-chip{display:inline-flex;align-items:center;gap:4px;padding:5px 11px;border-radius:16px;border:1px solid var(--line-3);background:var(--white);color:var(--text-2);font-size:12px;cursor:pointer;white-space:nowrap;transition:border-color .15s,background .15s,color .15s;}
+.product-filter-chip:hover{border-color:var(--brand);color:var(--brand);}
+.product-filter-chip.active{background:var(--brand);border-color:var(--brand);color:#fff;font-weight:600;}
+.product-filter-num{font-size:11px;opacity:.8;}
+.product-filter-chip.active .product-filter-num{opacity:.9;}
 .product-cat-head{display:flex;align-items:center;gap:8px;margin-bottom:9px;}
 .product-cat-title{font-size:14px;font-weight:700;color:var(--text);white-space:nowrap;}
 .product-cat-count{font-size:11px;font-weight:600;color:var(--brand);background:var(--brand-bg);padding:1px 8px;border-radius:9px;white-space:nowrap;}
