@@ -575,7 +575,7 @@ window.phoneCustAction = async function (action) {
   }
   if (action === 'ticket') {
     // 售后接待常见路径：客户拿货来修，用手机号查到人直接开工单
-    if (typeof openAddTicket === 'function') openAddTicket(id, '', '', r);
+    openAddTicketLazy(id, '', '', r);
     return;
   }
 };
@@ -1411,8 +1411,8 @@ function handleRowContextMenu(e, row, type) {
       { label: '新建订单', icon: '🧾', onClick: () => routeOrderByOwnership(custId) },
       { label: '接待跟进', icon: '📝', onClick: () => { openFollowUpPanel(custId); } },
       { divider: true },
-      { label: '新建售后工单', icon: '🛠️', onClick: () => openAddTicket(custId) },
-      { label: '新建退换货单', icon: '🔁', onClick: () => openCreateAftersaleModal(null, null, custId, name, phone) },
+      { label: '新建售后工单', icon: '🛠️', onClick: () => openAddTicketLazy(custId) },
+      { label: '新建退换货单', icon: '🔁', onClick: () => openCreateAftersaleModalLazy(null, null, custId, name, phone) },
       { label: '加提醒', icon: '📌', onClick: () => openReminderDialog(custId) }
     ];
 
@@ -1435,12 +1435,12 @@ function handleRowContextMenu(e, row, type) {
     const orderId = row.dataset.id;
     const custId = row.dataset.custId || '';
     const items = [
-      { label: '查看订单详情', icon: '📄', onClick: () => openOrderDetail(orderId) }
+      { label: '查看订单详情', icon: '📄', onClick: () => openOrderDetailLazy(orderId) }
     ];
 
     // 根据订单状态和角色动态调整
     if (status === '草稿' || status === '已驳回') {
-      items.push({ label: '修改订单', icon: '✏️', onClick: () => openAddOrder(null, orderId) });
+      items.push({ label: '修改订单', icon: '✏️', onClick: () => openAddOrderLazy(null, orderId) });
       items.push({ label: '提交审核', icon: '📤', onClick: () => submitDraftOrder(orderId) });
       items.push({ label: '删除订单', icon: '🗑️', onClick: () => deleteOrder(orderId) });
     } 
@@ -1448,7 +1448,7 @@ function handleRowContextMenu(e, row, type) {
       if (isAdminUser) {
         items.push({ label: '审核通过', icon: '✅', onClick: () => updateOrderStatus(orderId, '已完成') });
         items.push({ label: '退回修改', icon: '↩️', onClick: () => openRejectOrder(orderId) });
-        items.push({ label: '改商品', icon: '🛒', onClick: () => openEditOrderItems(orderId) });
+        items.push({ label: '改商品', icon: '🛒', onClick: () => openEditOrderItemsLazy(orderId) });
       }
       if (isSalesUser) {
         items.push({ label: '撤回审核', icon: '↩️', onClick: () => recallOrderToDraft(orderId) });
@@ -1458,8 +1458,8 @@ function handleRowContextMenu(e, row, type) {
     } 
     else if (status === '已完成') {
       items.push({ divider: true });
-      items.push({ label: '新建退换货单', icon: '🔁', onClick: () => openCreateAftersaleModal(orderId, orderNo, custId, name, phone) });
-      items.push({ label: '为订单建工单', icon: '🛠️', onClick: () => openAddTicket(custId, orderId, orderNo) });
+      items.push({ label: '新建退换货单', icon: '🔁', onClick: () => openCreateAftersaleModalLazy(orderId, orderNo, custId, name, phone) });
+      items.push({ label: '为订单建工单', icon: '🛠️', onClick: () => openAddTicketLazy(custId, orderId, orderNo) });
       if (isAdminUser) {
         items.push({ divider: true });
         items.push({ label: '转移接待顾问', icon: '🔄', onClick: () => openTransferOrderStaff(orderId) });
@@ -1587,15 +1587,18 @@ function closeMoreSheet(){
 
 // ==== 4. 页面路由切换 ====
 /* ======== 按需加载大模块（2026-12-19 第 2 批性能优化）========
-   BI 报表（65KB）与旧料回收（66KB）从首屏脚本里摘出来，第一次进这两页才下载。
-   售后模块（72KB）**没有**跟着摘：它加载时会包装 window.switchPage，切回驾驶舱要刷新工单卡，
-   摘掉会让驾驶舱的售后卡片变空——首屏省 72KB 不值这个回归。
+   BI 报表（65KB）、旧料回收（66KB）、订单详情（54KB）、售后管理（57KB）从首屏脚本里摘出来，
+   第一次用到才下载。售后模块加载时会包装 window.switchPage，懒加载递归切页正好经过这个包装。
+   订单管理页依赖 app-order-detail 里的开单/提成/客户搜索等函数，进「订单管理」时同样先拉它
+   （驾驶舱首屏不碰这两个文件，点详情/开单/进售后才下载）。
    下载过的记在 _loadedScripts，再切页不重复请求；并发调用共用同一个 Promise。 */
 const _loadedScripts = new Set();
 // 路径与 index.html 保持同一套产物（压缩版）。要切回未压缩调试，这里也要改成 'js/xxx.js'
 const _lazyPageModule = {
   bi: 'js/min/app-bi-reports.min.js',
-  recycle: 'js/min/app-recycle.min.js'
+  recycle: 'js/min/app-recycle.min.js',
+  aftersales: 'js/min/app-aftersales.min.js',
+  orderDetail: 'js/min/app-order-detail.min.js'
 };
 function ensureScript(src){
   if (_loadedScripts.has(src)) return Promise.resolve();
@@ -1616,12 +1619,42 @@ function ensureScript(src){
 }
 window.ensureScript = ensureScript;
 
+/* ======== 懒加载模块的函数入口包装（2026-12-19 卡 3）========
+   app-order-detail / app-aftersales 已移出首屏 bundle，首屏其它文件不能再直接裸调它们的函数。
+   统一走这里：先 ensureScript 把对应 min 拉下来，再调真正的实现（脚本加载后函数挂在全局）。 */
+function _ensureOrderDetail(){ return ensureScript(_lazyPageModule.orderDetail); }
+async function openOrderDetailLazy(oid){ await _ensureOrderDetail(); return openOrderDetail(oid); }
+async function openOrderDetailFromProfileLazy(oid){ await _ensureOrderDetail(); return openOrderDetailFromProfile(oid); }
+async function openEditOrderItemsLazy(oid){ await _ensureOrderDetail(); return openEditOrderItems(oid); }
+async function openAddOrderLazy(...args){ await _ensureOrderDetail(); return openAddOrder(...args); }
+async function openExportOrderModalLazy(...args){ await _ensureOrderDetail(); return openExportOrderModal(...args); }
+async function openAddTicketLazy(...args){ await ensureScript(_lazyPageModule.aftersales); return openAddTicket(...args); }
+async function openCreateAftersaleModalLazy(...args){ await ensureScript(_lazyPageModule.aftersales); return openCreateAftersaleModal(...args); }
+window.openOrderDetailLazy = openOrderDetailLazy;
+window.openOrderDetailFromProfileLazy = openOrderDetailFromProfileLazy;
+window.openEditOrderItemsLazy = openEditOrderItemsLazy;
+window.openAddOrderLazy = openAddOrderLazy;
+window.openExportOrderModalLazy = openExportOrderModalLazy;
+window.openAddTicketLazy = openAddTicketLazy;
+window.openCreateAftersaleModalLazy = openCreateAftersaleModalLazy;
+
 function switchPage(key, el){
   // 懒加载页：第一次进来先把脚本拉下来，再走原来的切页逻辑（同一函数递归一次，避免改异步签名）
   const lazySrc = _lazyPageModule[key];
   if (lazySrc && !_loadedScripts.has(lazySrc)) {
     document.body.style.cursor = 'progress';
     ensureScript(lazySrc)
+      .then(() => { document.body.style.cursor = ''; switchPage(key, el); })
+      .catch(err => {
+        document.body.style.cursor = '';
+        toast('页面资源加载失败：' + (err && err.message || err), 'error');
+      });
+    return;
+  }
+  // 订单管理 / 旧料回收页：列表、导出、旧料明细行依赖 app-order-detail 里的函数，进页前先把它拉下来（首屏驾驶舱不触发）
+  if ((key === 'orders' || key === 'recycle') && !_loadedScripts.has(_lazyPageModule.orderDetail)) {
+    document.body.style.cursor = 'progress';
+    _ensureOrderDetail()
       .then(() => { document.body.style.cursor = ''; switchPage(key, el); })
       .catch(err => {
         document.body.style.cursor = '';

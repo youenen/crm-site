@@ -1124,14 +1124,14 @@ function getProfileActionButtons(c) {
     <button onclick="routeOrderByOwnership('${custId}')" style="${pillMine('#22c55e')}">🧾 为此客户开单</button>
     <button onclick="${followAction}" style="${pillMine('#0ea5e9')}">📝 接待登记</button>
     <button onclick="viewOrdersForCust('${custId}')" style="${pillMine('#f59e0b')}">📋 查看订单</button>
-    <button onclick="openAddTicket('${custId}')" style="${pillMine('#f97316')}">🛠️ 售后工单</button>
+    <button onclick="openAddTicketLazy('${custId}')" style="${pillMine('#f97316')}">🛠️ 售后工单</button>
     <button onclick="openReminderDialog('${custId}')" style="${pillMine('var(--purple-2)')}">📌 加提醒</button>
   `;
   const foreignButtons = `
     <button onclick="routeOrderByOwnership('${custId}')" style="${pillForeign}">🧾 为此客户开单</button>
     <button onclick="${followAction}" style="${pillForeign}">📝 接待登记</button>
     <button onclick="viewOrdersForCust('${custId}')" style="${pillForeign}">📋 查看订单</button>
-    <button onclick="openAddTicket('${custId}')" style="${pillForeign}">🛠️ 售后工单</button>
+    <button onclick="openAddTicketLazy('${custId}')" style="${pillForeign}">🛠️ 售后工单</button>
     <button onclick="openReminderDialog('${custId}')" style="${pillForeign}">📌 加提醒</button>
   `;
 
@@ -1152,7 +1152,7 @@ async function routeOrderByOwnership(custId, preset){
     if(c){
       _prefillCustInfo = { id: custId, nameVal: c.name || c[S.cName] || '未填写', phoneVal: c.phone || c[S.cPhone] || '', pts: Number(c.current_points || 0) };
     }
-    await openAddOrder(custId, null, true);
+    await openAddOrderLazy(custId, null, true);
   } else {
     const ownerName = (c && c.owner_name) ? c.owner_name : '他人';
     toast('该客户归属「'+ownerName+'」，已按临时接待登记', 'warning');
@@ -1161,6 +1161,7 @@ async function routeOrderByOwnership(custId, preset){
 }
 
 async function openAddOrderForTempCust(custId, preset){
+  if (typeof _ensureOrderDetail === 'function') await _ensureOrderDetail();
   const _tc = preset || (window._customers||[]).find(x => String(x.id) === String(custId)) || (window._tempVisitCust && String(window._tempVisitCust.id) === String(custId) ? window._tempVisitCust : null);
   const custName = _tc ? (_tc.name || _tc[S.cName] || ('客户'+custId)) : ('客户'+custId); const custPhone = _tc ? (_tc.phone || _tc[S.cPhone] || '') : '';
   closeDrawer('profileMask','profileDrawer'); closeModal(); _profileFromCloud = true; _tempVisitCust = { id: custId, name: custName, phone: custPhone };
@@ -1533,7 +1534,7 @@ function renderProfile(){
         <div class="timeline-card" style="border-left:3px solid var(--danger);background:var(--danger-bg);padding:8px 12px;">
           <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;">
             <div style="flex:1;min-width:0;font-size:12px;"><span style="color:var(--text-5);">${esc(o.order_no||'-')}</span> · ${itemNames} · <b style="color:var(--danger);">¥${fmt(o.total_amount)}</b>${warranty}</div>
-            <button class="link-btn blue" style="font-size:11px;flex-shrink:0;" onclick="openOrderDetailFromProfile('${o.id}')">详情</button>
+            <button class="link-btn blue" style="font-size:11px;flex-shrink:0;" onclick="openOrderDetailFromProfileLazy('${o.id}')">详情</button>
           </div>
         </div>
       </div>${dividerAfter}`; 

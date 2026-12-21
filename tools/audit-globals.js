@@ -23,7 +23,12 @@ const order = (() => {
   }
   // 懒加载模块不在 index.html 的 <script> 里，但仍共用全局作用域，必须一起体检
   // （否则它们导出的函数会被判成「内联处理器调用了不存在的函数」）
-  const insertAfter = { 'app-bi-reports.js': 'app-bi.js', 'app-recycle.js': 'app-calendar.js' };
+  const insertAfter = {
+    'app-bi-reports.js': 'app-bi.js',
+    'app-recycle.js': 'app-calendar.js',
+    'app-order-detail.js': 'app-order-form.js',
+    'app-aftersales.js': 'app-message.js'
+  };
   Object.entries(insertAfter).forEach(([lazy, after]) => {
     if (list.includes(lazy)) return;
     const i = list.indexOf(after);

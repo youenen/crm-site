@@ -123,7 +123,7 @@ async function viewOrdersForCust(custId, custName) {
           </div>
           ${remarkHtml}
           <div style="margin-top:10px; display:flex; gap:16px; align-items:center;">
-            <button class="link-btn blue" onclick="closeSearchModal(); openOrderDetail(${r.id})">查看详情</button>
+            <button class="link-btn blue" onclick="closeSearchModal(); openOrderDetailLazy(${r.id})">查看详情</button>
             <button class="link-btn green" onclick="quickReorder(${r.id})">🔁 同款快开</button>
           </div>
         </div>`;
@@ -151,7 +151,7 @@ async function quickReorder(orderId) {
     if (!items || !items.length) { toast('原订单没有商品明细，无法同款快开', 'warning'); return; }
     if (typeof closeModal === 'function') closeModal();
     if (typeof closeSearchModal === 'function') closeSearchModal();
-    await openAddOrder(o.customer_id, null, false, items);
+    await openAddOrderLazy(o.customer_id, null, false, items);
   } catch (e) {
     toast('同款快开失败：' + (e && e.message || '未知错误'), 'error');
   }
@@ -232,7 +232,7 @@ function drillToOrders(startDate, endDate, label) {
 }
 
 async function loadOrders() {
-  checkOrderExportBtn();
+  if (typeof checkOrderExportBtn === 'function') checkOrderExportBtn(); // 来自懒加载的 app-order-detail，其它页触发刷新时可能还没加载
   const _seq = ++_orderLoadSeq;
   
   try {
@@ -803,7 +803,7 @@ function renderOrders() {
     // 1. 双击行
     tr.addEventListener('dblclick', function(e) {
       if (e.target.closest('button') || e.target.closest('a') || e.target.closest('input')) return;
-      openOrderDetail(this.dataset.id);
+      openOrderDetailLazy(this.dataset.id);
     });
     
     // 2. 右键行
@@ -827,13 +827,13 @@ function renderOrderActions(r) {
   const oid = r.id;
   
   if (isAdmin()) {
-    let h = `<button class="link-btn blue" onclick="openOrderDetail('${oid}')">查看</button>`;
+    let h = `<button class="link-btn blue" onclick="openOrderDetailLazy('${oid}')">查看</button>`;
     if (status === '草稿') return h;
     
     if (status === '待审核') {
       h += `<button class="link-btn green" onclick="updateOrderStatus('${oid}','已完成')">审核通过</button>`;
       h += `<button class="link-btn danger" onclick="openRejectOrder('${oid}')">退回</button>`;
-      h += `<button class="link-btn blue" onclick="openEditOrderItems('${oid}')">改商品</button>`;
+      h += `<button class="link-btn blue" onclick="openEditOrderItemsLazy('${oid}')">改商品</button>`;
       h += `<button class="link-btn danger" onclick="updateOrderStatus('${oid}','已取消')">取消</button>`;
     } else if (status === '已完成') {
       h += `<button class="link-btn green" onclick="openTransferOrderStaff('${oid}')">转移</button>`;
@@ -845,9 +845,9 @@ function renderOrderActions(r) {
   }
   
   if (isSales()) {
-    let h = `<button class="link-btn blue" onclick="openOrderDetail('${oid}')">查看</button>`;
+    let h = `<button class="link-btn blue" onclick="openOrderDetailLazy('${oid}')">查看</button>`;
     if (status === '草稿' || status === '已驳回') {
-      h += `<button class="link-btn blue" onclick="openAddOrder(null, '${oid}')">修改</button>`;
+      h += `<button class="link-btn blue" onclick="openAddOrderLazy(null, '${oid}')">修改</button>`;
       h += `<button class="link-btn green" onclick="submitDraftOrder('${oid}')">提交审核</button>`;
       // 草稿和被退回的单都可以删（只删自己名下，服务端再校验一次）
       h += `<button class="link-btn danger" onclick="deleteOrder('${oid}')">删除</button>`;
@@ -857,7 +857,7 @@ function renderOrderActions(r) {
     }
     return h;
   }
-  return `<button class="link-btn blue" onclick="openOrderDetail('${oid}')">查看</button>`;
+  return `<button class="link-btn blue" onclick="openOrderDetailLazy('${oid}')">查看</button>`;
 }
 
 // ================== 状态流转操作 ==================
